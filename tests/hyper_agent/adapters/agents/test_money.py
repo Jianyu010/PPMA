@@ -5,13 +5,19 @@ from datetime import UTC, datetime
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.money import REASK_RESERVE, MoneyAgent
+from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent
 from ppma.hyper_agent.adapters.replay.cassette import ReplayMiss
 from ppma.hyper_agent.ports import (
+    AnswerShape,
     AskAnswer,
     AskRequest,
     BudgetExhaustedError,
+    JsonShape,
     ModelProvenance,
+    OptionsShape,
     TextShape,
     TransientInferenceError,
     UnverifiableBudgetError,
@@ -36,13 +42,21 @@ def _terms(prefix: str = "dispatch-1") -> MoneyTerms:
 class _Ledger:
     """A ledger that records what happened to each attempt, and can refuse admission."""
 
-    def __init__(self, *, refuse: bool = False, settle_fails: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        refuse: bool = False,
+        settle_fails: bool = False,
+        budget_limit: int | None = None,
+    ) -> None:
         self.reserved: list[tuple[str, int]] = []
         self.settled: list[tuple[str, int]] = []
         self.unknown: list[str] = []
         self.unsent: list[str] = []
         self._refuse = refuse
         self._settle_fails = settle_fails
+        self._budget_limit = budget_limit
+        self.total_reserved = 0
 
     async def reserve(
         self, terms: MoneyTerms, attempt_id: str, *, at: datetime, amount_micro_usd: int
@@ -51,7 +65,13 @@ class _Ledger:
         assert at is AT
         if self._refuse:
             raise BudgetExhaustedError("the dispatch ceiling is spent")
+        if (
+            self._budget_limit is not None
+            and self.total_reserved + amount_micro_usd > self._budget_limit
+        ):
+            raise BudgetExhaustedError("the dispatch ceiling is spent")
         self.reserved.append((attempt_id, amount_micro_usd))
+        self.total_reserved += amount_micro_usd
 
     async def settle(self, attempt_id: str, *, actual_micro_usd: int) -> None:
         """Record the reported cost."""
@@ -78,11 +98,16 @@ class _Engine:
         cost_known: bool = True,
         failure: BaseException | None = None,
         ledger: _Ledger | None = None,
+        max_calls_per_attempt: int | None = None,
+        delay: float = 0.0,
     ) -> None:
         self._cost_usd = cost_usd
         self._cost_known = cost_known
         self._failure = failure
         self._ledger = ledger
+        if max_calls_per_attempt is not None:
+            self.max_calls_per_attempt = max_calls_per_attempt
+        self._delay = delay
         self.reserved_when_asked: list[tuple[str, int]] | None = None
         self.asked = 0
 
@@ -95,6 +120,8 @@ class _Engine:
         """Record how many reservations existed when the call started, then answer or fail."""
         self.asked += 1
         self.reserved_when_asked = [] if self._ledger is None else list(self._ledger.reserved)
+        if self._delay > 0:
+            await asyncio.sleep(self._delay)
         if self._failure is not None:
             raise self._failure
         return AskAnswer(
@@ -107,9 +134,13 @@ class _Engine:
         )
 
 
-def _request(money: MoneyTerms | None = None) -> AskRequest:
+def _request(money: MoneyTerms | None = None, shape: AnswerShape | None = None) -> AskRequest:
     return AskRequest(
-        task="mission.run", instructions="i", question="q", shape=TextShape(), money=money
+        task="mission.run",
+        instructions="i",
+        question="q",
+        shape=JsonShape(schema={}) if shape is None else shape,
+        money=money,
     )
 
 
@@ -289,3 +320,138 @@ def test_money_terms_reject_an_unusable_value(field: str) -> None:
     values[field] = "" if isinstance(values[field], str) else -1
     with pytest.raises(ValueError, match=field):
         MoneyTerms(**values)  # type: ignore[arg-type]
+
+
+@pytest.mark.anyio
+async def test_reask_adapter_reserves_two_ceilings_for_json_shape() -> None:
+    ledger = _Ledger()
+    engine = _Engine(ledger=ledger, max_calls_per_attempt=2)
+    gate = MoneyAgent(engine, ledger, attempt_ceiling_micro_usd=CEILING, clock=lambda: AT)
+    await gate.ask(_request(_terms(), shape=JsonShape(schema={})))
+    assert ledger.reserved[0][1] == 2 * CEILING
+
+
+@pytest.mark.anyio
+async def test_reask_adapter_reserves_one_ceiling_for_text_shape() -> None:
+    ledger = _Ledger()
+    engine = _Engine(ledger=ledger, max_calls_per_attempt=2)
+    gate = MoneyAgent(engine, ledger, attempt_ceiling_micro_usd=CEILING, clock=lambda: AT)
+    await gate.ask(_request(_terms(), shape=TextShape()))
+    assert ledger.reserved[0][1] == 1 * CEILING
+
+
+@pytest.mark.anyio
+async def test_reask_adapter_reserves_one_ceiling_for_options_shape() -> None:
+    ledger = _Ledger()
+    engine = _Engine(ledger=ledger, max_calls_per_attempt=2)
+    gate = MoneyAgent(engine, ledger, attempt_ceiling_micro_usd=CEILING, clock=lambda: AT)
+    await gate.ask(_request(_terms(), shape=OptionsShape(options=("a", "b"))))
+    assert ledger.reserved[0][1] == 1 * CEILING
+
+
+@pytest.mark.anyio
+async def test_single_call_adapter_reserves_one_ceiling_even_for_json_shape() -> None:
+    ledger = _Ledger()
+    engine = _Engine(ledger=ledger, max_calls_per_attempt=1)
+    gate = MoneyAgent(engine, ledger, attempt_ceiling_micro_usd=CEILING, clock=lambda: AT)
+    await gate.ask(_request(_terms(), shape=JsonShape(schema={})))
+    assert ledger.reserved[0][1] == 1 * CEILING
+
+
+@pytest.mark.anyio
+async def test_single_call_adapter_reserves_one_ceiling_for_text_shape() -> None:
+    ledger = _Ledger()
+    engine = _Engine(ledger=ledger, max_calls_per_attempt=1)
+    gate = MoneyAgent(engine, ledger, attempt_ceiling_micro_usd=CEILING, clock=lambda: AT)
+    await gate.ask(_request(_terms(), shape=TextShape()))
+    assert ledger.reserved[0][1] == 1 * CEILING
+
+
+@pytest.mark.anyio
+async def test_engine_unwrapped_detection() -> None:
+    ledger = _Ledger()
+    engine = _Engine(ledger=ledger, max_calls_per_attempt=1)
+    # Inner wrapped in CappedAgent without explicit max_calls_per_attempt on MoneyAgent
+    gate = MoneyAgent(
+        CappedAgent(engine, CallCap(5)),
+        ledger,
+        attempt_ceiling_micro_usd=CEILING,
+        clock=lambda: AT,
+    )
+    await gate.ask(_request(_terms(), shape=JsonShape(schema={})))
+    assert ledger.reserved[0][1] == 1 * CEILING
+
+
+@pytest.mark.anyio
+async def test_concurrent_one_call_asks_admitted_under_tight_budget() -> None:
+    # Budget admits exactly 2 * CEILING (two single-call asks, or one re-ask)
+    ledger = _Ledger(budget_limit=2 * CEILING)
+    engine = _Engine(ledger=ledger, max_calls_per_attempt=2, delay=0.01)
+    gate = MoneyAgent(engine, ledger, attempt_ceiling_micro_usd=CEILING, clock=lambda: AT)
+
+    # Two concurrent one-call (text) asks: each reserves 1 * CEILING.
+    # Total reserved concurrently is 2 * CEILING <= 2 * CEILING, so both succeed.
+    task1 = asyncio.create_task(gate.ask(_request(_terms(), shape=TextShape())))
+    task2 = asyncio.create_task(gate.ask(_request(_terms(), shape=TextShape())))
+    answers = await asyncio.gather(task1, task2)
+    assert len(answers) == 2
+    assert len(ledger.reserved) == 2
+    assert ledger.reserved[0][1] == 1 * CEILING
+    assert ledger.reserved[1][1] == 1 * CEILING
+
+
+@pytest.mark.anyio
+async def test_concurrent_reasking_asks_refused_when_exceeding_budget() -> None:
+    # Budget admits 2 * CEILING. A JsonShape ask reserves 2 * CEILING.
+    ledger = _Ledger(budget_limit=2 * CEILING)
+    engine = _Engine(ledger=ledger, max_calls_per_attempt=2, delay=0.02)
+    gate = MoneyAgent(engine, ledger, attempt_ceiling_micro_usd=CEILING, clock=lambda: AT)
+
+    task1 = asyncio.create_task(gate.ask(_request(_terms(), shape=JsonShape(schema={}))))
+    await asyncio.sleep(0.005)
+    with pytest.raises(BudgetExhaustedError):
+        await gate.ask(_request(_terms(), shape=JsonShape(schema={})))
+    await task1
+
+
+@pytest.mark.parametrize("max_calls", [0, -1])
+def test_constructor_rejects_max_calls_below_one(max_calls: int) -> None:
+    with pytest.raises(ValueError, match="between 1 and 2"):
+        MoneyAgent(
+            _Engine(),
+            _Ledger(),
+            attempt_ceiling_micro_usd=CEILING,
+            clock=lambda: AT,
+            max_calls_per_attempt=max_calls,
+        )
+
+
+@pytest.mark.parametrize("max_calls", [3, 5])
+def test_constructor_rejects_max_calls_above_reask_reserve(max_calls: int) -> None:
+    with pytest.raises(ValueError, match="between 1 and 2"):
+        MoneyAgent(
+            _Engine(),
+            _Ledger(),
+            attempt_ceiling_micro_usd=CEILING,
+            clock=lambda: AT,
+            max_calls_per_attempt=max_calls,
+        )
+
+
+def test_cli_adapters_declare_reask_capability() -> None:
+    # CLI adapters run answer_with_reask so their per-attempt capability is 2
+    assert CliAgent.max_calls_per_attempt == 2
+    assert ClaudeCodeAgent.max_calls_per_attempt == 2
+
+
+@pytest.mark.anyio
+async def test_single_call_adapter_reserves_one_ceiling_for_json_shape() -> None:
+    ledger = _Ledger()
+    engine = _Engine(ledger=ledger, max_calls_per_attempt=1)
+    gate = MoneyAgent(engine, ledger, attempt_ceiling_micro_usd=CEILING, clock=lambda: AT)
+    assert gate._max_calls_per_attempt == 1
+
+    await gate.ask(_request(money=_terms(), shape=JsonShape(schema={"type": "object"})))
+    # Single-call adapter reserves only 1x CEILING even with JsonShape
+    ((_attempt, amount),) = ledger.reserved
+    assert amount == CEILING

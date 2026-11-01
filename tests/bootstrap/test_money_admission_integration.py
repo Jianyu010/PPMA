@@ -24,8 +24,8 @@ from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
     BudgetExhaustedError,
+    JsonShape,
     ModelProvenance,
-    TextShape,
     TransientInferenceError,
     Usage,
 )
@@ -54,7 +54,7 @@ def _terms(dispatch_ceiling: int = DISPATCH, *, daily_ceiling: int = DAY) -> Mon
 
 def _request(terms: MoneyTerms) -> AskRequest:
     return AskRequest(
-        task="mission.run", instructions="i", question="q", shape=TextShape(), money=terms
+        task="mission.run", instructions="i", question="q", shape=JsonShape({}), money=terms
     )
 
 

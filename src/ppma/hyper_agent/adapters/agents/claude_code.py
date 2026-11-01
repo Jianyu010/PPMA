@@ -284,6 +284,8 @@ def _native_json_schema(
 class ClaudeCodeAgent:
     """Headless Claude Code as an ``Agent``; see the module docstring."""
 
+    max_calls_per_attempt: int = 2
+
     def __init__(
         self,
         *,
