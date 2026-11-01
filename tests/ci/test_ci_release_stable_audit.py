@@ -14,18 +14,37 @@ NEXT = "refs/tags/ppma-v0.2.0"
 
 
 class FakeGH:
-    def __init__(self, refs: list[dict[str, object]] | None = None) -> None:
-        self.refs = refs if refs is not None else [self.tag(REF, A)]
+    def __init__(
+        self,
+        refs: list[dict[str, object]] | None = None,
+        *,
+        rounds: list[list[dict[str, object]]] | None = None,
+    ) -> None:
+        default = refs if refs is not None else [self.tag(REF, A)]
+        self.rounds = rounds if rounds is not None else [default]
         self.calls = 0
+        self.round = -1
 
     @staticmethod
     def tag(name: str, sha: str, *, kind: str = "commit") -> dict[str, object]:
         return {"ref": name, "object": {"type": kind, "sha": sha}}
 
     def call(self, method: str, path: str) -> object:
-        assert (method, path) == ("GET", "/git/matching-refs/tags/ppma-v")
+        assert method == "GET"
+        assert path.startswith("/tags?per_page=100&page=")
+        page = int(path.rsplit("=", 1)[-1])
+        if page == 1:
+            self.round += 1
         self.calls += 1
-        return self.refs
+        refs = self.rounds[min(self.round, len(self.rounds) - 1)]
+        chunk = refs[(page - 1) * 100 : page * 100]
+        return [
+            {
+                "name": str(ref["ref"]).removeprefix("refs/tags/"),
+                "commit": ref["object"],
+            }
+            for ref in chunk
+        ]
 
 
 def sample(gh: FakeGH | None = None, *, attempt: int = 2) -> dict[str, object]:
@@ -179,3 +198,49 @@ def test_successful_publish_with_moved_tag_has_accurate_alert_reason() -> None:
     result = compare(before, after, publish_outcome="success", prepare_outcome="success")
     assert result["state"] == "ALERT"
     assert result["reason"] == "stable ref removed or moved; investigate"
+
+
+def test_more_than_one_thousand_nightly_tags_remain_a_complete_observation() -> None:
+    nightly = [FakeGH.tag(f"refs/tags/ppma-v0.1.{n}", A) for n in range(1, 1102)]
+    gh = FakeGH([FakeGH.tag(REF, A), *nightly])
+    result = sample(gh)
+    assert result["state"] == "OBSERVED"
+    assert result["stable_refs"] == {REF: A}
+    assert gh.calls == 24  # 12 pages, including short tail, in each complete scan
+
+
+def test_exact_full_page_fetches_next_page_before_claiming_complete() -> None:
+    refs = [FakeGH.tag(f"refs/tags/ppma-v0.1.{n}", A) for n in range(1, 100)]
+    gh = FakeGH([FakeGH.tag(REF, A), *refs])
+    assert sample(gh)["state"] == "OBSERVED"
+    assert gh.calls == 4  # full page + empty page, repeated
+
+
+def test_drift_between_scans_blocks_even_when_stable_tags_are_unchanged() -> None:
+    first = [FakeGH.tag(REF, A), FakeGH.tag("refs/tags/ppma-v0.1.1", A)]
+    second = [FakeGH.tag(REF, A), FakeGH.tag("refs/tags/ppma-v0.1.2", A)]
+    assert sample(FakeGH(rounds=[first, second]))["state"] == "BLOCKED"
+
+
+def test_changed_stable_tag_between_scans_blocks() -> None:
+    assert (
+        sample(FakeGH(rounds=[[FakeGH.tag(REF, A)], [FakeGH.tag(REF, B)]]))["state"]
+        == "BLOCKED"
+    )
+
+
+def test_duplicate_across_page_boundary_blocks() -> None:
+    refs = [FakeGH.tag(f"refs/tags/ppma-v0.1.{n}", A) for n in range(1, 101)]
+    refs.append(FakeGH.tag("refs/tags/ppma-v0.1.1", A))
+    assert sample(FakeGH(refs))["state"] == "BLOCKED"
+
+
+def test_malformed_second_page_blocks() -> None:
+    refs = [FakeGH.tag(f"refs/tags/ppma-v0.1.{n}", A) for n in range(1, 101)]
+    refs.append(FakeGH.tag("refs/tags/ppma-v0.1.101", "bad"))
+    assert sample(FakeGH(refs))["state"] == "BLOCKED"
+
+
+def test_explicit_page_cap_blocks_instead_of_truncating() -> None:
+    refs = [FakeGH.tag(f"refs/tags/ppma-v0.1.{n}", A) for n in range(1, 10001)]
+    assert sample(FakeGH(refs))["state"] == "BLOCKED"
