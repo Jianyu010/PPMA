@@ -1205,9 +1205,9 @@ Draft creation and ready-for-review stay separate. The code connector's `ready_f
 owner confirmation and an expected SHA. `pr_status(required_checks=[...])` reports the named gates'
 check-run and commit-status evidence, including `merge-gate` when requested. A skipped/unknown or
 missing check, draft, incomplete read or changed head cannot establish a pass. The list is policy
-input, not an inferred merge authorization. See ADR-0051: a real Commander run recorded the live
+input, not an inferred merge authorization. See ADR-0051: a real Commander run produced the live
 trace from issue #2106 through mission publication to PR #2188 (status entry
-`2026-11-01-live-mission-publication-trace.md`); the PR-metadata gap that trace exposed stays open.
+`2026-11-01-live-mission-publication-trace.md`); the PR-metadata gap it exposed stays open (#2237).
 
 ## 4. Memory: entries and surfaces
 
