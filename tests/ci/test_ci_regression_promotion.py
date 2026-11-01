@@ -498,3 +498,55 @@ def test_token_warning_survives_a_later_required_case_failure() -> None:
     assert result["reason"] == "missing_metric"
     assert result["completeness_warnings"] == [f"{CASE}:output_tokens:sharp_drop"]
     assert result["promotion_authorized"] is False
+
+
+@pytest.mark.parametrize("name", ["model_calls", "input_tokens", "output_tokens"])
+def test_one_missing_physical_counter_is_not_hidden_by_relative_tolerance(name: str) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    for attempt in row["physical_attempts"]:
+        attempt[name] = 1_000_000_000
+    row["totals"][name] = 2_999_999_999
+    row["metrics"][name] = 2_999_999_999
+    if name != "model_calls":
+        reference["cases"][CASE]["metrics"][name] = 3_000_000_000
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "retry_cost_omitted"
+
+
+@pytest.mark.parametrize("name", ["model_calls", "input_tokens", "output_tokens"])
+def test_one_missing_projected_counter_is_not_hidden_by_relative_tolerance(
+    name: str,
+) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    for attempt in row["physical_attempts"]:
+        attempt[name] = 1_000_000_000
+    row["totals"][name] = 3_000_000_000
+    row["metrics"][name] = 2_999_999_999
+    if name != "model_calls":
+        reference["cases"][CASE]["metrics"][name] = 3_000_000_000
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "retry_cost_omitted"
+
+
+@pytest.mark.parametrize("discrepancy", ["physical_totals", "metric_projection"])
+def test_large_cost_cannot_hide_a_micro_usd_discrepancy(discrepancy: str) -> None:
+    required, measurement, reference = fixture()
+    row = measurement["cases"][CASE]
+    for attempt in row["physical_attempts"]:
+        attempt["cost_usd"] = 1000.0
+    row["totals"]["cost_usd"] = 3000.0
+    row["metrics"]["cost_usd"] = 3000.0
+    if discrepancy == "physical_totals":
+        row["totals"]["cost_usd"] -= 0.000002
+        row["metrics"]["cost_usd"] -= 0.000002
+    else:
+        row["metrics"]["cost_usd"] -= 0.000002
+    reference["cases"][CASE]["metrics"]["cost_usd"] = 3000.0
+    required[CASE]["metrics"]["cost_usd"]["absolute_limit"] = 4000.0
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "BLOCKED"
+    assert result["reason"] == "retry_cost_omitted"
