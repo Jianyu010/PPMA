@@ -106,6 +106,26 @@ def test_skipped_or_unknown_publish_does_not_claim_no_new_tags() -> None:
         assert compare(before, after, publish_outcome=outcome)["state"] == "BLOCKED"
 
 
+def test_successful_noop_publish_reports_no_stable_ref_change() -> None:
+    before, after = sample(), sample()
+    result = compare(before, after, publish_outcome="success", prepare_outcome="success")
+    assert result["state"] == "OBSERVED"
+    assert result["new_stable_tags"] == []
+    assert result["removed_or_moved_tags"] == []
+    assert result["reason"] == "no stable ref changed during this run"
+    assert result["candidate_failure_proven"] is False
+
+
+def test_successful_publish_with_new_stable_tag_reports_addition() -> None:
+    before = sample()
+    after = sample(FakeGH([FakeGH.tag(REF, A), FakeGH.tag(NEXT, B)]))
+    result = compare(before, after, publish_outcome="success", prepare_outcome="success")
+    assert result["state"] == "OBSERVED"
+    assert result["new_stable_tags"] == [{"ref": NEXT, "sha": B}]
+    assert result["reason"] == "stable ref added; release proof assessed elsewhere"
+    assert result["candidate_failure_proven"] is False
+
+
 def test_failed_prepare_without_new_tag_is_not_candidate_proof() -> None:
     before, after = sample(), sample()
     result = compare(before, after, publish_outcome="success", prepare_outcome="failure")
