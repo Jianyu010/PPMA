@@ -43,12 +43,16 @@ Missing, false or throwing ledger verification produces `BLOCKED` with the fixed
 must agree with the physical totals. Usage counters (model calls, input and
 output tokens) are reconciled as **exact integers**, including against every
 physical attempt; a relative tolerance would hide one omitted retry at large
-volumes. Projected counters with a non-integer, negative or non-finite value
+volumes. Projected and declared counters with a non-integer, negative or non-finite value
 are rejected as `invalid_measurement`, not mislabeled as omitted retries.
-USD totals and their metric projections permit at most four float64 ULPs
-(or 1e-12, whichever is larger) of addition roundoff, with zero relative
-tolerance. This narrow arithmetic allowance scales with floating-point
-precision, not a percentage of spend; micro-USD omissions remain BLOCKED.
+USD physical attempts are summed using `math.fsum`. Declared totals and metric
+projections permit only a bounded absolute addition-roundoff allowance of
+`max(1e-12, (physical_attempt_count + 1) * ULP(max(total_values)))`, with
+zero relative tolerance and at most 200 attempts. This accommodates producers
+that sum float64 addends in a different order, without treating missing paid
+attempts as acceptable. Offline tests reject 2e-6 USD omissions even with 100
+paid attempts. The tolerance is not a currency-grade precision guarantee;
+independent authenticated cost/price evidence remains mandatory.
 This is arithmetic reconciliation, **not** independent ledger authentication.
 Missing values are never zero.
 
