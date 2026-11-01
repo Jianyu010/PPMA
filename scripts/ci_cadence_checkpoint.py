@@ -167,11 +167,19 @@ def advance(
     created = _utc_moment(run.get("created_at"))
     if created is None:
         return block("source run has no valid UTC creation time")
-    checkpoint_date = created.date().isoformat()
+    # Scheduled runs may start after midnight UTC (the runner has been delayed
+    # for hours). Use the authenticated scheduled Tuesday, not the actual UTC
+    # creation day, or retries can mint a different immutable checkpoint date.
+    # Manual dispatches retain their existing observed UTC-day naming rule.
+    scheduled = run.get("event") == "schedule"
+    tier = week(created, scheduled=scheduled)
+    if scheduled and tier["week"] is None:
+        return block("scheduled run outside authenticated Tuesday window")
+    checkpoint_date = tier["week"] if scheduled else created.date().isoformat()
     # The lane and this observer must agree on the tier, so both read the run's own
     # event: a release-week Tuesday is a biweekly week only when it is the scheduled
     # run, and a dispatch is a Weekly run whatever day the calendar says (#1284 F6).
-    if week(created, scheduled=run.get("event") == "schedule")["tier"] == "biweekly":
+    if tier["tier"] == "biweekly":
         # A release-week Tuesday runs the biweekly lane (#1284), which is not a Weekly
         # run: there is no Weekly evidence to prove and no weekly-YYYY-MM-DD tag due.
         result["checkpoint"] = {"state": "SKIPPED", "reason": NO_WEEKLY_CHECKPOINT, "ref": None}
