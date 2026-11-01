@@ -3,6 +3,9 @@
 ``ppma export`` writes the owner's readable copy of a space (#462, ADR-0035).
 ``ppma backup <path>`` copies the data directory, ``ppma restore <path>`` puts a copy back into
 an empty one (#461).
+``ppma deliveries`` lists this install's deliveries and which publication waits for the owner's
+activation; ``ppma promote <delivery>`` activates one (ADR-0053, #2229). Both are clients of the
+running server's owner routes, its one door to state it owns.
 """
 
 import argparse
@@ -20,6 +23,15 @@ import uvicorn
 from fastapi import FastAPI
 
 from ppma.api.app import stop_streams
+from ppma.api.auth import OWNER_TOKEN_PATH, owner_token
+from ppma.api.owner_client import (
+    DEFAULT_SERVER_URL,
+    DEFAULT_TIMEOUT,
+    OwnerClient,
+    OwnerRefused,
+    OwnerUnreachable,
+    OwnerUnreadable,
+)
 from ppma.bootstrap import AUTH_MODES, INFERENCE_MODES, PROFILES, build
 from ppma.bootstrap.backups import (
     BackupError,
@@ -35,6 +47,8 @@ from ppma.bootstrap.host_zone import host_zone
 from ppma.bootstrap.trust import TRUST_LEVELS, parse_cleared
 from ppma.bootstrap.wiring import AGENTS
 from ppma.common.version import build_version
+from ppma.core.delivery import DeliveryRecord, PromotionState
+from ppma.core.records import OWNER_SPACE
 from ppma.runtime.observe.export import PLAINTEXT_NOTICE
 from ppma.runtime.timers.backup import DEFAULT_INTERVAL
 
@@ -91,6 +105,158 @@ def _run_backup_command(args: argparse.Namespace) -> int:
         print(f"ppma {args.command}: {exc}", file=sys.stderr)
         return 1
     return 0
+
+
+def _owner_arguments(parser: argparse.ArgumentParser) -> None:
+    """The options the commands over the owner routes share."""
+    parser.add_argument(
+        "--server",
+        default=DEFAULT_SERVER_URL,
+        metavar="URL",
+        help=f"The running PPMA to call (default {DEFAULT_SERVER_URL}).",
+    )
+    parser.add_argument("--space", default=OWNER_SPACE, help="The space to act in (default: me).")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT,
+        metavar="SECONDS",
+        help=f"Wall seconds one request may take (default {DEFAULT_TIMEOUT:g}).",
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="Print the delivery record(s) as JSON lines."
+    )
+
+
+def _owner_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    deliveries = commands.add_parser(
+        "deliveries",
+        help="List deliveries and the publications that wait for your activation.",
+        description=(
+            "List this install's deliveries, newest first, and mark the ones a target withheld "
+            "and the owner's policy left pending (a draft pull request, an unsent message; "
+            "ADR-0053). Reads the running server's owner route; --json prints one record per "
+            "line."
+        ),
+    )
+    _owner_arguments(deliveries)
+    promote = commands.add_parser(
+        "promote",
+        help="Activate a publication that waits for you.",
+        description=(
+            "Activate one withheld publication through the running server's owner route and "
+            "print where it is now active. Repeating the call is not an error; a target that "
+            "refuses is reported with its reason and can be retried. `ppma deliveries` prints "
+            "the ids."
+        ),
+    )
+    promote.add_argument("delivery", help="The delivery id to activate.")
+    _owner_arguments(promote)
+
+
+def _run_owner_command(args: argparse.Namespace) -> int:
+    """Run one command over the owner routes; every failure is one line on stderr."""
+    command = f"ppma {args.command}"
+    try:
+        client = OwnerClient(args.server, owner_token(), args.timeout)
+    except (RuntimeError, ValueError) as exc:  # an owner token or server URL this install refuses
+        print(f"{command}: {exc}", file=sys.stderr)
+        return 1
+    try:
+        if args.command == "promote":
+            return _promote_delivery(client, args, command=command)
+        return _list_deliveries(client, args)
+    except OwnerRefused as exc:
+        print(f"{command}: {_refusal(exc)}", file=sys.stderr)
+    except OwnerUnreachable as exc:
+        print(
+            f"{command}: no PPMA server answered at {client.base_url} ({exc}). Start it with "
+            "`ppma serve`, or pass --server.",
+            file=sys.stderr,
+        )
+    except OwnerUnreadable as exc:
+        print(
+            f"{command}: the server answered something this PPMA cannot read: {exc}",
+            file=sys.stderr,
+        )
+    return 1
+
+
+def _promote_delivery(client: OwnerClient, args: argparse.Namespace, *, command: str) -> int:
+    record = client.promote(args.delivery, args.space)
+    if args.json:
+        print(record.model_dump_json())
+    if record.promotion is PromotionState.PROMOTED:
+        if not args.json:
+            print(_activated(record))
+        return 0
+    # A target may refuse after the delivery succeeded; the record keeps why, and the owner
+    # can retry the same command (`promotion: failed`).
+    reason = record.promotion_error or f"the delivery stands at {record.promotion.value}"
+    print(f"{command}: {record.delivery_id} is not active: {reason}", file=sys.stderr)
+    return 1
+
+
+def _activated(record: DeliveryRecord) -> str:
+    """What the owner reads after an activation: the record, where it is, how it was published."""
+    url = record.promotion_url or record.url or "the target"
+    kind = record.promotion_kind
+    return f"Activated {record.delivery_id}: {url} is now active" + (
+        f" (published as {kind})." if kind else "."
+    )
+
+
+def _list_deliveries(client: OwnerClient, args: argparse.Namespace) -> int:
+    records = client.deliveries(args.space)
+    if args.json:
+        for record in records:
+            print(record.model_dump_json())
+        return 0
+    if not records:
+        print(f"No deliveries in space {args.space!r}.")
+        return 0
+    standings = [_standing(record) for record in records]
+    id_width = max(len(record.delivery_id) for record in records)
+    standing_width = max(len(standing) for standing in standings)
+    print(f"{'DELIVERY ID':<{id_width}}  {'STATUS':<{standing_width}}  TARGET  TITLE")
+    for record, standing in zip(records, standings, strict=True):
+        print(
+            f"{record.delivery_id:<{id_width}}  {standing:<{standing_width}}  "
+            f"{record.target}  {_one_line(record.title)}"
+        )
+    waiting = standings.count(PromotionState.PENDING.value)
+    if waiting:
+        print(f"{waiting} of these wait for activation: ppma promote <delivery id>.")
+    return 0
+
+
+def _standing(record: DeliveryRecord) -> str:
+    """One word for where a delivery stands: an open activation first, else the delivery itself."""
+    if record.promotion is PromotionState.NONE:
+        return record.state.value
+    return record.promotion.value
+
+
+def _one_line(text: str, limit: int = 60) -> str:
+    """A title on one row of the listing: whitespace folded, cut at ``limit`` characters."""
+    folded = " ".join(text.split())
+    return folded if len(folded) <= limit else folded[: limit - 1] + "…"
+
+
+def _refusal(exc: OwnerRefused) -> str:
+    """What to say about a server that said no, naming the next step where there is one."""
+    if exc.status == 401:
+        return (
+            "the server rejected the owner token: PPMA_OWNER_TOKEN, or "
+            f"{OWNER_TOKEN_PATH}, must hold the token the server was started with"
+        )
+    if exc.status == 403:
+        return "this token speaks for an app, not the owner"
+    if exc.status == 404:
+        return "this server does not serve the owner delivery routes (a version mismatch?)"
+    if exc.status == 503:
+        return f"this server has no delivery target wired ({exc.reason})"
+    return exc.reason
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -225,6 +391,7 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Seconds between automatic backups (default {DEFAULT_INTERVAL:g}).",
     )
     _backup_commands(commands)
+    _owner_commands(commands)
     export = commands.add_parser(
         "export",
         help="Write a readable copy of a space (a zip of JSON and files; not encrypted).",
@@ -240,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     export.add_argument("--force", action="store_true", help="Replace an existing file.")
     args = parser.parse_args(argv)
+    if args.command in {"deliveries", "promote"}:
+        return _run_owner_command(args)
     if args.command == "export":
         return _export(args)
     if args.command in {"backup", "restore"}:

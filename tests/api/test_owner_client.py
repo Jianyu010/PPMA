@@ -1,0 +1,173 @@
+"""The owner's client for the loopback owner routes (#2229, ADR-0053).
+
+The real app is served on a loopback port and driven with the client ``ppma`` uses, so the
+paths, the bearer token, the record shape and every refusal go the way they do in production.
+No model call, and no network beyond the loopback socket.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from ppma.api.auth import CredentialLookup, DevTokenAuth, Principal, Role, StrictAuth
+from ppma.api.owner_client import OwnerClient, OwnerRefused, OwnerUnreachable, server_url
+from ppma.core.delivery import PromotionState
+from tests.api import delivery_kit, helpers
+
+_OWNER = "o" * 40
+_PENDING = "01K8Z3Q4R5S6T7V8W9X0Y1Z2A4"
+_SEEN = "01K8Z3Q4R5S6T7V8W9X0Y1Z2A5"
+_UNKNOWN = "01K8Z3Q4R5S6T7V8W9X0Y1Z2A9"
+
+
+class _AppAuth:
+    """An authenticator that says the caller is an app: the owner guard's 403."""
+
+    async def check(self, token: str | None, credentials: CredentialLookup) -> Principal | None:
+        return Principal(Role.APP, app="notes")
+
+
+@pytest.mark.anyio
+async def test_the_client_lists_the_spaces_deliveries_newest_first(tmp_path: Path) -> None:
+    with delivery_kit.serving(tmp_path) as (base, state, _target):
+        await delivery_kit.seed(
+            state,
+            delivery_kit.delivered(_PENDING, promotion=PromotionState.PENDING),
+            delivery_kit.delivered(_SEEN, promotion=PromotionState.NONE, minute=5),
+        )
+        listed = OwnerClient(base, "test-token").deliveries()
+
+    assert [record.delivery_id for record in listed] == [_SEEN, _PENDING]
+    assert [record.promotion for record in listed] == [PromotionState.NONE, PromotionState.PENDING]
+
+
+@pytest.mark.anyio
+async def test_an_install_with_no_delivery_lists_nothing(tmp_path: Path) -> None:
+    with delivery_kit.serving(tmp_path) as (base, _state, _target):
+        assert OwnerClient(base, "test-token").deliveries() == []
+
+
+@pytest.mark.anyio
+async def test_the_client_activates_a_pending_publication_once(tmp_path: Path) -> None:
+    with delivery_kit.serving(tmp_path) as (base, state, target):
+        await delivery_kit.seed(
+            state, delivery_kit.delivered(_PENDING, promotion=PromotionState.PENDING)
+        )
+        client = OwnerClient(base, "test-token")
+        first = client.promote(_PENDING)
+        again = client.promote(_PENDING)
+
+    assert first.promotion is PromotionState.PROMOTED
+    assert first.promotion_url == delivery_kit.URL
+    assert first.promotion_at is not None
+    assert again.promotion is PromotionState.PROMOTED
+    assert len(target.promotions) == 1, "a second call must not call the target again"
+    assert target.promotions[0].kind == "draft"
+    assert target.promotions[0].expected_head == delivery_kit.HEAD
+
+
+@pytest.mark.anyio
+async def test_a_refusing_target_answers_a_failed_record(tmp_path: Path) -> None:
+    target = delivery_kit.DraftTarget(refusal="still a draft upstream")
+    with delivery_kit.serving(tmp_path, target=target) as (base, state, _target):
+        await delivery_kit.seed(
+            state, delivery_kit.delivered(_PENDING, promotion=PromotionState.PENDING)
+        )
+        record = OwnerClient(base, "test-token").promote(_PENDING)
+
+    assert record.promotion is PromotionState.FAILED
+    assert record.promotion_error == "still a draft upstream"
+
+
+@pytest.mark.anyio
+async def test_an_unknown_delivery_keeps_the_servers_sentence(tmp_path: Path) -> None:
+    with (
+        delivery_kit.serving(tmp_path) as (base, _state, _target),
+        pytest.raises(OwnerRefused) as refused,
+    ):
+        OwnerClient(base, "test-token").promote(_UNKNOWN)
+    assert refused.value.status == 409
+    assert "no delivery" in refused.value.reason
+
+
+@pytest.mark.anyio
+async def test_a_policy_of_never_refuses_activation(tmp_path: Path) -> None:
+    with delivery_kit.serving(tmp_path) as (base, state, _target):
+        await delivery_kit.seed(
+            state, delivery_kit.delivered(_PENDING, promotion=PromotionState.SKIPPED)
+        )
+        with pytest.raises(OwnerRefused) as refused:
+            OwnerClient(base, "test-token").promote(_PENDING)
+    assert refused.value.status == 409
+    assert "never promote" in refused.value.reason
+
+
+@pytest.mark.anyio
+async def test_the_wrong_owner_token_is_refused(tmp_path: Path) -> None:
+    with (
+        delivery_kit.serving(tmp_path, auth=StrictAuth(_OWNER)) as (base, _state, _target),
+        pytest.raises(OwnerRefused) as refused,
+    ):
+        OwnerClient(base, "a-token-the-server-never-took").deliveries()
+    assert refused.value.status == 401
+
+
+@pytest.mark.anyio
+async def test_an_app_token_may_not_reach_the_owner_routes(tmp_path: Path) -> None:
+    with (
+        delivery_kit.serving(tmp_path, auth=_AppAuth()) as (base, _state, _target),
+        pytest.raises(OwnerRefused) as refused,
+    ):
+        OwnerClient(base, "an-app-token").deliveries()
+    assert refused.value.status == 403
+
+
+def test_no_server_is_unreachable() -> None:
+    client = OwnerClient(f"http://127.0.0.1:{helpers.free_port()}", "test-token", timeout=5)
+    with pytest.raises(OwnerUnreachable):
+        client.deliveries()
+
+
+@pytest.mark.anyio
+async def test_a_server_without_delivery_wired_says_so(tmp_path: Path) -> None:
+    with delivery_kit.serving(tmp_path, wire=False) as (base, _state, _target):
+        client = OwnerClient(base, "test-token")
+        assert client.deliveries() == []
+        with pytest.raises(OwnerRefused) as refused:
+            client.promote(_PENDING)
+    assert refused.value.status == 503
+    assert "not wired" in refused.value.reason
+
+
+@pytest.mark.anyio
+async def test_the_client_ignores_an_environment_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An operator's proxy has no say in a loopback owner request; a client that honoured it
+    # would send the owner token to that proxy instead of the server on this machine.
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1")
+    # A host's own NO_PROXY would excuse the loopback from the check this test makes.
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    with delivery_kit.serving(tmp_path, auth=DevTokenAuth()) as (base, _state, _target):
+        assert OwnerClient(base, "test-token").deliveries() == []
+
+
+def test_a_bare_host_port_names_an_http_server() -> None:
+    assert server_url("127.0.0.1:8765") == "http://127.0.0.1:8765"
+    assert server_url("http://127.0.0.1:9000/") == "http://127.0.0.1:9000"
+    assert server_url(" https://ppma.example:443 ") == "https://ppma.example:443"
+
+
+@pytest.mark.parametrize(
+    "url", ["", "http://", "ftp://127.0.0.1:8765", "http://127.0.0.1:8765?x=1"]
+)
+def test_a_server_url_this_client_cannot_use_is_refused_at_once(url: str) -> None:
+    with pytest.raises(ValueError, match="server URL"):
+        OwnerClient(url, "test-token")
+
+
+def test_an_empty_owner_token_is_refused_at_once() -> None:
+    with pytest.raises(ValueError, match="token is empty"):
+        OwnerClient("http://127.0.0.1:8765", " ")

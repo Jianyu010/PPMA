@@ -1,0 +1,161 @@
+"""The owner's client for PPMA's own loopback routes (ADR-0053, #2229).
+
+The routes under ``/_local`` are the one door to what only the owner may do on an install: they
+answer loopback clients only and take the owner token the server was started with. The GUI and
+the Feed call them over HTTP; ``ppma deliveries`` and ``ppma promote`` do too, through this
+client, instead of opening a data directory a running server owns.
+
+Three properties are deliberate:
+
+* It speaks the routes ``api.local`` serves and parses their answers into
+  :class:`ppma.core.delivery.DeliveryRecord`, so a server whose reply no longer matches the
+  record model is reported, never half-shown.
+* It never routes through an environment proxy: the server is on this machine, and an operator's
+  ``HTTP_PROXY`` has no say in where an owner request goes.
+* A refusal keeps the server's own sentence and status, so a caller can say why rather than
+  guess.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from pydantic import ValidationError
+
+from ppma.core.delivery import DeliveryRecord
+from ppma.core.records import OWNER_SPACE
+
+__all__ = [
+    "DEFAULT_SERVER_URL",
+    "DEFAULT_TIMEOUT",
+    "DELIVERIES_PATH",
+    "PROMOTE_PATH",
+    "OwnerClient",
+    "OwnerRefused",
+    "OwnerUnreachable",
+    "OwnerUnreadable",
+    "server_url",
+]
+
+DEFAULT_SERVER_URL = "http://127.0.0.1:8765"
+"""Where ``ppma serve`` listens unless ``--port`` says otherwise."""
+
+DEFAULT_TIMEOUT = 60.0
+"""Wall seconds one owner request may take; activation waits on the target's own network call."""
+
+DELIVERIES_PATH = "/_local/deliveries"
+"""The owner's listing route: every committed delivery in the space, newest first."""
+
+PROMOTE_PATH = "/_local/deliveries/{delivery}/promote"
+"""The owner's activation route: one withheld publication, named by its delivery id."""
+
+
+class OwnerUnreachable(Exception):
+    """No PPMA server answered at the URL (nothing listening, a refused connection, a timeout)."""
+
+
+class OwnerRefused(Exception):
+    """The server answered and said no; ``reason`` is its own sentence, never a guess."""
+
+    def __init__(self, status: int, reason: str) -> None:
+        super().__init__(f"{status}: {reason}")
+        self.status = status
+        self.reason = reason
+
+
+class OwnerUnreadable(Exception):
+    """The server answered 2xx with something this client cannot read (a version mismatch)."""
+
+
+def server_url(value: str) -> str:
+    """``--server`` normalized: a bare ``host:port`` means ``http://`` there; no trailing slash."""
+    text = value.strip()
+    if "://" not in text:
+        text = f"http://{text}"
+    return text.rstrip("/")
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerClient:
+    """One owner of one install, calling the owner routes of its running server."""
+
+    base_url: str = DEFAULT_SERVER_URL
+    token: str = ""
+    timeout: float = DEFAULT_TIMEOUT
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "base_url", server_url(self.base_url))
+        object.__setattr__(self, "token", self.token.strip())
+        # Checked here, before any request: httpx raises from inside the call for a base URL it
+        # cannot use, and a caller has already returned from this class by then.
+        try:
+            address = httpx.URL(self.base_url)
+        except httpx.InvalidURL as exc:
+            raise ValueError(f"not a usable server URL: {exc}") from exc
+        if address.scheme not in {"http", "https"} or not address.host:
+            raise ValueError(f"the server URL must be http(s)://host:port, not {self.base_url!r}")
+        if address.query or address.fragment:
+            raise ValueError("the server URL cannot carry a query or a fragment")
+        if not self.token:
+            raise ValueError("the owner token is empty")
+        # `not (timeout > 0)` also refuses a NaN, which would time out at once and say nothing.
+        if not self.timeout > 0:
+            raise ValueError("the wall limit must be a positive number of seconds")
+
+    def deliveries(self, space: str = OWNER_SPACE) -> list[DeliveryRecord]:
+        """Every committed delivery in ``space``, newest first."""
+        answer = self._send("GET", DELIVERIES_PATH, space)
+        if not isinstance(answer, list):
+            raise OwnerUnreadable("the delivery listing is not a JSON array")
+        return [_record(item) for item in answer]
+
+    def promote(self, delivery: str, space: str = OWNER_SPACE) -> DeliveryRecord:
+        """Activate the withheld publication of one delivery and return the record it committed.
+
+        An already-promoted delivery answers the same way, so repeating the call is not an
+        error; a target that refuses answers with the record in ``promotion: failed``, whose
+        ``promotion_error`` says why.
+        """
+        path = PROMOTE_PATH.format(delivery=quote(delivery, safe=""))
+        return _record(self._send("POST", path, space))
+
+    def _send(self, method: str, path: str, space: str) -> Any:
+        """One request to the owner route at ``path``; the server's JSON answer."""
+        try:
+            with httpx.Client(
+                base_url=self.base_url,
+                timeout=self.timeout,
+                trust_env=False,  # the server is on this machine, never behind a configured proxy
+                headers={"authorization": f"Bearer {self.token}"},
+            ) as http:
+                response = http.request(method, path, params={"space": space})
+        except httpx.HTTPError as exc:
+            raise OwnerUnreachable(str(exc) or type(exc).__name__) from exc
+        if response.status_code >= 400:
+            raise OwnerRefused(response.status_code, _reason(response))
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise OwnerUnreadable(f"the answer is not JSON: {exc}") from exc
+
+
+def _reason(response: httpx.Response) -> str:
+    """The server's own sentence: FastAPI's ``detail``, else its status line."""
+    try:
+        detail: Any = response.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    if isinstance(detail, str) and detail.strip():
+        return detail.strip()
+    return response.reason_phrase or f"HTTP {response.status_code}"
+
+
+def _record(answer: Any) -> DeliveryRecord:
+    """One delivery record, as the server committed it."""
+    try:
+        return DeliveryRecord.model_validate(answer)
+    except ValidationError as exc:
+        raise OwnerUnreadable(f"the answer is not a delivery record: {exc}") from exc

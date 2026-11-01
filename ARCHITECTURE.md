@@ -223,7 +223,9 @@ routes: memory views, dispatches, explain, converse and `POST`/`DELETE /v0/apps/
 app posts, streams and updates its manifest only as itself; the API hands the principal's app to
 `Doorbell.ingest`, which rejects a batch with a foreign `source.app` (403) before anything is
 recorded. The `/_local` observation routes (`api/local.py`: ledger, status, settle; ADR-0031)
-serve loopback clients and the owner only.
+serve loopback clients and the owner only. `api/owner_client.py` is the same surface from the
+other side: the client `ppma deliveries` and `ppma promote` use, so a terminal action is the one
+request the GUI would make, with the token the server was started with (#2229).
 
 It also serves **PPMA's own GUI** (`api/gui.py`, static files in `api/gui_assets/`) at `/app/`: the
 feed, model setup, linked apps and import. Model setup saves named API connections — a name, base
@@ -710,8 +712,10 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   `~/.config/ppma/promotion.json` and `PPMA_DELIVERY_PROMOTION`, each naming a scheme or a whole
   target; a target's own rule beats its scheme's, and the environment beats the file for the
   selector it names. Promotion binds the published head, verifies by read-back, and never
-  rewrites a succeeded delivery. Nothing here names pull requests, so a mail, docs or calendar
-  target reuses the policy, record and route.
+  rewrites a succeeded delivery. `ppma deliveries` and `ppma promote <id>` are the command-line
+  surface for the same route (#2229): a client of the running server's owner routes, never a
+  second writer of the data directory that server owns. Nothing here names pull requests, so a
+  mail, docs or calendar target reuses the policy, record and route.
   The legacy dispatch runner also retains completed result files through Core before review
   and workspace cleanup (#2128). Their file references stay on the dispatch record, so the
   same artifact reader and delivery service work after cleanup; a file-store failure becomes

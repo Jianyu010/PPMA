@@ -8,14 +8,18 @@ SSE walkthrough and the heartbeat tests possible without a real socket.
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+import socket
+import threading
+import time
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import anyio
+import uvicorn
 from pydantic import BaseModel
 
 from ppma.api.app import create_app
@@ -86,6 +90,38 @@ def build_app(
         state=built.state,
         views=built.views,
     )
+
+
+def free_port() -> int:
+    """One loopback port nothing is listening on right now."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@contextmanager
+def served(app: Any) -> Iterator[str]:
+    """Serve ``app`` on a free loopback port in a thread; yield its base URL.
+
+    A synchronous client (``OwnerClient``, ``ppma``'s commands) cannot share this thread's event
+    loop with the server, so the server gets a thread and a loop of its own.
+    """
+    port = free_port()
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", lifespan="off")
+    )
+    thread = threading.Thread(target=server.run, name="test-server", daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 30
+        while not server.started:
+            assert thread.is_alive(), "the server exited before it started"
+            assert time.monotonic() < deadline, "the server did not start in 30s"
+            time.sleep(0.01)
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=30)
 
 
 def manifest(app: str = "notes", *, version: str = "1.0.0") -> AppManifest:
