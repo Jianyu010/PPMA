@@ -69,12 +69,20 @@ def checkpoint_obligation(
         return {"state": "BLOCKED", "ref": None, "reason": "candidate cutoff is not Tuesday"}
     ref = f"weekly-{day}"
     if verdict != "PASS":
-        return {"state": "BLOCKED", "ref": ref, "reason": "full biweekly release evidence is not PASS"}
+        return {
+            "state": "BLOCKED",
+            "ref": ref,
+            "reason": "full biweekly release evidence is not PASS",
+        }
     if report is None or report.candidate_sha != sha or report.verdict != "PASS":
         return {"state": "BLOCKED", "ref": ref, "reason": "same-SHA matrix PASS is missing"}
     required = [row for row in report.rows if row.required]
     if not required or any(row.status != "PASS" for row in required):
-        return {"state": "BLOCKED", "ref": ref, "reason": "required physical/manual matrix rows not proven"}
+        return {
+            "state": "BLOCKED",
+            "ref": ref,
+            "reason": "required physical/manual matrix rows not proven",
+        }
     return {
         "state": "AWAITING_TRUSTED_OBSERVER",
         "ref": ref,
