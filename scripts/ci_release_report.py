@@ -23,6 +23,7 @@ import os
 import re
 import sys
 import tempfile
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,46 @@ def _clean(value: Any, *, limit: int = MAX_REASON) -> str:
     return " ".join(str(value).split())[:limit]
 
 
+
+def checkpoint_obligation(
+    candidate: dict[str, Any] | None,
+    verdict: str,
+    report: matrix.Report | None,
+) -> dict[str, str | None]:
+    """Report D11's release-week rollback obligation; never authorize a ref write.
+
+    A Tuesday biweekly replaces Weekly, but a full biweekly PASS must eventually
+    create the same week's immutable weekly-YYYY-MM-DD rollback tag (ADR-0021
+    Amendment 16). The Tuesday Weekly observer deliberately skips this run.
+    Only a *separate trusted post-signoff observer* may authenticate all source
+    runs and create that ref. A report-only release receipt cannot do so.
+    """
+    if candidate is None:
+        return {"state": "NOT_DUE", "ref": None, "reason": "no frozen candidate"}
+    day, sha = candidate.get("day"), candidate.get("sha")
+    if not isinstance(day, str) or not isinstance(sha, str) or not SHA.fullmatch(sha):
+        return {"state": "BLOCKED", "ref": None, "reason": "invalid frozen candidate identity"}
+    try:
+        cutoff = date.fromisoformat(day)
+    except ValueError:
+        return {"state": "BLOCKED", "ref": None, "reason": "invalid frozen candidate date"}
+    if cutoff.isoformat() != day or cutoff.weekday() != 1:
+        return {"state": "BLOCKED", "ref": None, "reason": "candidate cutoff is not Tuesday"}
+    ref = f"weekly-{day}"
+    if verdict != "PASS":
+        return {"state": "BLOCKED", "ref": ref, "reason": "full biweekly release evidence is not PASS"}
+    if report is None or report.candidate_sha != sha or report.verdict != "PASS":
+        return {"state": "BLOCKED", "ref": ref, "reason": "same-SHA matrix PASS is missing"}
+    required = [row for row in report.rows if row.required]
+    if not required or any(row.status != "PASS" for row in required):
+        return {"state": "BLOCKED", "ref": ref, "reason": "required physical/manual matrix rows not proven"}
+    return {
+        "state": "AWAITING_TRUSTED_OBSERVER",
+        "ref": ref,
+        "reason": "post-signoff Actions proof and create-only ref observer not yet installed",
+    }
+
+
 def envelope(
     *,
     repository: str,
@@ -57,6 +98,7 @@ def envelope(
         "schema": SCHEMA,
         "report_only": True,
         "release_allowed": False,
+        "biweekly_weekly_checkpoint": checkpoint_obligation(candidate, verdict, report),
         "repository": _clean(repository, limit=120),
         "run": {"id": run_id, "attempt": attempt, "head_sha": head_sha},
         "candidate": candidate,
