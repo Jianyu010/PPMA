@@ -39,18 +39,18 @@ def _number(value: Any, *, nonnegative: bool = True) -> float:
     return float(value)
 
 
-def _same_total(name: str, declared: Any, observed: Any) -> bool:
+def _same_total(name: str, declared: Any, observed: Any, *, cost_addends: int = 3) -> bool:
     """Reconcile integer usage exactly; allow only USD addition roundoff.
 
     Relative tolerance on large token/call totals can silently forgive a
     missing physical retry. USD is a float in the current report contract:
-    allow only a few float64 ULPs of summation roundoff, never a percentage
-    of the declared spend.
+    allow bounded attempt-count float64 ULPs of summation roundoff, never
+    a percentage of the declared spend. Integer usage remains exact.
     """
     if name != "cost_usd":
         return type(declared) is int and type(observed) is int and declared == observed
     actual, expected = _number(declared), _number(observed)
-    roundoff = max(1e-12, 4 * math.ulp(max(actual, expected)))
+    roundoff = max(1e-12, (cost_addends + 1) * math.ulp(max(actual, expected)))
     return math.isclose(actual, expected, rel_tol=0.0, abs_tol=roundoff)
 
 
@@ -78,6 +78,7 @@ def _physical_attempts(case: Mapping[str, Any], pins: Mapping[str, Any]) -> None
     first: set[int] = set()
     identities: set[tuple[int, int]] = set()
     totals = {name: 0.0 if name == "cost_usd" else 0 for name in _COUNTERS}
+    cost_values: list[float] = []
     for attempt in attempts:
         if not isinstance(attempt, Mapping):
             raise ValueError("incomplete_physical_attempts")
@@ -99,16 +100,21 @@ def _physical_attempts(case: Mapping[str, Any], pins: Mapping[str, Any]) -> None
             value = attempt.get(name)
             if name != "cost_usd" and (type(value) is not int or value < 0):
                 raise ValueError("invalid_measurement")
-            totals[name] += _number(value) if name == "cost_usd" else cast(int, value)
+            if name == "cost_usd":
+                cost_values.append(_number(value))
+            else:
+                totals[name] += cast(int, value)
+    totals["cost_usd"] = math.fsum(cost_values)
     if first != {1, 2, 3} or case.get("physical_ledger_complete") is not True:
         raise ValueError("incomplete_physical_attempts")
     declared = case.get("totals")
     if not isinstance(declared, Mapping):
         raise ValueError("incomplete_physical_attempts")
     for name in _COUNTERS:
-        if name != "cost_usd" and type(declared.get(name)) is not int:
+        declared_value = declared.get(name)
+        if name != "cost_usd" and (type(declared_value) is not int or declared_value < 0):
             raise ValueError("invalid_measurement")
-        if not _same_total(name, declared.get(name), totals[name]):
+        if not _same_total(name, declared_value, totals[name], cost_addends=len(attempts)):
             raise ValueError("retry_cost_omitted")
 
 
@@ -242,7 +248,12 @@ def assess_complete_cadence(
                     continue
                 if name != "cost_usd" and (type(metrics[name]) is not int or metrics[name] < 0):
                     raise ValueError("invalid_measurement")
-                if not _same_total(name, metrics[name], observed["totals"][name]):
+                if not _same_total(
+                    name,
+                    metrics[name],
+                    observed["totals"][name],
+                    cost_addends=len(observed["physical_attempts"]),
+                ):
                     raise ValueError("retry_cost_omitted")
             # A sudden token decrease may mean truncation, even when a
             # lower-is-better cost/latency bar appears healthy. A complete
