@@ -168,7 +168,9 @@ def compare(
         report.update(
             state="ALERT", reason="stable ref added without successful publish; investigate"
         )
-    elif publish_outcome == "failure" or (prepare_outcome == "failure" and not added):
+    elif publish_outcome == "failure" or (
+        publish_outcome == "success" and prepare_outcome == "failure" and not added
+    ):
         report.update(
             state="NO_NEW_STABLE_TAGS_OBSERVED",
             reason=(
