@@ -312,6 +312,59 @@ class WeeklyCheckpointTests(unittest.TestCase):
         assert result["biweekly_candidate"] == "NOT_AUTHORIZED"
         assert result["stable_release"] == "NOT_AUTHORIZED"
 
+    def test_late_scheduled_start_keeps_the_scheduled_tuesday_tag(self) -> None:
+        # Tuesday's 15:00 UTC cron can start after midnight UTC. The same
+        # scheduled lane must not create a different Wednesday checkpoint.
+        self.gh.run["created_at"] = "2026-10-28T00:30:00Z"
+        self.gh.run["updated_at"] = "2026-10-28T04:30:00Z"
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "PASS", result
+        assert result["checkpoint"]["ref"] == NAME
+        assert self.gh.tags == {NAME: B}
+        assert self.gh.posts == [{"ref": f"refs/tags/{NAME}", "sha": B}]
+
+    def test_unanchored_scheduled_run_never_creates_an_undated_weekly_tag(self) -> None:
+        # A 37-hour delay exceeds the classifier's explicit 36-hour window.
+        # Do not silently relabel the source as Thursday's Weekly.
+        self.gh.run["created_at"] = "2026-10-29T04:00:00Z"
+        self.gh.run["updated_at"] = "2026-10-29T05:00:00Z"
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "BLOCKED", result
+        assert "Tuesday window" in result["checkpoint"]["reason"]
+        assert self.gh.posts == []
+        assert self.gh.tags == {}
+        assert self.gh.downloads == []
+
+    def test_release_week_outside_anchor_is_blocked_not_unverified_skip(self) -> None:
+        # #1284 review F1: the release-week skip is proven only while the
+        # scheduled Tuesday can be authenticated. At exactly 36h it is known;
+        # after that, claiming SKIPPED would conceal an unknown run identity.
+        self.gh.run["created_at"] = "2026-11-05T03:00:00Z"
+        self.gh.run["updated_at"] = "2026-11-05T04:00:00Z"
+        within = self.assess()
+        assert within["checkpoint"]["state"] == "SKIPPED", within
+        assert self.gh.posts == []
+        assert self.gh.downloads == []
+
+        self.setUp()
+        self.gh.run["created_at"] = "2026-11-05T04:00:01Z"
+        self.gh.run["updated_at"] = "2026-11-05T05:00:00Z"
+        beyond = self.assess()
+        assert beyond["checkpoint"]["state"] == "BLOCKED", beyond
+        assert "Tuesday window" in beyond["checkpoint"]["reason"]
+        assert self.gh.posts == []
+        assert self.gh.tags == {}
+        assert self.gh.downloads == []
+
+    def test_manual_dispatch_keeps_its_existing_utc_day_tag(self) -> None:
+        self.gh.run["event"] = "workflow_dispatch"
+        self.gh.run["created_at"] = "2026-10-28T00:30:00Z"
+        self.gh.run["updated_at"] = "2026-10-28T04:30:00Z"
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "PASS", result
+        assert result["checkpoint"]["ref"] == "weekly-2026-10-28"
+        assert self.gh.tags == {"weekly-2026-10-28": B}
+
     def test_rerun_of_the_same_proof_is_idempotent(self) -> None:
         self.assess()
         again = self.assess()
