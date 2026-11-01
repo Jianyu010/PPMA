@@ -35,7 +35,6 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from ppma.hyper_agent.adapters.agents.tally import CallCap
 from ppma.hyper_agent.adapters.replay.cassette import ReplayMiss
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, JsonShape
 from ppma.hyper_agent.ports.errors import InferenceError
@@ -69,20 +68,6 @@ def _detect_max_calls_per_attempt(agent: Agent) -> int:
     return REASK_RESERVE
 
 
-def _find_cap(agent: Agent) -> CallCap | None:
-    """Find any enclosing ``CallCap`` on the agent chain."""
-    visited: set[int] = set()
-    current: Any = agent
-    while current is not None:
-        if id(current) in visited:
-            break
-        visited.add(id(current))
-        if hasattr(current, "_cap") and isinstance(current._cap, CallCap):
-            return current._cap
-        current = getattr(current, "_inner", None)
-    return None
-
-
 class MoneyAgent:
     """An agent whose every paid attempt is reserved against the S2 ledger before it is sent."""
 
@@ -94,17 +79,12 @@ class MoneyAgent:
         attempt_ceiling_micro_usd: int,
         clock: Callable[[], datetime],
         max_calls_per_attempt: int | None = None,
-        cap: CallCap | None = None,
     ) -> None:
         if attempt_ceiling_micro_usd <= 0:
             raise ValueError("MoneyAgent.attempt_ceiling_micro_usd must be positive")
         if max_calls_per_attempt is None:
             max_calls_per_attempt = _detect_max_calls_per_attempt(inner)
         max_calls_per_attempt = min(max_calls_per_attempt, REASK_RESERVE)
-        if cap is None:
-            cap = _find_cap(inner)
-        if cap is not None and max_calls_per_attempt > cap.max_calls:
-            max_calls_per_attempt = cap.max_calls
         if max_calls_per_attempt < 1:
             raise ValueError(
                 f"MoneyAgent.max_calls_per_attempt must be >= 1, got {max_calls_per_attempt}"
@@ -114,7 +94,6 @@ class MoneyAgent:
         self._ceiling = attempt_ceiling_micro_usd
         self._clock = clock
         self._max_calls_per_attempt = max_calls_per_attempt
-        self._cap = cap
 
     @property
     def name(self) -> str:

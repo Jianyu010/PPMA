@@ -424,44 +424,13 @@ def test_constructor_rejects_max_calls_below_one(max_calls: int) -> None:
         )
 
 
-def test_tight_call_cap_clamps_reserve_instead_of_aborting() -> None:
-    cap = CallCap(1)
-    # Explicit cap or wrapped CappedAgent clamps 2 down to 1
-    gate = MoneyAgent(
-        _Engine(),
-        _Ledger(),
-        attempt_ceiling_micro_usd=CEILING,
-        clock=lambda: AT,
-        max_calls_per_attempt=2,
-        cap=cap,
-    )
-    assert gate._max_calls_per_attempt == 1
-
-    gate_wrapped = MoneyAgent(
-        CappedAgent(_Engine(), cap),
-        _Ledger(),
-        attempt_ceiling_micro_usd=CEILING,
-        clock=lambda: AT,
-        max_calls_per_attempt=2,
-    )
-    assert gate_wrapped._max_calls_per_attempt == 1
-
+def test_max_calls_per_attempt_bounded_by_reask_reserve() -> None:
     # max_calls exceeding REASK_RESERVE is clamped to REASK_RESERVE
-    gate_clamped = MoneyAgent(
+    gate = MoneyAgent(
         _Engine(),
         _Ledger(),
         attempt_ceiling_micro_usd=CEILING,
         clock=lambda: AT,
         max_calls_per_attempt=5,
     )
-    assert gate_clamped._max_calls_per_attempt == REASK_RESERVE
-
-    # Zero or negative effective cap rejects
-    with pytest.raises(ValueError, match=">= 1"):
-        MoneyAgent(
-            _Engine(),
-            _Ledger(),
-            attempt_ceiling_micro_usd=CEILING,
-            clock=lambda: AT,
-            cap=CallCap(0),
-        )
+    assert gate._max_calls_per_attempt == REASK_RESERVE
