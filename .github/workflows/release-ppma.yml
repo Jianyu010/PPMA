@@ -58,7 +58,7 @@ jobs:
     steps:
       - name: Fetch main's release scripts (contents API, not git)
         id: fetch
-        timeout-minutes: 12 # ten files; retries can take about 66 s each
+        timeout-minutes: 14 # eleven files; worst-case retries need headroom
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }} # main's commit this run belongs to: one tree for every file
