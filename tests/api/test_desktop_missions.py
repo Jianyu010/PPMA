@@ -51,6 +51,86 @@ def test_defaults_approve_nothing_and_do_not_change_isolation() -> None:
     }
 
 
+def test_a_saved_mission_budget_reaches_the_backend() -> None:
+    """#2239: the wall clock is a desktop setting, and an explicit variable still outranks it."""
+    assert _node("console.log(JSON.stringify(missionEnv({mission_seconds: 1200}, {})));") == {
+        "PPMA_MISSION_SECONDS": "1200"
+    }
+    assert _node(
+        "console.log(JSON.stringify(missionEnv({mission_seconds: 1200}, "
+        "{PPMA_MISSION_SECONDS: '900'})));"
+    ) == {"PPMA_MISSION_SECONDS": "900"}
+
+
+def test_a_blank_environment_value_falls_through_to_the_saved_budget() -> None:
+    """Review F1: a blank variable is unset, exactly as the backend reads it."""
+    assert _node(
+        "console.log(JSON.stringify(missionEnv({mission_seconds: 1200}, "
+        "{PPMA_MISSION_SECONDS: ''})));"
+    ) == {"PPMA_MISSION_SECONDS": "1200"}
+    assert _node(
+        "console.log(JSON.stringify(missionEnv({mission_seconds: 1200}, "
+        "{PPMA_MISSION_SECONDS: '  '})));"
+    ) == {"PPMA_MISSION_SECONDS": "1200"}
+    seen = _node(
+        "Object.defineProperty(process, 'platform', {value:'win32'}); "
+        "console.log(JSON.stringify(missionEnv({mission_seconds: 1200}, "
+        "{ppma_mission_seconds:' '})));"
+    )
+    assert seen == {"PPMA_MISSION_SECONDS": "1200"}
+
+
+def test_a_blank_variable_of_any_spelling_leaves_the_child_environment() -> None:
+    """Review F4: on Windows `process.env` finds any spelling; the copy is cleaned by spelling."""
+    insensitive = (
+        "const insensitive = (source) => new Proxy(source, {get(target, property) {"
+        "if (typeof property !== 'string' || Reflect.has(target, property)) "
+        "return Reflect.get(target, property);"
+        "const found = Object.keys(target).find("
+        "(name) => name.toUpperCase() === property.toUpperCase());"
+        "return found === undefined ? undefined : Reflect.get(target, found);}});"
+    )
+    seen = _node(
+        insensitive + " Object.defineProperty(process, 'platform', {value:'win32'}); "
+        "console.log(JSON.stringify(missionEnv({mission_code: true, mission_seconds: 900}, "
+        "insensitive({ppma_mission_code: '', ppma_mission_seconds: ' '}))));"
+    )
+    assert seen == {"PPMA_MISSION_CODE": "on", "PPMA_MISSION_SECONDS": "900"}
+
+
+def test_a_blank_variable_is_stripped_without_a_saved_setting_too() -> None:
+    """Review F4: a blank `PPMA_MISSION_CODE` the desktop leaves alone makes the backend refuse."""
+    assert _node(
+        "console.log(JSON.stringify(missionEnv({}, {PPMA_MISSION_CODE: '', PATH: 'existing'})));"
+    ) == {"PATH": "existing"}
+
+
+def test_a_blank_code_override_falls_through_to_the_saved_setting() -> None:
+    """Review F3: the blank rule is not the wall clock's own — every mission setting reads it."""
+    assert _node(
+        "console.log(JSON.stringify(missionEnv({mission_code: true}, {PPMA_MISSION_CODE: ''})));"
+    ) == {"PPMA_MISSION_CODE": "on"}
+    assert _node(
+        "Object.defineProperty(process, 'platform', {value:'win32'}); "
+        "console.log(JSON.stringify(missionEnv({mission_code: false}, "
+        "{ppma_mission_code:'  '})));"
+    ) == {"PPMA_MISSION_CODE": "off"}
+
+
+def test_a_blank_repository_override_falls_through_to_the_saved_approvals(
+    tmp_path: Path,
+) -> None:
+    """Review F3: a blank `PPMA_MISSION_REPOS` is no approval, so the saved one must apply."""
+    config = json.dumps({"mission_repos": {"owner/repo": str(tmp_path)}})
+    assert _node(
+        f"console.log(JSON.stringify(missionEnv({config}, {{PPMA_MISSION_REPOS: ' '}})));"
+    ) == {
+        "PPMA_MISSION_REPOS": json.dumps(
+            {"owner/repo": str(tmp_path)}, separators=(",", ":"), ensure_ascii=False
+        )
+    }
+
+
 @pytest.mark.parametrize(
     "config",
     [
@@ -61,6 +141,11 @@ def test_defaults_approve_nothing_and_do_not_change_isolation() -> None:
         {"mission_repos": {"not-a-repo": "/absolute"}},
         {"mission_repos": {"owner/repo": "relative"}},
         {"mission_repos": {"owner/repo": 42}},
+        {"mission_seconds": 0},
+        {"mission_seconds": -5},
+        {"mission_seconds": "1200"},
+        {"mission_seconds": 1.5},
+        {"mission_seconds": None},
     ],
 )
 def test_invalid_approval_is_an_error_not_silent_fallback(config: object) -> None:

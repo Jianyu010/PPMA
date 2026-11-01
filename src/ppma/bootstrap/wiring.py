@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from ppma.api.auth import OWNER_TOKEN_PATH
+from ppma.bootstrap.missions import MISSION_SECONDS
 from ppma.bootstrap.trust import engine_trust
 from ppma.common.delivery import PromotionPolicy, PromotionRules
 from ppma.common.profiling import NO_PROFILING, ProfilingWiring
@@ -865,6 +866,7 @@ def wire_core(
     menu_reading: bool = False,
     files: FileReader | None = None,
     rotation_grace: timedelta = ROTATION_GRACE,
+    mission_seconds: int = MISSION_SECONDS,
     profiling: ProfilingWiring = NO_PROFILING,
     join_outcome: OutcomeJoin | None = None,
 ) -> WiredCore:
@@ -881,7 +883,9 @@ def wire_core(
     same stable base (#677); ``cache_price_ratio`` decides when it rebases. ``menu_reading``
     makes each decide ask read a bounded menu plus the entries the Core expanded for it
     (:func:`surface_menu_enabled`, #1767, off). ``rotation_grace``
-    is how long a rotated app token stays valid (:func:`rotation_grace`, #1503). Whether a
+    is how long a rotated app token stays valid (:func:`rotation_grace`, #1503).
+    ``mission_seconds`` is the wall clock a ``medium`` dispatch gets, the base ``hard`` doubles
+    (:func:`ppma.bootstrap.missions.mission_seconds`, #2239). Whether a
     mission task may declare live input follows from the wired harness's own declaration
     (ADR-0029 point 5, ADR-0044 §6.2), never from a flag set beside it.
     """
@@ -908,6 +912,7 @@ def wire_core(
         clock=clock,
         ids=ids,
         expiry=policy,
+        mission_seconds=mission_seconds,
         dispatch_capabilities=dispatch_capabilities,
         layouts=layouts,
         missions_enabled=missions_enabled,

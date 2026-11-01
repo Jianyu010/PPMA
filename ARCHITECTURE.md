@@ -639,7 +639,8 @@ and a supervisor; what it proposes goes back to the Epistemic Core for review. A
 a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire term (ADR-0014).
 
 - **Built:** `sandbox` (one private directory per dispatch), `worker` (runs the harness under
-  wall-clock, deadline, cost and token limits; a crash becomes a failed result), `staging` (drops
+  wall clock — `PPMA_MISSION_SECONDS`, doubled for `hard` work (#2239) — deadline, cost and token
+  limits; a crash becomes a failed result), `staging` (drops
   artifacts that are missing or outside the workspace). The Runtime's `dispatches` module runs the
   lifecycle: running → reviewing → result submitted to the `dispatches` lane. A dispatch's record
   keeps its envelope, so a run a restart cut off runs again in the same sandbox (#171). A

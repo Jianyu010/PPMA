@@ -650,6 +650,21 @@ def _names_words(text: str, words: frozenset[str], names: frozenset[str]) -> boo
     return any(_names_token(raw, folded, words, names) for raw, folded in _answer_words(text))
 
 
+MISSION_DIFFICULTY_FACTORS: dict[str, int] = {"easy": 1, "medium": 1, "hard": 2}
+"""How the Core's difficulty reading sizes a dispatch's wall clock (#2239).
+
+The configured ``mission_seconds`` is the budget the default difficulty gets — a missing or
+unreadable value is ``medium`` (#855) — so today's 600 s path is unchanged. ``hard`` work gets
+twice it, because a mission that needs more than the base can never finish inside it. The Core
+judges difficulty itself, so no engine can enlarge its own budget by claiming to be hard.
+"""
+
+
+def mission_budget_seconds(mission_seconds: int, difficulty: str) -> int:
+    """The wall clock one dispatch of ``difficulty`` gets out of the configured budget."""
+    return mission_seconds * MISSION_DIFFICULTY_FACTORS.get(difficulty, 1)
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """What assembly needs from the Commander: the clock's now, the ids, the budget rules."""
@@ -1915,7 +1930,12 @@ class _Assembly:
             completion_criteria=completion,
             context=(ContextItem("context", answered.context),),
             stop_conditions=stops,
-            budget=Budget(max_wall_seconds=min(seconds, self._settings.mission_seconds)),
+            budget=Budget(
+                max_wall_seconds=min(
+                    seconds,
+                    mission_budget_seconds(self._settings.mission_seconds, answered.difficulty),
+                )
+            ),
             tool_scope=tuple(dict.fromkeys(answered.tools)),
             deadline=deadline,
             sources=about,
