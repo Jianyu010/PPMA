@@ -92,7 +92,10 @@ policy and record).
    already succeeded. The owner's Feed is the surface for this route: a `pending` record is listed
    as a card that waits for the owner and carries its own `delivery_id`, `target`, `promotion` and
    `promotion_kind`, so the page activates exactly the record it names through that same route,
-   and the card follows the committed record (#2223).
+   and the card follows the committed record (#2223). `ppma deliveries` and `ppma promote <id>`
+   are the same surface on a command line (#2229): they are clients of the running server's owner
+   routes, not a second writer of the data directory, and the token they read is the server's
+   own.
 
 6. **GitHub binds the promotion to the published head and verifies by read-back.**
    The target refuses a URL outside the target's repository, a kind other than `draft`, or a

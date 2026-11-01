@@ -8,14 +8,18 @@ SSE walkthrough and the heartbeat tests possible without a real socket.
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+import socket
+import threading
+import time
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import anyio
+import uvicorn
 from pydantic import BaseModel
 
 from ppma.api.app import create_app
@@ -86,6 +90,48 @@ def build_app(
         state=built.state,
         views=built.views,
     )
+
+
+@contextmanager
+def unserved() -> Iterator[str]:
+    """A loopback URL nothing answers on, and the bound socket that keeps it that way.
+
+    The socket is bound but never listens, so the kernel refuses a connection instead of another
+    process answering on a port this test only sampled.
+    """
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        yield f"http://127.0.0.1:{int(sock.getsockname()[1])}"
+
+
+@contextmanager
+def served(app: Any) -> Iterator[str]:
+    """Serve ``app`` on a free loopback port in a thread; yield its base URL.
+
+    A synchronous client (``OwnerClient``, ``ppma``'s commands) cannot share this thread's event
+    loop with the server, so the server gets a thread and a loop of its own. The port is asked
+    for as 0 and read back once the socket exists, so nothing can take it in between.
+    """
+    server = uvicorn.Server(
+        uvicorn.Config(app, host="127.0.0.1", port=0, log_level="error", lifespan="off")
+    )
+    thread = threading.Thread(target=server.run, name="test-server", daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 30
+        while not server.started:
+            assert thread.is_alive(), "the server exited before it started"
+            assert time.monotonic() < deadline, "the server did not start in 30s"
+            time.sleep(0.01)
+        yield f"http://127.0.0.1:{_port(server)}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=30)
+
+
+def _port(server: uvicorn.Server) -> int:
+    """The port uvicorn actually bound."""
+    return int(server.servers[0].sockets[0].getsockname()[1])
 
 
 def manifest(app: str = "notes", *, version: str = "1.0.0") -> AppManifest:

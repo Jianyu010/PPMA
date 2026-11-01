@@ -149,6 +149,26 @@ one; it checks the copy before it writes anything. A backup holds your data unen
 does: keep it where you would keep the data itself. Copying `~/.local/share/ppma` by hand is a
 valid backup only while PPMA is stopped (a live database file can be caught mid-write).
 
+### Activate a withheld publication
+
+A delivery target may publish something without activating it: PPMA opens pull requests as drafts,
+and a repository that runs no CI on drafts would leave one sitting indefinitely (ADR-0053). Such
+a publication is recorded as waiting for you — the Feed shows it as a card with an **Activate**
+button — and, with PPMA running, a terminal can do the same:
+
+```bash
+ppma deliveries                          # what was delivered, and which publication waits for you
+ppma promote 01K8Z3Q4R5S6T7V8W9X0Y1Z2A4  # activate exactly that delivery
+```
+
+Both use the owner token the server was started with (`PPMA_OWNER_TOKEN`, else
+`~/.config/ppma/setup-token`) and go through the running server's owner route, never to the data
+directory behind its back; the token is never a command-line argument. `--json` prints the
+records for a script, `--server` points them at another port or at a server behind a tunnel, and
+`ppma promote` exits non-zero with the target's own reason when it refuses. Because the token is
+the whole install, a plain `http://` server is accepted only on this machine's loopback
+(`localhost`, `127.0.0.0/8`, `::1`); any other host needs `https://`.
+
 ## Native Windows: Claude Code or Codex CLI (developer mode)
 
 After installing `uv` and signing into the native Windows `claude` or `codex` CLI,
