@@ -134,11 +134,37 @@ def test_failed_prepare_without_new_tag_is_not_candidate_proof() -> None:
     assert result["candidate_failure_proven"] is False
 
 
-def test_failed_prepare_with_new_stable_tag_never_claims_zero_new_tags() -> None:
+def test_successful_publish_then_failed_prepare_does_not_raise_false_alert() -> None:
     before = sample()
     after = sample(FakeGH([FakeGH.tag(REF, A), FakeGH.tag(NEXT, B)]))
     result = compare(before, after, publish_outcome="success", prepare_outcome="failure")
+    assert result["state"] == "OBSERVED"
+    assert result["new_stable_tags"] == [{"ref": NEXT, "sha": B}]
+    assert result["reason"] == "stable ref added; release proof assessed elsewhere"
+    assert result["candidate_failure_proven"] is False
+    assert result["stable_release_authorized"] is False
+
+
+def test_failed_publish_with_added_tag_remains_alert_even_if_prepare_succeeds() -> None:
+    before = sample()
+    after = sample(FakeGH([FakeGH.tag(REF, A), FakeGH.tag(NEXT, B)]))
+    result = compare(before, after, publish_outcome="failure", prepare_outcome="success")
     assert result["state"] == "ALERT"
     assert result["new_stable_tags"] == [{"ref": NEXT, "sha": B}]
     assert result["candidate_failure_proven"] is False
-    assert result["stable_release_authorized"] is False
+
+
+def test_skipped_publish_with_added_tag_is_alert_even_if_prepare_failed() -> None:
+    before = sample()
+    after = sample(FakeGH([FakeGH.tag(REF, A), FakeGH.tag(NEXT, B)]))
+    result = compare(before, after, publish_outcome="skipped", prepare_outcome="failure")
+    assert result["state"] == "ALERT"
+    assert result["candidate_failure_proven"] is False
+
+
+def test_successful_publish_with_moved_tag_has_accurate_alert_reason() -> None:
+    before = sample()
+    after = sample(FakeGH([FakeGH.tag(REF, B)]))
+    result = compare(before, after, publish_outcome="success", prepare_outcome="success")
+    assert result["state"] == "ALERT"
+    assert result["reason"] == "stable ref removed or moved; investigate"
