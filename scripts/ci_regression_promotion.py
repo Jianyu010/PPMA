@@ -96,7 +96,7 @@ def _physical_attempts(case: Mapping[str, Any], pins: Mapping[str, Any]) -> None
             value = attempt.get(name)
             if name != "cost_usd" and (type(value) is not int or value < 0):
                 raise ValueError("invalid_measurement")
-            totals[name] += _number(value) if name == "cost_usd" else value
+            totals[name] += _number(value) if name == "cost_usd" else cast(int, value)
     if first != {1, 2, 3} or case.get("physical_ledger_complete") is not True:
         raise ValueError("incomplete_physical_attempts")
     declared = case.get("totals")
