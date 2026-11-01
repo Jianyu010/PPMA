@@ -138,3 +138,80 @@ def test_the_workflow_keeps_the_verdict_without_gating_on_it() -> None:
     # The release gate itself is unchanged: publish is not conditioned on this report.
     publish = workflow.split("- name: Publish a merged release", 1)[1].split("run:", 1)[0]
     assert "if:" not in publish
+
+
+def test_a_full_biweekly_pass_only_defers_its_weekly_checkpoint() -> None:
+    """D11: release-week biweekly earns a rollback point, not an immediate ref write."""
+    candidate = {"day": "2026-11-03", "sha": SHA}
+    report = matrix.Report(
+        SHA,
+        "r1",
+        "b" * 64,
+        "PASS",
+        "all required rows pass",
+        rows=(
+            matrix.RowResult("windows-desktop", True, "PASS", "verified"),
+            matrix.RowResult("macos-optional", False, "BLOCKED", "optional runner absent"),
+        ),
+    )
+    document = ci_release_report.envelope(
+        repository="Jianyu010/PPMA",
+        run_id="42",
+        attempt="1",
+        head_sha=SHA,
+        candidate=candidate,
+        verdict="PASS",
+        reason="complete",
+        report=report,
+    )
+    assert document["biweekly_weekly_checkpoint"] == {
+        "state": "AWAITING_TRUSTED_OBSERVER",
+        "ref": "weekly-2026-11-03",
+        "reason": "post-signoff Actions proof and create-only ref observer not yet installed",
+    }
+    assert document["report_only"] is True
+    assert document["release_allowed"] is False
+
+
+@pytest.mark.parametrize(
+    ("candidate", "verdict", "report", "state"),
+    [
+        (None, "BLOCKED", None, "NOT_DUE"),
+        ({"day": "2026-11-03", "sha": SHA}, "BLOCKED", None, "BLOCKED"),
+        ({"day": "2026-11-03", "sha": SHA}, "FAIL", None, "BLOCKED"),
+        ({"day": "2026-11-03", "sha": SHA}, "PASS", None, "BLOCKED"),
+        (
+            {"day": "2026-11-03", "sha": SHA},
+            "PASS",
+            matrix.Report("c" * 40, "r1", "b" * 64, "PASS", "wrong SHA"),
+            "BLOCKED",
+        ),
+        (
+            {"day": "2026-11-03", "sha": SHA},
+            "PASS",
+            matrix.Report(SHA, "r1", "b" * 64, "PASS", "no required rows"),
+            "BLOCKED",
+        ),
+        (
+            {"day": "2026-11-03", "sha": SHA},
+            "PASS",
+            matrix.Report(
+                SHA, "r1", "b" * 64, "PASS", "bad Windows",
+                rows=(matrix.RowResult("windows-desktop", True, "BLOCKED", "no session"),),
+            ),
+            "BLOCKED",
+        ),
+        ({"day": "2026-11-04", "sha": SHA}, "PASS", None, "BLOCKED"),
+        ({"day": "2026-11-31", "sha": SHA}, "PASS", None, "BLOCKED"),
+        ({"day": "2026-11-03", "sha": "bad"}, "PASS", None, "BLOCKED"),
+    ],
+)
+def test_unproven_or_stale_biweekly_never_earns_a_checkpoint(
+    candidate: dict[str, str] | None,
+    verdict: str,
+    report: matrix.Report | None,
+    state: str,
+) -> None:
+    result = ci_release_report.checkpoint_obligation(candidate, verdict, report)
+    assert result["state"] == state
+    assert result["state"] != "PASS"
