@@ -658,6 +658,47 @@ def test_the_receipt_records_the_platform_the_matrix_compares(
     assert evidence.platform_name(github_os) == expected
 
 
+
+@pytest.mark.parametrize(
+    ("github_os", "runtime_platform", "expected"),
+    [("Linux", "linux", "linux"), ("macOS", "darwin", "macos"), ("Windows", "win32", "windows")],
+)
+def test_real_probe_platform_dispatch_agrees_with_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, github_os: str, runtime_platform: str,
+    expected: str,
+) -> None:
+    """Exercise the actual capability probe dispatch, not a fabricated platform JSON (#1284 F2)."""
+    from scripts import ci_capability_probe as probe_module
+
+    # Substitute only the hardware-specific session check: inspect() must still
+    # map sys.platform to the correct platform vocabulary on all three OSes.
+    monkeypatch.setattr(probe_module.sys, "platform", runtime_platform)
+    probe_name = {"linux": "_linux", "darwin": "_macos", "win32": "_windows"}[runtime_platform]
+    monkeypatch.setattr(
+        probe_module,
+        probe_name,
+        lambda: probe_module.Machine(expected, False, "test headless session"),
+    )
+    observed = probe_module.capability()
+    assert observed["platform"] == expected
+
+    path = tmp_path / "actual-probe.json"
+    path.write_text(json.dumps(observed), encoding="utf-8")
+    args = receipt_args(tmp_path, path)
+    args.runner_os = github_os
+    receipt = _write_receipt(
+        args,
+        result="PASS",
+        reason="offline assertions passed",
+        source=None,
+        assertions=[],
+        report=None,
+        log=None,
+        exit_code=0,
+    )
+    assert receipt["runner"]["os"] == receipt["capabilities"]["platform"] == expected
+
+
 def test_an_absent_malformed_or_partial_probe_is_dropped_not_guessed(tmp_path: Path) -> None:
     assert _capabilities(None) is None
     assert _capabilities(tmp_path / "absent.json") is None
