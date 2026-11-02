@@ -12,8 +12,9 @@ SHA = "a" * 40
 RULES = {"daily": [r"^Nightly$"]}
 
 
-def job(name, conclusion="success", steps=()):
+def job(name, conclusion="success", steps=(), *, started_at=None, completed_at=None):
     return {"name": name, "status": "completed", "conclusion": conclusion,
+            "started_at": started_at, "completed_at": completed_at,
             "url": f"https://github.com/o/r/actions/jobs/{name}",
             "steps": [{"name": n, "conclusion": s} for n, s in steps]}
 
@@ -183,6 +184,100 @@ class PPMAE2ETests(unittest.TestCase):
         self.assertIsNone(read_gui_report(gh, SimpleNamespace(repo="o/r"), row))
         gh.blob = gui_zip(sha="b" * 40)
         self.assertIsNone(read_gui_report(gh, SimpleNamespace(repo="o/r"), row))
+
+    def test_failed_jobs_rerun_reuses_only_the_unchanged_successful_job_evidence(self):
+        """Nightly #580: attempt 2 re-ran scenarios, not GUI or the disabled app."""
+        gui_job = job("GUI controls (fake, report-only) / report",
+                      steps=[(name, "success") for name in GUI_PROOF_STEPS],
+                      started_at="2026-11-02T00:06:20Z", completed_at="2026-11-02T00:10:05Z")
+        app_job = job("Live app E2E (external connector; report-only)",
+                      started_at="2026-11-02T00:06:09Z", completed_at="2026-11-02T00:06:23Z")
+        gui_artifact = {"id": 5, "name": f"gui-report-{SHA}-1-580", "size": 5000,
+                        "created_at": "2026-11-02T00:10:00Z", "url": "https://example.test/gui"}
+        app_artifact = {"id": 6, "name": "live-app-e2e-580-1", "size": 1000,
+                        "created_at": "2026-11-02T00:06:16Z", "url": "https://example.test/app"}
+        row = night(580, attempt=2, jobs=[gui_job, app_job],
+                    artifacts=[gui_artifact, app_artifact])
+        doc = {"lane": "live-app-e2e", "source": "external-app-evidence-required",
+               "runner": "runner-1", "status": "NOT_RUN", "tested_sha": SHA,
+               "run_id": "580", "attempt": "1", "executed": 0, "passed": 0,
+               "failed": 0, "pass_rate_pct": None, "reason": "owner disabled"}
+        class GitHub:
+            def download_artifact(self, repo, artifact_id, *, max_bytes):
+                return gui_zip() if artifact_id == 5 else fixture_zip(doc)
+        gh = GitHub()
+        self.assertEqual(read_gui_report(gh, SimpleNamespace(repo="o/r"), row)["status"], "PASS")
+        self.assertEqual(read_real_app_report(gh, SimpleNamespace(repo="o/r"), row)["status"], "NOT_RUN")
+
+        # Re-running the GUI job must invalidate the older attempt's report.
+        gui_job["started_at"] = "2026-11-02T01:03:10Z"
+        gui_job["completed_at"] = "2026-11-02T01:04:02Z"
+        self.assertIsNone(read_gui_report(gh, SimpleNamespace(repo="o/r"), row))
+        gui_job["started_at"] = "2026-11-02T00:06:20Z"
+        gui_job["completed_at"] = "2026-11-02T00:10:05Z"
+        gui_artifact["name"] = f"gui-report-{'b' * 40}-1-580"
+        self.assertIsNone(read_gui_report(gh, SimpleNamespace(repo="o/r"), row))
+        gui_artifact["name"] = f"gui-report-{SHA}-1-580"
+        app_artifact["created_at"] = "2026-11-02T01:04:00Z"
+        self.assertIsNone(read_real_app_report(gh, SimpleNamespace(repo="o/r"), row))
+
+    def test_current_attempt_failed_app_job_keeps_its_time_bound_classifier_receipt(self):
+        app_job = job("Live app E2E (external connector; report-only)", "failure",
+                      started_at="2026-11-02T01:04:00Z", completed_at="2026-11-02T01:06:00Z")
+        artifact = {"id": 7, "name": "live-app-e2e-580-2", "size": 400,
+                    "created_at": "2026-11-02T01:05:00Z", "url": "https://example.test/failure"}
+        row = night(580, attempt=2, jobs=[app_job], artifacts=[artifact])
+        doc = {"lane": "live-app-e2e", "source": "external-app-evidence-required",
+               "runner": "app-runner", "status": "BLOCKED", "tested_sha": SHA,
+               "run_id": "580", "attempt": "2", "executed": 0, "passed": 0,
+               "failed": 0, "pass_rate_pct": None, "reason": "connector unavailable"}
+
+        class GitHub:
+            def download_artifact(self, repo, artifact_id, *, max_bytes):
+                return fixture_zip(doc)
+
+        gh = GitHub()
+        report = read_real_app_report(gh, SimpleNamespace(repo="o/r"), row)
+        self.assertEqual((report["status"], report["reason"]), ("BLOCKED", "connector unavailable"))
+        artifact["created_at"] = "2026-11-02T01:06:01Z"
+        self.assertIsNone(read_real_app_report(gh, SimpleNamespace(repo="o/r"), row))
+        artifact["created_at"] = "2026-11-02T01:05:00Z"
+        artifact["name"] = "live-app-e2e-580-1"
+        self.assertIsNone(read_real_app_report(gh, SimpleNamespace(repo="o/r"), row))
+        artifact["name"] = "live-app-e2e-580-2"
+        doc.update(status="PASS", executed=1, passed=1, pass_rate_pct=100.0,
+                   receipt_sha256="0" * 64, scenario_ids=["app-case"])
+        self.assertIsNone(read_real_app_report(gh, SimpleNamespace(repo="o/r"), row))
+
+    def test_multi_job_live_app_receipt_selects_the_leaf_or_unique_time_window(self):
+        parent = job("Live app E2E (external connector; report-only)",
+                     started_at="2026-11-02T00:04:00Z", completed_at="2026-11-02T00:12:00Z")
+        leaf = job("Live app E2E (external connector; report-only) / report",
+                   started_at="2026-11-02T00:06:00Z", completed_at="2026-11-02T00:07:00Z")
+        artifact = {"id": 8, "name": "live-app-e2e-580-1", "size": 400,
+                    "created_at": "2026-11-02T00:06:30Z", "url": "https://example.test/leaf"}
+        row = night(580, jobs=[parent, leaf], artifacts=[artifact])
+        doc = {"lane": "live-app-e2e", "source": "external-app-evidence-required",
+               "runner": "app-runner", "status": "NOT_RUN", "tested_sha": SHA,
+               "run_id": "580", "attempt": "1", "executed": 0, "passed": 0,
+               "failed": 0, "pass_rate_pct": None, "reason": "disabled"}
+
+        class GitHub:
+            def download_artifact(self, repo, artifact_id, *, max_bytes):
+                return fixture_zip(doc)
+
+        gh = GitHub()
+        self.assertEqual(read_real_app_report(gh, SimpleNamespace(repo="o/r"), row)["status"],
+                         "NOT_RUN")
+        # A non-overlapping sibling does not invalidate the exact producer.
+        leaf["name"] = "Live app E2E / sibling"
+        leaf["started_at"] = "2026-11-02T00:08:00Z"
+        self.assertEqual(read_real_app_report(gh, SimpleNamespace(repo="o/r"), row)["status"],
+                         "NOT_RUN")
+        # Two indistinguishable overlapping siblings are ambiguous: fail closed.
+        leaf["started_at"] = "2026-11-02T00:06:00Z"
+        self.assertIsNone(read_real_app_report(gh, SimpleNamespace(repo="o/r"), row))
+
 
 
 
