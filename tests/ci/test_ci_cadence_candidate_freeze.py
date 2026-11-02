@@ -286,6 +286,8 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         assert result["created_ambiguous"] is False
         assert result["ref_posts_attempted"] == 1
         assert result["ref_posts_rejected_4xx"] == 1
+        assert result["ref_posts_rejected_422"] == 1
+        assert result["schema_version"] == 1
         assert "no (ref POST rejected HTTP 4xx)" in summary(result)
         assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
         assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
@@ -383,6 +385,7 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         assert result["created"] is False
         assert result["created_ambiguous"] is False
         assert result["ref_posts_rejected_4xx"] == 1
+        assert result["ref_posts_rejected_422"] == 1
         assert "no (ref POST rejected HTTP 4xx)" in summary(result)
 
     def test_definitive_ref_client_rejections_are_not_lost_replies(self) -> None:
@@ -413,6 +416,7 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
                 assert result["created_ambiguous"] is False
                 assert result["ref_posts_attempted"] == 1
                 assert result["ref_posts_rejected_4xx"] == 1
+                assert result["ref_posts_rejected_422"] == 0
                 assert result["attempted_candidate_ref"] == NAME
                 assert "no (ref POST rejected HTTP 4xx)" in summary(result)
 
@@ -443,6 +447,7 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
                 assert result["created"] is False
                 assert result["created_ambiguous"] is True
                 assert result["ref_posts_rejected_4xx"] == 0
+                assert result["ref_posts_rejected_422"] == 0
                 assert result["attempted_candidate_ref"] == NAME
                 assert "unconfirmed" in summary(result)
 
