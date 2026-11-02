@@ -672,15 +672,9 @@ def test_real_probe_platform_dispatch_agrees_with_receipt(
     """Exercise the actual capability probe dispatch, not a fabricated platform JSON (#1284 F2)."""
     from scripts import ci_capability_probe as probe_module
 
-    # Substitute only the hardware-specific session check: inspect() must still
-    # map sys.platform to the correct platform vocabulary on all three OSes.
+    # Exercise inspect() and its actual platform-specific probe; an unavailable
+    # desktop can be headless, but the OS vocabulary must remain correct.
     monkeypatch.setattr(probe_module.sys, "platform", runtime_platform)
-    probe_name = {"linux": "_linux", "darwin": "_macos", "win32": "_windows"}[runtime_platform]
-    monkeypatch.setattr(
-        probe_module,
-        probe_name,
-        lambda: probe_module.Machine(expected, False, "test headless session"),
-    )
     observed = probe_module.capability()
     assert observed["platform"] == expected
 
