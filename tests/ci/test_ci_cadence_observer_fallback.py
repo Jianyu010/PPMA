@@ -271,6 +271,74 @@ def test_weekly_refuses_token_shaped_row_values() -> None:
         assert result["rows_not_proven"] == []
 
 
+def test_weekly_rejects_embedded_and_other_provider_token_shapes() -> None:
+    # These strings obey the row-ID alphabet but are not safe artifact IDs.
+    for token in (
+        "linux-ghp_" + "a" * 36,
+        "linux-glpat-" + "a" * 24,
+        "linux-gldt-" + "a" * 24,
+        "linux-glrt-" + "a" * 24,
+        "linux-glptt-" + "a" * 24,
+        "linux-glcbt-" + "a" * 24,
+        "linux-gloas-" + "a" * 24,
+        "linux-glsoat-" + "a" * 24,
+        "linux-xoxc-" + "a" * 24,
+        "linux-xoxd-" + "a" * 24,
+        "linux-xoxe-" + "a" * 24,
+        "windows-npm_" + "a" * 24,
+        "linux-hf_" + "a" * 24,
+        "macos-xapp-" + "a" * 24,
+        "linux-xoxa-" + "a" * 24,
+        "linux-sk-proj-" + "a" * 24,
+        "linuxsk-proj-" + "a" * 24,
+        "row1sk_live_" + "a" * 24,
+        "linuxsk-ant-api03-" + "a" * 20,
+        "platformsk-svcacct-" + "a" * 24,
+        "tasksk-test-" + "a" * 24,
+        "windows1sk_admin_" + "a" * 24,
+        "linux-sk_live_" + "a" * 24,
+        "linux-sk-ant-api03-" + "a" * 20,
+        "sk-svcacct-" + "a" * 24,
+        "linux-sk_" + "a" * 24,
+        "linux-" + "a" * 40 + "-fake",
+    ):
+        report = weekly_receipt()
+        report["rows_not_proven"] = [token]
+        result = fallback("weekly-checkpoint.yml", report, outcome="success")
+        assert result["checkpoint"]["state"] == "BLOCKED"
+        assert result["rows_not_proven"] == []
+
+
+def test_weekly_accepts_legitimate_row_ids_with_short_prefixes_and_digest() -> None:
+    # Do not mistake task/disk names, backend names or 32-hex IDs for tokens.
+    for row_id in (
+        "task_run",
+        "disk-io",
+        "linux-hf_compat",
+        "task_run_long_" + "z" * 24,
+        "linuxsk-proj-smoke",
+        "disk-io-sk-test-small",
+        "windows-npm_registry",
+        "linux-" + "a" * 32 + "-fake",
+    ):
+        report = weekly_receipt()
+        report["rows_ran"] = [row_id]
+        assert fallback("weekly-checkpoint.yml", report, outcome="success") == report
+
+
+def test_candidate_pass_rejects_mixed_acknowledged_and_non_422_refusal() -> None:
+    report = candidate_receipt()
+    report.update(
+        ref_posts_attempted=2,
+        ref_posts_acknowledged=1,
+        ref_posts_rejected_4xx=1,
+        ref_posts_rejected_422=0,
+    )
+    result = fallback("biweekly-candidate.yml", report, outcome="success")
+    assert result["candidate"]["state"] == "BLOCKED"
+    assert result["created"] is False
+
+
 def test_weekly_failed_writer_cannot_keep_a_pass() -> None:
     result = fallback("weekly-checkpoint.yml", weekly_receipt(), outcome="failure")
     assert result["checkpoint"]["state"] == "BLOCKED"

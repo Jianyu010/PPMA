@@ -175,14 +175,18 @@ jobs:
                       or re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", value) is None
                   ):
                       return False
-                  # An ID-shaped credential must not reach a downloadable artifact.
-                  return not (
-                      value.startswith((
-                          "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
-                          "github_pat_", "sk-", "sk_", "xoxb-", "xoxp-",
-                      ))
-                      or re.fullmatch(r"[0-9a-f]{40,}", value) is not None
-                  )
+                  # Reject credential-shaped values without mistaking ordinary
+                  # IDs (task_run, disk-io, linux-hf_compat) for secrets.
+                  # Require a plausible token length after each provider prefix.
+                  return re.search(
+                      r"(?:gh[pousr]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|"
+                      r"(?:glpat|gldt|glrt|glptt|glcbt|gloas|glsoat)-[a-z0-9_-]{20,}|"
+                      r"npm_[a-z0-9]{20,}|hf_[a-z0-9]{20,}|xapp-[a-z0-9-]{20,}|"
+                      r"xox[baprsxcde]-[a-z0-9-]{10,}|"
+                      r"sk[-_](?:proj|live|test|ant|svcacct|admin)[-_][a-z0-9_-]{10,}|"
+                      r"(?<![a-z0-9])sk[-_][a-z0-9_-]{20,}|[0-9a-f]{40,})",
+                      value,
+                  ) is None
 
               for row_field in (
                   "rows_ran",
