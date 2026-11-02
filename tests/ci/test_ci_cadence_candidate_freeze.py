@@ -389,12 +389,12 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         for status in (400, 401, 403, 404, 409, 412, 415):
             with self.subTest(status=status):
                 class Rejected(FakeGH):
-                    def call(self, method: str, path: str, body: Any = None) -> Any:
+                    def call(self, method: str, path: str, body: Any = None, *, _status: int = status) -> Any:
                         if (method, path) == ("POST", "/git/refs"):
                             assert isinstance(body, dict)
                             self.posts.append((path, deepcopy(body)))
                             raise urllib.error.HTTPError(
-                                path, status, "ref rejected", Message(), None
+                                path, _status, "ref rejected", Message(), None
                             )
                         return super().call(method, path, body)
 
@@ -412,12 +412,12 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         for status in (408, 429):
             with self.subTest(status=status):
                 class UnknownOutcome(FakeGH):
-                    def call(self, method: str, path: str, body: Any = None) -> Any:
+                    def call(self, method: str, path: str, body: Any = None, *, _status: int = status) -> Any:
                         if (method, path) == ("POST", "/git/refs"):
                             assert isinstance(body, dict)
                             self.posts.append((path, deepcopy(body)))
                             raise urllib.error.HTTPError(
-                                path, status, "retryable outcome", Message(), None
+                                path, _status, "retryable outcome", Message(), None
                             )
                         return super().call(method, path, body)
 
