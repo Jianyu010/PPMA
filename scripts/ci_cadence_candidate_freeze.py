@@ -116,10 +116,14 @@ class _PostCounter:
     def __init__(self, gh: Any) -> None:
         self._gh = gh
         self.acknowledged_ref_posts = 0
+        self.ref_posts_attempted = 0
 
     def call(self, method: str, path: str, *args: Any) -> Any:
+        is_ref_post = method == "POST" and path == "/git/refs"
+        if is_ref_post:
+            self.ref_posts_attempted += 1
         response = self._gh.call(method, path, *args)
-        if method == "POST" and path == "/git/refs":
+        if is_ref_post:
             self.acknowledged_ref_posts += 1
         return response
 
@@ -151,6 +155,7 @@ def freeze(
         "candidate": {"state": "BLOCKED", "reason": "evidence unavailable", "ref": None},
         "manifest_sha256": None,
         "created": False,
+        "created_ambiguous": False,
         "stable_release": "NOT_AUTHORIZED",
     }
 
@@ -265,6 +270,13 @@ def freeze(
     result["release_friday"] = tier["release_friday"]
     result["manifest_sha256"] = decision.manifest_digest
     result["created"] = writes.acknowledged_ref_posts == 1 and decision.state == "PASS"
+    # A lost reply or 422 race may leave an exact matching ref without any
+    # acknowledged creation. Do not assert which actor published that ref.
+    result["created_ambiguous"] = (
+        writes.ref_posts_attempted > 0
+        and writes.acknowledged_ref_posts == 0
+        and decision.state == "PASS"
+    )
     result["candidate"] = {
         "state": decision.state,
         "reason": _flat(decision.reason),
@@ -279,6 +291,13 @@ def summary(report: Mapping[str, Any]) -> str:
     skipped = candidate["state"] == "SKIPPED"
     ref = candidate["ref"] or ("none due" if skipped else "BLOCKED")
     print_sha = report["candidate_sha"] or ("none due" if skipped else "BLOCKED")
+    creation = (
+        "yes (acknowledged)"
+        if report["created"]
+        else "unconfirmed (ref POST attempted without acknowledgement)"
+        if report.get("created_ambiguous")
+        else "no (no ref creation attempted)"
+    )
     lines = [
         "## Biweekly candidate freeze (#1284; create-only)",
         "",
@@ -289,7 +308,7 @@ def summary(report: Mapping[str, Any]) -> str:
         f"- Candidate SHA: {print_sha}",
         f"- Release Friday: {report['release_friday'] or ('none due' if skipped else 'BLOCKED')}",
         f"- Source run / attempt: {report['source_run_id']} / {report['source_attempt']}",
-        f"- Tag created by this run: {'yes' if report['created'] else 'no'}",
+        f"- Tag created by this run: {creation}",
     ]
     if report["manifest_sha256"]:
         lines.append(f"- Frozen manifest SHA-256: {report['manifest_sha256']}")

@@ -233,6 +233,8 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         assert result["candidate_sha"] == B
         assert result["release_friday"] == "2026-11-06"
         assert result["created"] is True
+        assert result["created_ambiguous"] is False
+        assert "yes (acknowledged)" in summary(result)
         assert result["stable_release"] == "NOT_AUTHORIZED"
         made = next(body for path, body in self.gh.posts if path == "/git/tags")
         assert made["tag"] == NAME
@@ -257,6 +259,8 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         again = self.assess()
         assert again["candidate"]["state"] == "PASS", again
         assert again["created"] is False
+        assert again["created_ambiguous"] is False
+        assert "no (no ref creation attempted)" in summary(again)
         assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
         assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
 
@@ -279,6 +283,8 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         result = self.assess()
         assert result["candidate"]["state"] == "PASS", result
         assert result["created"] is False
+        assert result["created_ambiguous"] is True
+        assert "unconfirmed (ref POST attempted without acknowledgement)" in summary(result)
         assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
         assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
 
@@ -294,6 +300,8 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         result = self.assess()
         assert result["candidate"]["state"] == "PASS", result
         assert result["created"] is False
+        assert result["created_ambiguous"] is True
+        assert "unconfirmed (ref POST attempted without acknowledgement)" in summary(result)
         assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
         assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
 
