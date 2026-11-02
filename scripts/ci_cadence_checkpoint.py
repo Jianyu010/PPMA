@@ -140,7 +140,7 @@ def _row_accounting(
                 import base64
 
                 cfg_text = base64.b64decode(remote_cfg["content"]).decode("utf-8")
-        except (KeyError, ValueError, OSError):
+        except (KeyError, ValueError, OSError, AssertionError):
             pass
 
     if cfg_text is None:
