@@ -13,13 +13,14 @@ import sys
 import tempfile
 import textwrap
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 A, B = "a" * 40, "b" * 40
 DIGEST = "f" * 64
 
 
-def fallback(lane: str, report: dict[str, object], *, outcome: str) -> dict[str, object]:
+def fallback(lane: str, report: dict[str, Any], *, outcome: str) -> dict[str, Any]:
     workflow = (ROOT / ".github" / "workflows" / lane).read_text(encoding="utf-8")
     script = textwrap.dedent(
         workflow.split("python3 -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
@@ -54,7 +55,7 @@ def fallback(lane: str, report: dict[str, object], *, outcome: str) -> dict[str,
         return json.loads(target.read_text(encoding="utf-8"))
 
 
-def candidate_receipt(*, state: str = "PASS") -> dict[str, object]:
+def candidate_receipt(*, state: str = "PASS") -> dict[str, Any]:
     return {
         "schema_version": 1,
         "mode": "create-only biweekly candidate freeze; no release authorization",
@@ -80,7 +81,7 @@ def candidate_receipt(*, state: str = "PASS") -> dict[str, object]:
     }
 
 
-def weekly_receipt(*, state: str = "PASS") -> dict[str, object]:
+def weekly_receipt(*, state: str = "PASS") -> dict[str, Any]:
     return {
         "schema_version": 1,
         "mode": "create-only Weekly rollback checkpoint; no release authorization",
@@ -117,18 +118,17 @@ def test_candidate_post_write_failure_keeps_acknowledged_ref_identity() -> None:
 
 def test_candidate_lost_reply_is_not_misreported_as_no_attempt() -> None:
     report = candidate_receipt(state="BLOCKED")
-    report.update(
-        created=False, created_ambiguous=True,
-        ref_posts_acknowledged=0,
-    )
+    report.update(created=False, created_ambiguous=True, ref_posts_acknowledged=0)
     assert fallback("biweekly-candidate.yml", report, outcome="failure") == report
 
 
 def test_candidate_definitive_422_is_not_ambiguous() -> None:
     report = candidate_receipt(state="BLOCKED")
     report.update(
-        created=False, ref_posts_acknowledged=0,
-        ref_posts_rejected_4xx=1, ref_posts_rejected_422=1,
+        created=False,
+        ref_posts_acknowledged=0,
+        ref_posts_rejected_4xx=1,
+        ref_posts_rejected_422=1,
     )
     assert fallback("biweekly-candidate.yml", report, outcome="failure") == report
 
