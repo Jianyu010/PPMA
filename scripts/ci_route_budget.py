@@ -31,7 +31,7 @@ def route_ceiling(manifest: Path, route: str) -> int:
         return DEFAULT_SECONDS
     if not all(isinstance(bound, int) and bound > 0 for bound in bounds):
         raise SystemExit(f"the manifest's bound for route {route!r} is not a positive integer")
-    return min(bounds)
+    return int(min(bounds))
 
 
 def main() -> None:
