@@ -167,6 +167,23 @@ jobs:
                   or re.fullmatch(r"[0-9a-f]{64}", env_digest) is None
               ):
                   return False
+              def valid_row(value):
+                  # Producer IDs follow ci_cadence.ROW_ID_PATTERN; these
+                  # are not free-form executor descriptions.
+                  if (
+                      not isinstance(value, str)
+                      or re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", value) is None
+                  ):
+                      return False
+                  # An ID-shaped credential must not reach a downloadable artifact.
+                  return not (
+                      value.startswith((
+                          "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
+                          "github_pat_", "sk-", "sk_", "xoxb-", "xoxp-",
+                      ))
+                      or re.fullmatch(r"[0-9a-f]{40,}", value) is not None
+                  )
+
               for row_field in (
                   "rows_ran",
                   "rows_blocked",
@@ -178,8 +195,7 @@ jobs:
                       not isinstance(val, list)
                       or len(val) > 64
                       or any(
-                          not isinstance(x, str)
-                          or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/ -]{0,99}", x) is None
+                          not valid_row(x)
                           for x in val
                       )
                   ):
