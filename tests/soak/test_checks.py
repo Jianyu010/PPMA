@@ -175,15 +175,16 @@ def test_exact_delivered_conversation_answer_completes_a_request_without_a_comma
     seen.feed = [reply]
     assert _failed(seen) == {}
 
-    for edit in (
+    edits: tuple[dict[str, object], ...] = (
         {"status": "pending"},
         {"request_id": "other"},
         {"app": "mail"},
         {"decision_id": "missing"},
-        {"decision_id": []},
+        {"decision_id": ["not-a-decision"]},
         {"kind": "request"},
         {"body": ""},
-    ):
+    )
+    for edit in edits:
         seen.feed = [{**reply, **edit}]
         assert "requests_answered" in _failed(seen), edit
     seen.feed = [reply]
