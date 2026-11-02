@@ -53,7 +53,10 @@ def test_workflow_requires_confirmation_and_bounds_the_real_run() -> None:
     executor = (WORKFLOW.parents[2] / "scripts/ci_e2e_evidence.py").read_text(encoding="utf-8")
     assert 'LIVE_CONFIRMATION = "RUN_BOUNDED_SYNTHETIC_SOAK"' in executor
     assert '--max-calls "$MAX_CALLS_INPUT"' in source
-    assert "--timeout-seconds 9000" in source
+    # The ceiling the coordinator enforces is the one this route's row allows; a flat 9000
+    # exceeded every Linux row and made their receipts unprovable (#1284).
+    assert '--timeout-seconds "$EVIDENCE_TIMEOUT_SECONDS"' in source
+    assert "--timeout-seconds 9000" not in source
     # The cap itself is derived from the steps it must cover, never pinned to one number here.
     assert yaml.safe_load(source)["jobs"]["evidence"]["timeout-minutes"] >= 225
     assert "cancel-in-progress: false" in source
@@ -95,6 +98,63 @@ def test_workflow_survives_a_flaky_package_download() -> None:
     assert "timeout --kill-after=30 1200" in steps["install"]["run"]
     # A failed last attempt must not spend the pause before the block receipt is written.
     assert 'if [ "$attempt" -lt 2 ]; then sleep 15; fi' in steps["install"]["run"]
+
+
+def test_the_install_maps_the_lock_to_the_mirror_the_other_lanes_use() -> None:
+    """#1284: run 41365321707 spent both 20m install attempts at pypi.org's few KB/s."""
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["evidence"]
+    ids = [step.get("id") for step in job["steps"]]
+    # It rewrites the checkout the install syncs, so it has to run before it.
+    assert ids.index("mirror") < ids.index("install")
+    mirror = job["steps"][ids.index("mirror")]
+    # One mechanism for the pool: the script tier 1, the GUI lane and PR scenarios already run.
+    assert "python3 scripts/ci_aliyun_lock.py" in mirror["run"]
+    assert "python3 scripts/ci_aliyun_lock.py" in (WORKFLOW.parent / "ci.yml").read_text(
+        encoding="utf-8"
+    )
+    assert 'cd "$SOURCE"' in mirror["run"]
+    # Best-effort: an unmapped lock still installs, just too slowly to finish on this link, and
+    # the script's `uv lock --check` talks to PyPI first, so the step is bounded as well.
+    assert mirror["continue-on-error"] is True
+    assert mirror["timeout-minutes"] <= 10
+    assert "steps.uv.outcome == 'success' || steps.uv_fetch.outcome == 'success'" in mirror["if"]
+    # A failed mapping is named in the block receipt: an unmapped lock times out just like a
+    # broken wheel, and the operator must be able to tell which one happened.
+    block = next(
+        step
+        for step in job["steps"]
+        if step["name"] == "Record a bootstrap, source or install block"
+    )
+    assert "steps.mirror.outcome" in block["run"]
+
+
+def test_the_run_is_bounded_by_the_ceiling_its_row_allows() -> None:
+    """#1284: run 41365321707's real PASS was refused — "evidence timeout exceeds the row bound"."""
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["evidence"]
+    ids = [step.get("id") for step in job["steps"]]
+    # The bound must be resolved before the blocks that record it: the routed run and the
+    # always() receipt both write ``budget.timeout_seconds``.
+    assert ids.index("budget") < ids.index("evidence")
+    # Resolved as soon as the tested tree exists (review F3): a step behind a prerequisite that
+    # failed — the install, the contract tags, oasdiff — would leave the block receipt on the
+    # 9000 default, which every Linux row refuses.
+    assert ids.index("budget") < ids.index("install")
+    assert ids.index("budget") < ids.index("contract_tags")
+    bound = job["steps"][ids.index("budget")]
+    assert bound["if"] == "${{ steps.source.outcome == 'success' }}"
+    assert "scripts/ci_route_budget.py" in bound["run"]
+    assert "release-matrix-v2.json" in bound["run"]
+    assert 'echo "EVIDENCE_TIMEOUT_SECONDS=$seconds" >> "$GITHUB_ENV"' in bound["run"]
+    # A job where the install never ran still writes its block receipt, so the ceiling has to
+    # exist before any step can override it.
+    assert job["env"]["EVIDENCE_TIMEOUT_SECONDS"] == "9000"
+    # And if resolving it fails, the block receipt says that instead of blaming a later step.
+    block = next(
+        step
+        for step in job["steps"]
+        if step["name"] == "Record a bootstrap, source or install block"
+    )
+    assert "steps.budget.outcome" in block["run"]
 
 
 def test_uv_bootstrap_prefers_the_executor_and_pins_the_fallback() -> None:

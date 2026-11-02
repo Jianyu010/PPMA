@@ -41,9 +41,9 @@ jobs:
     # Advisory until Issue/route receipts are validated by Stage C, never a release gate.
     continue-on-error: true
     runs-on: [self-hosted, ppma-gate]
-    # Every step is bounded; their sum is 272m. The extra 13m is transition slack between steps,
+    # Every step is bounded; their sum is 283m. The extra 12m is transition slack between steps,
     # and a cap under that sum would truncate the always() failure receipt (#1284).
-    timeout-minutes: 285
+    timeout-minutes: 295
     env:
       # The hp-laptop executor can take more than uv's 30s default per wheel (#988).
       # Remain bounded by the install step's 50-minute timeout.
@@ -51,6 +51,9 @@ jobs:
       # One pin for both bootstrap paths: the PATH check refuses anything older, and the fallback
       # installs exactly this version (#1284).
       UV_VERSION: "0.13.6"
+      # Replaced below by the bound this route's row allows; a job where the install never ran
+      # still writes its block receipt with the coordinator's own default (#1284).
+      EVIDENCE_TIMEOUT_SECONDS: "9000"
       TESTED_SHA: ${{ github.workflow_sha }}
       ISSUE_INPUT: ${{ inputs.issue }}
       ROUTE_INPUT: ${{ inputs.route }}
@@ -109,6 +112,24 @@ jobs:
           rm -f "$RUN_ROOT/tree.tar.gz"
           cmp "$BOOTSTRAP" "$SOURCE/scripts/ci_e2e_evidence.py"
 
+      # The receipt records the ceiling the coordinator enforced, and the matrix refuses one that
+      # exceeds its row's ("an automated row's receipt must fit inside both", release-matrix.md).
+      # A flat 9000 fit no Linux row — 2700 for synthetic-soak, 3600 for offline-check — so no
+      # receipt from a real executor could prove either (#1284, run 41365321707's PASS was refused
+      # with "evidence timeout exceeds the row bound"). The bound comes from the manifest in the
+      # tested tree, the same contract the matrix judges against, and is resolved as soon as that
+      # tree exists: the always() block receipt must carry it even when the install never ran
+      # (review F3 — a step behind a failed prerequisite would leave the 9000 default behind).
+      - name: Resolve the wall-clock ceiling this route's row allows
+        id: budget
+        if: ${{ steps.source.outcome == 'success' }}
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          seconds=$(python3 "$SOURCE/scripts/ci_route_budget.py" \
+            --manifest "$SOURCE/docs/specs/release-matrix-v2.json" --route "$ROUTE_INPUT")
+          echo "EVIDENCE_TIMEOUT_SECONDS=$seconds" >> "$GITHUB_ENV"
+
       # Every other self-hosted lane (check, soak, live) just calls `uv`, so the pool carries it
       # and using it costs no network at all (#1284, run 41192329529: setup-uv's `latest` lookup
       # sat on raw.githubusercontent.com for five minutes and then died with `fetch failed`).
@@ -146,6 +167,25 @@ jobs:
         with:
           enable-cache: false
           version: ${{ env.UV_VERSION }}
+
+      # Every other lane on this pool (check, GUI, PR scenarios) validates the committed lock and
+      # then maps its disposable checkout to the CN package mirror before syncing; this executor
+      # alone kept the lock's pypi.org URLs, and pypi.org answers this link at a few KB/s: run
+      # 41365321707 spent both bounded attempts of the install below and died with ~34 MB of wheels
+      # (mypy, ruff, cryptography, virtualenv) still downloading (#1284). Best-effort on purpose —
+      # an unmapped lock still installs, just too slowly to finish — and bounded because the
+      # script's `uv lock --check` talks to PyPI before the rewrite itself is local.
+      - name: Map the locked URLs to the CN package mirror
+        id: mirror
+        if: ${{ steps.source.outcome == 'success' && (steps.uv.outcome == 'success' || steps.uv_fetch.outcome == 'success') }}
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          UV_HTTP_TIMEOUT: "120"
+        run: |
+          set -euo pipefail
+          cd "$SOURCE"
+          timeout --kill-after=30 540 python3 scripts/ci_aliyun_lock.py
 
       - name: Install the locked project in this run's isolated environment
         id: install
@@ -283,7 +323,7 @@ jobs:
             --runner-name "$RUNNER_NAME_INPUT" --runner-os "$RUNNER_OS_INPUT" \
             --runner-arch "$RUNNER_ARCH_INPUT" --runner-environment "$RUNNER_ENV_INPUT" \
             --agent "$SOAK_AGENT" --model "$PPMA_LLM_MODEL" \
-            --max-calls "$MAX_CALLS_INPUT" --timeout-seconds 9000 \
+            --max-calls "$MAX_CALLS_INPUT" --timeout-seconds "$EVIDENCE_TIMEOUT_SECONDS" \
             --confirm "$CONFIRM_INPUT" --capabilities "$ARTIFACT/capabilities.json"
 
       - name: Record a bootstrap, source or install block
@@ -300,10 +340,20 @@ jobs:
           fi
           if [ '${{ steps.source.outcome }}' != success ]; then
             reason='trusted source fetch or integrity verification failed'
+          elif [ '${{ steps.budget.outcome }}' != success ]; then
+            # Still on the coordinator's 9000 default, which every Linux row refuses: say so here
+            # rather than let the receipt blame a later step (review F3).
+            reason='the route ceiling could not be resolved from the release manifest'
           elif [ '${{ steps.uv.outcome }}' != success ] && [ '${{ steps.uv_fetch.outcome }}' != success ]; then
             reason='uv bootstrap failed on the executor'
           elif [ '${{ steps.install.outcome }}' != success ]; then
-            reason='locked isolated installation failed on the executor'
+            # An unmapped lock reads pypi.org at a few KB/s and times out exactly like a broken
+            # wheel; the two must not arrive as the same sentence (#1284 review F2).
+            if [ '${{ steps.mirror.outcome }}' != success ]; then
+              reason='locked isolated installation failed after the CN lock mapping failed'
+            else
+              reason='locked isolated installation failed on the executor'
+            fi
           elif [ '${{ steps.contract_tags.outcome }}' != success ]; then
             reason='the contract baseline tags could not be resolved without git'
           elif [ '${{ steps.oasdiff.outcome }}' != success ]; then
@@ -319,7 +369,7 @@ jobs:
             --runner-name "$RUNNER_NAME_INPUT" --runner-os "$RUNNER_OS_INPUT" \
             --runner-arch "$RUNNER_ARCH_INPUT" --runner-environment "$RUNNER_ENV_INPUT" \
             --agent "$SOAK_AGENT" --model "$PPMA_LLM_MODEL" \
-            --max-calls "$MAX_CALLS_INPUT" --timeout-seconds 9000 \
+            --max-calls "$MAX_CALLS_INPUT" --timeout-seconds "$EVIDENCE_TIMEOUT_SECONDS" \
             --confirm "$CONFIRM_INPUT" --blocked-reason "$reason"
 
       - name: Summarize the receipt
