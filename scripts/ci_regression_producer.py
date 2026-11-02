@@ -354,10 +354,15 @@ def write_run(run: Mapping[str, Any], out: Path) -> None:
                 # Do not mask the original write failure or turn an already
                 # published, complete run.json into a false BLOCKED result.
                 # The leftover private-name temp is not uploadable evidence.
-                print(
-                    f"WARNING: run.json temporary cleanup failed ({type(exc).__name__})",
-                    file=sys.stderr,
-                )
+                try:
+                    print(
+                        f"WARNING: run.json temporary cleanup failed ({type(exc).__name__})",
+                        file=sys.stderr,
+                    )
+                except (OSError, ValueError):
+                    # A closed/broken warning stream must not mask the original
+                    # write failure or make an already published run look BLOCKED.
+                    pass
 
 
 def main(argv: list[str] | None = None) -> int:
