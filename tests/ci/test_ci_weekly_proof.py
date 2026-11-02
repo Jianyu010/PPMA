@@ -129,6 +129,8 @@ def fake_data() -> tuple[
         "backend": "openai-compat",
         "repeats_per_case": 3,
         "planned_attempts": 6,
+        "environment_digest": "c" * 64,
+        "environment_drift": False,
         "cases": [
             *attempt_rows(*ACTIVE, 3, counts=True),
             *attempt_rows(*PROBATION, 3, counts=False),

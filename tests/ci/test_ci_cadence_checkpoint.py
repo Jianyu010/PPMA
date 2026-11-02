@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 from scripts.ci_cadence_checkpoint import _manifest, advance, summary
 from scripts.ci_cadence_week import NO_WEEKLY_CHECKPOINT
+from scripts.ci_env_fingerprint import environment_digest
 from scripts.ci_weekly_proof import ARTIFACTS
 
 A = "a" * 40  # the main commit the Cadence evidence run executed
@@ -34,6 +35,8 @@ NIGHTLY_RUN_ID = 11
 NIGHTLY_ATTEMPT = 3
 NAME = "weekly-2026-10-27"
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "weekly-checkpoint.yml"
+CADENCE_ENV_PATH = Path(__file__).resolve().parents[2] / "docs" / "ops" / "cadence-environment.json"
+EXPECTED_ENV_DIGEST = environment_digest(json.loads(CADENCE_ENV_PATH.read_text(encoding="utf-8")))
 
 CADENCE_STEPS = {
     "audit": (
@@ -165,6 +168,8 @@ class FakeGH:
             "backend": "openai-compat",
             "repeats_per_case": 3,
             "planned_attempts": 3,
+            "environment_digest": EXPECTED_ENV_DIGEST,
+            "environment_drift": False,
             "cases": [
                 {
                     "scenario_id": "missions-delegation",
@@ -247,6 +252,11 @@ class FakeGH:
             return {"status": "ahead"}
         if path.startswith("/contents/docs/ops/cadence-rotation.json"):
             raise urllib.error.HTTPError(path, 404, "Not Found", Message(), None)
+        if path.startswith("/contents/docs/ops/cadence-environment.json"):
+            import base64
+
+            raw = CADENCE_ENV_PATH.read_bytes()
+            return {"content": base64.b64encode(raw).decode("ascii")}
         if path.startswith("/git/ref/tags/"):
             name = path.removeprefix("/git/ref/tags/")
             if name not in self.tags:
@@ -622,6 +632,7 @@ class WeeklyCheckpointTests(unittest.TestCase):
         assert text.index("jobs:") < text.index("contents: write")
         assert "permissions:\n  actions: read\n  contents: read\n" in text
         # Trusted observer code comes from the default branch tip, never the source run.
+        assert "ci_env_fingerprint.py" in text
         assert "REF: ${{ github.sha }}" in text
         assert "github.event.workflow_run.head_sha }}" not in text.split("env:")[1]
         for guard in ("conclusion == 'success'", "head_branch == 'main'"):
@@ -670,9 +681,14 @@ class CheckpointFallbackTests(unittest.TestCase):
             "proven_nightly_attempt": NIGHTLY_ATTEMPT,
             "checkpoint": {"state": "PASS", "reason": "created once", "ref": NAME},
             "proof_manifest_sha256": "0" * 64,
+            "environment_digest": "0" * 64,
             "created": True,
             "biweekly_candidate": "NOT_AUTHORIZED",
             "stable_release": "NOT_AUTHORIZED",
+            "rows_ran": ["linux"],
+            "rows_blocked": [],
+            "rows_not_configured": ["macos", "windows"],
+            "rows_not_proven": [],
         }
 
     def test_failed_fetch_or_script_still_uploads_a_blocked_receipt(self) -> None:
@@ -684,6 +700,7 @@ class CheckpointFallbackTests(unittest.TestCase):
         assert result["checkpoint"]["ref"] is None
         assert result["created"] is False
         assert result["proven_nightly_sha"] is None
+        assert result["environment_digest"] is None
         assert result["source_run_id"] == RUN_ID
 
     def test_only_a_well_shaped_pass_survives_a_successful_script(self) -> None:
@@ -703,9 +720,14 @@ class CheckpointFallbackTests(unittest.TestCase):
             "proven_nightly_attempt": None,
             "checkpoint": {"state": "SKIPPED", "reason": NO_WEEKLY_CHECKPOINT, "ref": None},
             "proof_manifest_sha256": None,
+            "environment_digest": None,
             "created": False,
             "biweekly_candidate": "NOT_AUTHORIZED",
             "stable_release": "NOT_AUTHORIZED",
+            "rows_ran": [],
+            "rows_blocked": [],
+            "rows_not_configured": [],
+            "rows_not_proven": [],
         }
 
     def test_a_release_week_skip_survives_only_without_a_tag(self) -> None:

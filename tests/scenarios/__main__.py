@@ -81,6 +81,15 @@ def main(argv: list[str] | None = None) -> int:
         help="who selected this run, `<workflow>/<job>` (e.g. nightly.yml/scenarios-live); "
         "omitted for a local run (#2215)",
     )
+    parser.add_argument(
+        "--environment-digest",
+        help="canonical digest of current environment (#2098)",
+    )
+    parser.add_argument(
+        "--environment-drift",
+        action="store_true",
+        help="mark env_sensitive cases NOT_COMPARABLE on environment drift (#2098)",
+    )
     parser.add_argument("--out", type=Path)
     parser.add_argument(
         "recording", type=Path, nargs="?", help="export zip of a recorded manual run (distill)"
@@ -157,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
             changed_paths=changed,
             last_green_sha=args.last_green_sha,
             lane=args.lane,
+            environment_digest=args.environment_digest,
+            environment_drift=args.environment_drift,
         )
         # A signal that lands after the runner's last poll (during its final fsync, say) is
         # still a stop request: the caller must never read a cancelled run as a success.

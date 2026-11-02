@@ -2,6 +2,7 @@ id: settings-controls
 title: Every Settings, Privacy, Backup and Apps page opens its advertised controls
 tier: weekly
 status: probation
+env_sensitive: true
 # Executable by the Linux fake scenario worker; keep probation until trusted gate evidence.
 implementation: automated
 differs_by: route

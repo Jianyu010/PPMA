@@ -128,7 +128,7 @@ def _zip_json(blob: bytes, filename: str) -> Mapping[str, Any]:
 # Spec §15 D4: the Weekly bar is at least one counted (active, non-probation) case with a
 # pass, its rate reported with a warning below two thirds, and a probation-only lane can
 # never create a checkpoint. The same rows decide the fake lane, which has no rate bar.
-ROW_STATES = frozenset({"OBSERVED_PASS", "FAIL", "BLOCKED"})
+ROW_STATES = frozenset({"OBSERVED_PASS", "FAIL", "BLOCKED", "NOT_COMPARABLE"})
 RATE_WARN = 2 / 3
 
 
@@ -166,22 +166,37 @@ def _case_verdicts(rows: Any, *, repeats: Any, planned: Any) -> list[dict[str, A
     for (scenario_id, case_id), group in groups.items():
         if sorted(row["repeat"] for row in group) != list(range(1, repeats + 1)):
             raise ValueError("case repeats missing or duplicated")
-        if len({row["counts"] for row in group}) != 1:
+        counts_set = {row["counts"] for row in group}
+        if len(counts_set) != 1 and not any(row["state"] == "NOT_COMPARABLE" for row in group):
             raise ValueError("case counted flag disagrees with itself")
         passes = sum(
             1
             for row in group
             if row["state"] == "OBSERVED_PASS" and not row.get("hard_invariant_failed", False)
         )
+        hard_failures = sum(1 for row in group if row.get("hard_invariant_failed", False))
+        is_not_comparable = any(row["state"] == "NOT_COMPARABLE" for row in group)
+        if hard_failures > 0:
+            case_state = "FAIL"
+            counts = group[0]["counts"]
+        elif is_not_comparable:
+            case_state = "NOT_COMPARABLE"
+            counts = False
+        elif passes * 3 >= repeats * 2:
+            case_state = "PASS"
+            counts = group[0]["counts"]
+        else:
+            case_state = "FAIL"
+            counts = group[0]["counts"]
         verdicts.append(
             {
                 "scenario_id": scenario_id,
                 "case_id": case_id,
-                "counts": group[0]["counts"],
+                "counts": counts,
                 "attempts": repeats,
                 "passes": passes,
-                "hard_failures": sum(1 for row in group if row.get("hard_invariant_failed", False)),
-                "state": "PASS" if passes * 3 >= repeats * 2 else "FAIL",
+                "hard_failures": hard_failures,
+                "state": case_state,
             }
         )
     if len(verdicts) * repeats != len(rows):
@@ -231,6 +246,8 @@ def inspect(
         "job_results": {},
         "artifact_sha256": {},
         "weekly_verdict": None,
+        "environment_digest": None,
+        "environment_drift": False,
         "pass_rate": None,
         "pass_rate_warning": False,
         "weekly_checkpoint": "NOT_AUTHORIZED",
@@ -467,13 +484,16 @@ def inspect(
                     # Every case's repeats are validated, so these are the lane's own counts.
                     verdict_attempts = sum(item["attempts"] for item in verdicts)
                     verdict_counted = sum(item["attempts"] for item in counted)
+                    result["environment_digest"] = scenario.get("environment_digest")
+                    result["environment_drift"] = scenario.get("environment_drift", False)
                 if job_name == "weekly_fake" and (
                     scenario.get("backend") != "fake"
                     or repeats != 1
                     or scenario.get("observed_calls_used") != 0
                     or scenario.get("observed_calls_complete") is not True
                     or not all(
-                        item["state"] == "PASS" and not item["hard_failures"] for item in verdicts
+                        item["state"] in ("PASS", "NOT_COMPARABLE") and not item["hard_failures"]
+                        for item in verdicts
                     )
                 ):
                     return block("weekly_fake: not a complete zero-call observation")
@@ -487,6 +507,19 @@ def inspect(
             return block("source reran or changed while collecting evidence")
         if set(verdict_steps) != set(WEEKLY_VERDICT_STEPS) or verdict_counted < 1:
             return block("weekly: counted-case verdict evidence incomplete")
+        env_digest = result.get("environment_digest")
+        env_drift = result.get("environment_drift", False)
+        if (
+            env_drift
+            or not env_digest
+            or env_digest == "unverified"
+            or not isinstance(env_digest, str)
+            or re.fullmatch(r"[0-9a-f]{64}", env_digest) is None
+        ):
+            return block(
+                "BLOCKED (environment): environment drift or unverified environment",
+                state="BLOCKED",
+            )
         result["weekly_verdict"] = {
             "steps": dict(verdict_steps),
             "attempts": verdict_attempts,

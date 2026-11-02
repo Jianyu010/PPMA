@@ -1,0 +1,37 @@
+{
+  "schema": "ppma-cadence-environment-v1",
+  "os": {
+    "machine": "x86_64",
+    "name": "linux",
+    "release": "5.10.0-182.0.0.95.r1941_58.eulerosv2r12.x86_64",
+    "version": "#1 SMP EulerOS 2.0"
+  },
+  "kernel": "5.10.0-182.0.0.95.r1941_58.eulerosv2r12.x86_64",
+  "python": {
+    "implementation": "CPython",
+    "version": "3.12.15"
+  },
+  "uv": {
+    "version": "uv 0.5.21"
+  },
+  "lockfile_sha256": "ef30e3a57d8334470fe2590df895ce94eae8c78d18f6ad06db629792fbea01cb",
+  "browser": {
+    "chromium_version": "143.0.7499.4"
+  },
+  "connectors": {
+    "anki": "0.1.0",
+    "code": "0.1.0",
+    "eventkit": "0.1.0",
+    "feishu": "0.1.0",
+    "gcal": "0.1.0",
+    "gmail": "0.1.0",
+    "obsidian": "0.2.0",
+    "outlook": "0.1.0"
+  },
+  "runner": {
+    "labels": [
+      "ppma-ci-cn-check",
+      "self-hosted"
+    ]
+  }
+}

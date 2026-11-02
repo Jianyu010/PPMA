@@ -364,15 +364,41 @@ jobs:
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
           # but working link needs more room than that per request.
           UV_HTTP_TIMEOUT: "120"
+          RUNNER_LABELS: '["ppma-ci-cn-check", "self-hosted"]'
         shell: bash
         run: |
           set -euo pipefail
+          env_drift=false
+          env -u PYTHONPATH -u PYTHONSAFEPATH \
+            uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint check \
+              --pinned docs/ops/gui-environment.json \
+              --root "$GITHUB_WORKSPACE" \
+              --out "$RUNNER_TEMP/gui-env.json" \
+              --github-output "$GITHUB_OUTPUT" || env_drift=true
+          if [ -f "$RUNNER_TEMP/gui-env.json" ]; then
+            digest=$(python3 -c "
+            import json
+            try:
+                data = json.load(open('$RUNNER_TEMP/gui-env.json'))
+                print(data.get('environment_digest', 'unverified'))
+            except Exception:
+                print('unverified')
+            ")
+          else
+            digest="unverified"
+            env_drift=true
+          fi
+          env_args=(--environment-digest "$digest")
+          if [ "$env_drift" = "true" ]; then
+            env_args+=(--environment-drift)
+          fi
           # `--gui` is what lets a `ui: web` case be selected at all: the general fake jobs
           # never pass it, so they cannot select a case whose Chromium they do not install.
           # `--lane` says this is the Nightly's GUI rehearsal of `--tier weekly` cases, never
           # the Weekly's own lane, so its receipt is not read as Weekly evidence (#2215).
           uv run ${PPMA_UV_LOCK:---locked} --group gui python -m tests.scenarios run \
             --tier weekly --lane gui-report.yml/report \
+            "${env_args[@]}" \
             --backend fake --agent fake --agent-model fake \
             --platform linux --max-calls 0 --gui --out .ppma/gui-results/scenario-runner
 
@@ -390,6 +416,7 @@ jobs:
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
           # but working link needs more room than that per request.
           UV_HTTP_TIMEOUT: "120"
+          RUNNER_LABELS: '["ppma-ci-cn-check", "self-hosted"]'
         run: |
           set -euo pipefail
           # Like the validator, the receipt verifier is plain locked Python: with no receipt at
