@@ -67,8 +67,29 @@ def stage_records(
         for case in cases:
             if not isinstance(case, dict):
                 raise MetricsError("invalid scenario case evidence")
-            if case.get("status") == "active" and case.get("verdict") != "PASS":
+            status = case.get("status")
+            if status not in ("active", "probation", "quarantined", "retired"):
+                raise MetricsError("unknown case status in completed run")
+            if status == "active" and case.get("verdict") != "PASS":
                 raise MetricsError("non-green active case in completed run")
+            attempts = case.get("attempts")
+            if status != "active":
+                # extract() excludes non-active cases from the baseline. A
+                # physical attempt there still consumes tokens and money, so
+                # do not publish a green subset without #2052's full ledger.
+                if attempts is not None and (not isinstance(attempts, list) or attempts):
+                    raise MetricsError(
+                        "non-active physical attempts require authenticated all-attempt usage"
+                    )
+            elif isinstance(attempts, list) and any(
+                not isinstance(row, dict)
+                or ("retry" in row and (type(row["retry"]) is not int or row["retry"] != 0))
+                for row in attempts
+            ):
+                # The three statistical repeats are not the complete physical
+                # cost if any row is a retry. The producer already refuses
+                # these; protect direct publisher callers as well.
+                raise MetricsError("physical retry requires authenticated retry-inclusive usage")
         if not any(case.get("status") == "active" for case in cases):
             raise MetricsError("green scenario has no active case metrics")
     records = extract(run, expected_sha)
