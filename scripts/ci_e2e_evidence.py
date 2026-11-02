@@ -152,14 +152,24 @@ def gateway_problem(base_url: str, *, api_key: str | None, probe: bool = True) -
     return None
 
 
+def platform_name(runner_os: str) -> str:
+    """A platform in the vocabulary the matrix rows and the capability probe both use.
+
+    Same rule as ``scripts/ci_capability_probe.platform_name``, kept local on purpose: the
+    executor's bootstrap fetches this one file on its own, and the block receipt below must still
+    be written when the source tree (and so the probe beside it) never arrived.
+    """
+    return runner_os.strip().casefold()
+
+
 def route_problem(route: str, runner_os: str) -> str | None:
     if route == "live-suite":
         return "make live has no proven aggregate suite-wide model-call budget yet"
     if route == "health-live-smoke":
         return "ppma-health-suite source, dependency ref, and dedicated runner are not configured"
-    if route in {"offline-check", "synthetic-soak"} and runner_os.lower() != "linux":
+    if route in {"offline-check", "synthetic-soak"} and platform_name(runner_os) != "linux":
         return "routed evidence currently requires Linux process-group isolation"
-    if route in {"windows-native", "gui-windows"} and runner_os.lower() != "windows":
+    if route in {"windows-native", "gui-windows"} and platform_name(runner_os) != "windows":
         return "a real native Windows runner with issue-specific assertions is required"
     if route in {"windows-native", "gui-windows"}:
         return "the native Windows assertion set is not registered for this issue"
@@ -595,7 +605,9 @@ def _write_receipt(
         },
         "runner": {
             "name": args.runner_name,
-            "os": args.runner_os,
+            # The matrix compares this against a row's platform exactly, and the capability
+            # probe beside it already says ``linux``; GitHub's ``Linux`` would prove nothing.
+            "os": platform_name(args.runner_os),
             "arch": args.runner_arch,
             "environment": args.runner_environment,
             "expected_labels": ["self-hosted", "ppma-gate"],

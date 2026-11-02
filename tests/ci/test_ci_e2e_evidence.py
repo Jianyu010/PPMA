@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import signal
+import sys
 import urllib.error
 import urllib.request
 from email.message import Message
@@ -628,6 +629,73 @@ def test_the_receipt_carries_the_executor_probe_projected_onto_its_known_keys(
     on_disk = json.loads((tmp_path / "receipt.json").read_text(encoding="utf-8"))
     assert on_disk["capabilities"] == PROBE
     assert "trusted" not in json.dumps(on_disk["capabilities"])
+
+
+@pytest.mark.parametrize(
+    ("github_os", "expected"),
+    [("Linux", "linux"), ("macOS", "macos"), ("Windows", "windows")],
+)
+def test_the_receipt_records_the_platform_the_matrix_compares(
+    tmp_path: Path, github_os: str, expected: str
+) -> None:
+    """#1288: a real receipt said ``Linux`` while every row says ``linux``, so none proved a row."""
+    probe = tmp_path / "capabilities.json"
+    probe.write_text(json.dumps({**PROBE, "platform": expected}), encoding="utf-8")
+    args = receipt_args(tmp_path, probe)
+    args.runner_os = github_os
+    receipt = _write_receipt(
+        args,
+        result="PASS",
+        reason="make check passed",
+        source=None,
+        assertions=[],
+        report=None,
+        log=None,
+        exit_code=0,
+    )
+    assert receipt["runner"]["os"] == expected
+    # The probe beside it already speaks that vocabulary; one receipt cannot carry two spellings.
+    assert receipt["runner"]["os"] == receipt["capabilities"]["platform"]
+    assert evidence.platform_name(github_os) == expected
+
+
+@pytest.mark.parametrize(
+    ("github_os", "runtime_platform", "expected"),
+    [("Linux", "linux", "linux"), ("macOS", "darwin", "macos"), ("Windows", "win32", "windows")],
+)
+def test_real_probe_platform_dispatch_agrees_with_receipt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    github_os: str,
+    runtime_platform: str,
+    expected: str,
+) -> None:
+    """Exercise the actual capability probe dispatch, not a fabricated platform JSON (#1284 F2)."""
+    from scripts import ci_capability_probe as probe_module
+
+    # Exercise inspect() and its actual platform-specific probe; an unavailable
+    # desktop can be headless, but the OS vocabulary must remain correct. Patch the one
+    # ``sys`` the probe itself reads — ``probe_module.sys`` is an implementation detail mypy
+    # refuses to traverse (`attr-defined`), and the probe's branch is chosen from this value.
+    monkeypatch.setattr(sys, "platform", runtime_platform)
+    observed = probe_module.capability()
+    assert observed["platform"] == expected
+
+    path = tmp_path / "actual-probe.json"
+    path.write_text(json.dumps(observed), encoding="utf-8")
+    args = receipt_args(tmp_path, path)
+    args.runner_os = github_os
+    receipt = _write_receipt(
+        args,
+        result="PASS",
+        reason="offline assertions passed",
+        source=None,
+        assertions=[],
+        report=None,
+        log=None,
+        exit_code=0,
+    )
+    assert receipt["runner"]["os"] == receipt["capabilities"]["platform"] == expected
 
 
 def test_an_absent_malformed_or_partial_probe_is_dropped_not_guessed(tmp_path: Path) -> None:

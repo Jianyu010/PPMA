@@ -493,6 +493,25 @@ class EvidenceTests(unittest.TestCase):
         report = judge(matrix(manual_row()), signoffs=[signoff(), signoff(verdict="FAIL")])
         assert statuses(report) == {"windows-semester-trace": "FAIL"}
 
+    def test_a_receipt_spelled_the_way_github_spells_it_proves_the_row(self) -> None:
+        """#1284: the first real PASS said ``Linux``; every row says ``linux`` and was BLOCKED."""
+        runner = dict(receipt()["runner"])
+        for spelling in ("Linux", "linux"):
+            with self.subTest(os=spelling):
+                report = judge(
+                    matrix(e2e_row(), manual_row()),
+                    receipts=[receipt(runner={**runner, "os": spelling})],
+                    signoffs=[signoff()],
+                )
+                assert statuses(report)["linux-offline-check"] == "PASS"
+        # Normalising the spelling never makes another platform's evidence prove this row.
+        report = judge(
+            matrix(e2e_row(), manual_row()),
+            receipts=[receipt(runner={**runner, "os": "Windows"})],
+            signoffs=[signoff()],
+        )
+        assert statuses(report)["linux-offline-check"] == "BLOCKED"
+
     def test_one_pass_never_outvotes_a_stale_receipt(self) -> None:
         report = judge(
             matrix(e2e_row(), manual_row()),
