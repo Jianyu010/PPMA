@@ -208,7 +208,7 @@ jobs:
                       report["attempted_candidate_ref"] != candidate["ref"]
                       or report["created_ambiguous"]
                       or (acknowledged == 0 and rejected_422 == 0)
-                      or (acknowledged == 0 and rejected != rejected_422)
+                      or rejected != rejected_422
                   ))
               ):
                   return False
