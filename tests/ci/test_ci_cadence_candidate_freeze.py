@@ -388,6 +388,7 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
     def test_definitive_ref_client_rejections_are_not_lost_replies(self) -> None:
         for status in (400, 401, 403, 404, 409, 412, 415):
             with self.subTest(status=status):
+
                 class Rejected(FakeGH):
                     def call(
                         self,
@@ -418,6 +419,7 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
     def test_ref_timeout_or_rate_limit_is_ambiguous(self) -> None:
         for status in (408, 429):
             with self.subTest(status=status):
+
                 class UnknownOutcome(FakeGH):
                     def call(
                         self,
