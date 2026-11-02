@@ -158,8 +158,27 @@ class CheckpointTests(unittest.TestCase):
                 return super().call(method, path, body)
 
         self.gh = NeverWrites()
-        assert self.apply().state == "BLOCKED"
+        verdict = self.apply()
+        assert verdict.state == "BLOCKED"
         assert self.gh.calls.count("POST") == 1
+        # A receipt that only says "unconfirmed" cannot be repaired later; the transport
+        # failure it names is the one fact a frozen artifact preserves (#2100).
+        assert "URLError" in verdict.reason
+
+    def test_refused_create_names_the_http_status(self) -> None:
+        class Refuses(FakeRefs):
+            def call(self, method: str, path: str, body: Any = None) -> dict[str, Any]:
+                if method == "POST":
+                    self.calls.append(method)
+                    raise urllib.error.HTTPError(path, 404, "Not Found", Message(), None)
+                return super().call(method, path, body)
+
+        self.gh = Refuses()
+        verdict = self.apply()
+        assert verdict.state == "BLOCKED"
+        assert "HTTP 404" in verdict.reason
+        assert self.gh.calls.count("POST") == 1
+        assert self.gh.ref is None
 
 
 class FakeCandidateRefs:
