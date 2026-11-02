@@ -148,6 +148,13 @@ def test_the_run_is_bounded_by_the_ceiling_its_row_allows() -> None:
     # A job where the install never ran still writes its block receipt, so the ceiling has to
     # exist before any step can override it.
     assert job["env"]["EVIDENCE_TIMEOUT_SECONDS"] == "9000"
+    # And if resolving it fails, the block receipt says that instead of blaming a later step.
+    block = next(
+        step
+        for step in job["steps"]
+        if step["name"] == "Record a bootstrap, source or install block"
+    )
+    assert "steps.budget.outcome" in block["run"]
 
 
 def test_uv_bootstrap_prefers_the_executor_and_pins_the_fallback() -> None:

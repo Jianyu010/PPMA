@@ -340,6 +340,10 @@ jobs:
           fi
           if [ '${{ steps.source.outcome }}' != success ]; then
             reason='trusted source fetch or integrity verification failed'
+          elif [ '${{ steps.budget.outcome }}' != success ]; then
+            # Still on the coordinator's 9000 default, which every Linux row refuses: say so here
+            # rather than let the receipt blame a later step (review F3).
+            reason='the route ceiling could not be resolved from the release manifest'
           elif [ '${{ steps.uv.outcome }}' != success ] && [ '${{ steps.uv_fetch.outcome }}' != success ]; then
             reason='uv bootstrap failed on the executor'
           elif [ '${{ steps.install.outcome }}' != success ]; then
