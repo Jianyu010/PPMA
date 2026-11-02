@@ -658,13 +658,15 @@ def test_the_receipt_records_the_platform_the_matrix_compares(
     assert evidence.platform_name(github_os) == expected
 
 
-
 @pytest.mark.parametrize(
     ("github_os", "runtime_platform", "expected"),
     [("Linux", "linux", "linux"), ("macOS", "darwin", "macos"), ("Windows", "win32", "windows")],
 )
 def test_real_probe_platform_dispatch_agrees_with_receipt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, github_os: str, runtime_platform: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    github_os: str,
+    runtime_platform: str,
     expected: str,
 ) -> None:
     """Exercise the actual capability probe dispatch, not a fabricated platform JSON (#1284 F2)."""
