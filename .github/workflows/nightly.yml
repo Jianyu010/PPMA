@@ -573,7 +573,7 @@ jobs:
         timeout-minutes: 2
         continue-on-error: true
         env:
-          RUNNER_LABELS: '["ppma-gate", "self-hosted"]'
+          RUNNER_LABELS: ${{ vars.SOAK_RUNNER || '["self-hosted", "ppma-gate"]' }}
         run: |
           tree_dir="$RUNNER_TEMP/preflight/tree"
           script="$tree_dir/scripts/ci_env_fingerprint.py"
@@ -1358,16 +1358,36 @@ jobs:
             *) echo "::error::BLOCKED: unsupported pinned nightly agent"; exit 2 ;;
           esac
           last_green=$(cat "$RUNNER_TEMP/scenarios/last-green-sha.txt" 2>/dev/null || true)
+          # Fingerprint on the actual execution runner (#2098 F21, F22)
+          env_digest=""
+          env_drift=false
+          if uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint capture \
+              --root "$GITHUB_WORKSPACE" \
+              --out "$RUNNER_TEMP/scenarios/env.json" 2>/dev/null; then
+            if ! uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint check \
+                --expected docs/ops/cadence-environment.json \
+                --actual "$RUNNER_TEMP/scenarios/env.json" 2>/dev/null; then
+              env_drift=true
+            fi
+            env_digest=$(uv run ${PPMA_UV_LOCK:---locked} python -c "
+            import json
+            data = json.load(open('$RUNNER_TEMP/scenarios/env.json'))
+            print(data.get('environment_digest', 'unverified'))
+            " 2>/dev/null || echo "unverified")
+          else
+            env_digest="${{ needs.preflight.outputs.env_digest }}"
+            env_drift="${{ needs.preflight.outputs.env_drift }}"
+          fi
           # The receipt names this lane, not only its tier: the Nightly's own nightly-tier
           # selection is a different lane from the Weekly's and the GUI rehearsal's (#2215).
           args=(--tier nightly --impact --backend "$BACKEND" --platform linux
                 --lane nightly.yml/scenarios-live
                 --agent "$PPMA_LIVE_AGENT" --agent-model "$SOAK_MODEL"
                 --max-calls "$SCENARIO_MAX_CALLS" --out "$RUNNER_TEMP/scenarios/run")
-          if [ -n "${{ needs.preflight.outputs.env_digest }}" ]; then
-            args+=(--environment-digest "${{ needs.preflight.outputs.env_digest }}")
+          if [ -n "$env_digest" ]; then
+            args+=(--environment-digest "$env_digest")
           fi
-          if [ "${{ needs.preflight.outputs.env_drift }}" = "true" ] || [ -z "${{ needs.preflight.outputs.env_digest }}" ] || [ "${{ needs.preflight.outputs.env_digest }}" = "unverified" ]; then
+          if [ "$env_drift" = "true" ] || [ -z "$env_digest" ] || [ "$env_digest" = "unverified" ]; then
             args+=(--environment-drift)
           fi
           if [ -f "$RUNNER_TEMP/scenarios/changed-paths.txt" ]; then

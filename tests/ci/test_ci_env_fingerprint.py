@@ -484,3 +484,64 @@ def test_checked_in_settings_controls_declares_env_sensitive() -> None:
     loaded = _read_yaml(case_path)
     c = YamlCase.model_validate(loaded)
     assert c.env_sensitive is True
+
+
+def test_get_browser_version_custom_playwright_browsers_path(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """get_browser_version prioritizes PLAYWRIGHT_BROWSERS_PATH (#2098 F23)."""
+    import stat
+
+    from scripts.ci_env_fingerprint import get_browser_version
+
+    custom_pw = tmp_path / "custom-pw"
+    chrome_bin = custom_pw / "chromium-1234" / "chrome-linux" / "chrome"
+    chrome_bin.parent.mkdir(parents=True)
+    chrome_bin.write_text("#!/bin/sh\necho 'Chromium 131.0.6778.99 custom'\n", encoding="utf-8")
+    chrome_bin.chmod(chrome_bin.stat().st_mode | stat.S_IEXEC)
+
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(custom_pw))
+    monkeypatch.delenv("PPMA_GUI_CHROMIUM", raising=False)
+
+    info = get_browser_version()
+    assert info["chromium_version"] == "131.0.6778.99"
+
+
+def test_case_verdicts_drift_with_hard_failure_coexisting() -> None:
+    """A hard failure on a drifted env_sensitive case preserves hard failure verdict (#2098 F24)."""
+    from scripts.ci_weekly_proof import _case_verdicts
+
+    rows = [
+        {
+            "scenario_id": "gui-controls",
+            "case_id": "settings-controls",
+            "counts": True,
+            "repeat": 1,
+            "retry": 0,
+            "state": "NOT_COMPARABLE",
+            "hard_invariant_failed": False,
+        },
+        {
+            "scenario_id": "gui-controls",
+            "case_id": "settings-controls",
+            "counts": True,
+            "repeat": 2,
+            "retry": 0,
+            "state": "FAIL",
+            "hard_invariant_failed": True,
+        },
+        {
+            "scenario_id": "gui-controls",
+            "case_id": "settings-controls",
+            "counts": True,
+            "repeat": 3,
+            "retry": 0,
+            "state": "NOT_COMPARABLE",
+            "hard_invariant_failed": False,
+        },
+    ]
+    verdicts = _case_verdicts(rows, repeats=3, planned=3)
+    assert len(verdicts) == 1
+    assert verdicts[0]["state"] == "FAIL"
+    assert verdicts[0]["hard_failures"] == 1
+    assert verdicts[0]["counts"] is True

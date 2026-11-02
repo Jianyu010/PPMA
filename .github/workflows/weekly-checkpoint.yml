@@ -99,7 +99,7 @@ jobs:
           fields = {
               "schema_version", "mode", "source_run_id", "source_attempt", "source_sha",
               "proven_nightly_sha", "proven_nightly_attempt", "checkpoint",
-              "proof_manifest_sha256", "created",
+              "proof_manifest_sha256", "environment_digest", "created",
               "biweekly_candidate", "stable_release",
           }
 
@@ -159,6 +159,12 @@ jobs:
                   not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
               ):
                   return False
+              env_digest = report["environment_digest"]
+              if env_digest is not None and (
+                  not isinstance(env_digest, str)
+                  or re.fullmatch(r"[0-9a-f]{64}", env_digest) is None
+              ):
+                  return False
               if report["created"] and (
                   checkpoint["state"] != "PASS"
                   or os.environ.get("VERIFY_OUTCOME") != "success"
@@ -211,6 +217,7 @@ jobs:
                       "ref": None,
                   },
                   "proof_manifest_sha256": None,
+                  "environment_digest": None,
                   "created": False,
                   "biweekly_candidate": "NOT_AUTHORIZED",
                   "stable_release": "NOT_AUTHORIZED",

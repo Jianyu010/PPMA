@@ -98,13 +98,27 @@ def get_lockfile_sha256(root: Path) -> str:
 
 
 def get_browser_version(browser_path: str | Path | None = None) -> dict[str, str]:
-    """Detect browser/Chromium revision normalized to numeric version (#2098 F3, F11)."""
+    """Detect browser/Chromium revision normalized to numeric version (#2098 F3, F11, F23)."""
     candidates: list[str | Path] = []
     if browser_path:
         candidates.append(browser_path)
     if os.environ.get("PPMA_GUI_CHROMIUM"):
         candidates.append(os.environ["PPMA_GUI_CHROMIUM"])
-    candidates.extend(["chromium", "google-chrome", "chromium-browser"])
+
+    # Playwright custom cache path (#2098 F23)
+    pw_env = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if pw_env:
+        pw_dir = Path(pw_env)
+        if pw_dir.is_dir():
+            for item in sorted(pw_dir.glob("chromium-*/chrome-linux/chrome"), reverse=True):
+                if item.is_file():
+                    candidates.append(item)
+            for item in sorted(
+                pw_dir.glob("chromium-*/chrome-mac/Chromium.app/Contents/MacOS/Chromium"),
+                reverse=True,
+            ):
+                if item.is_file():
+                    candidates.append(item)
 
     # Also inspect Playwright's local installation cache (#2098 F11)
     ms_pw = Path.home() / ".cache" / "ms-playwright"
@@ -112,6 +126,15 @@ def get_browser_version(browser_path: str | Path | None = None) -> dict[str, str
         for item in sorted(ms_pw.glob("chromium-*/chrome-linux/chrome"), reverse=True):
             if item.is_file():
                 candidates.append(item)
+        for item in sorted(
+            ms_pw.glob("chromium-*/chrome-mac/Chromium.app/Contents/MacOS/Chromium"),
+            reverse=True,
+        ):
+            if item.is_file():
+                candidates.append(item)
+
+    # Fall back to PATH candidates
+    candidates.extend(["chromium", "google-chrome", "chromium-browser"])
 
     for candidate in candidates:
         try:

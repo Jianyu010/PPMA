@@ -166,27 +166,36 @@ def _case_verdicts(rows: Any, *, repeats: Any, planned: Any) -> list[dict[str, A
     for (scenario_id, case_id), group in groups.items():
         if sorted(row["repeat"] for row in group) != list(range(1, repeats + 1)):
             raise ValueError("case repeats missing or duplicated")
-        if len({row["counts"] for row in group}) != 1:
+        counts_set = {row["counts"] for row in group}
+        if len(counts_set) != 1 and not any(row["state"] == "NOT_COMPARABLE" for row in group):
             raise ValueError("case counted flag disagrees with itself")
         passes = sum(
             1
             for row in group
             if row["state"] == "OBSERVED_PASS" and not row.get("hard_invariant_failed", False)
         )
+        hard_failures = sum(1 for row in group if row.get("hard_invariant_failed", False))
         is_not_comparable = any(row["state"] == "NOT_COMPARABLE" for row in group)
-        case_state = (
-            "NOT_COMPARABLE"
-            if is_not_comparable
-            else ("PASS" if passes * 3 >= repeats * 2 else "FAIL")
-        )
+        if hard_failures > 0:
+            case_state = "FAIL"
+            counts = group[0]["counts"]
+        elif is_not_comparable:
+            case_state = "NOT_COMPARABLE"
+            counts = False
+        elif passes * 3 >= repeats * 2:
+            case_state = "PASS"
+            counts = group[0]["counts"]
+        else:
+            case_state = "FAIL"
+            counts = group[0]["counts"]
         verdicts.append(
             {
                 "scenario_id": scenario_id,
                 "case_id": case_id,
-                "counts": False if is_not_comparable else group[0]["counts"],
+                "counts": counts,
                 "attempts": repeats,
                 "passes": passes,
-                "hard_failures": sum(1 for row in group if row.get("hard_invariant_failed", False)),
+                "hard_failures": hard_failures,
                 "state": case_state,
             }
         )
@@ -498,6 +507,19 @@ def inspect(
             return block("source reran or changed while collecting evidence")
         if set(verdict_steps) != set(WEEKLY_VERDICT_STEPS) or verdict_counted < 1:
             return block("weekly: counted-case verdict evidence incomplete")
+        env_digest = result.get("environment_digest")
+        env_drift = result.get("environment_drift", False)
+        if (
+            env_drift
+            or not env_digest
+            or env_digest == "unverified"
+            or not isinstance(env_digest, str)
+            or re.fullmatch(r"[0-9a-f]{64}", env_digest) is None
+        ):
+            return block(
+                "BLOCKED (environment): environment drift or unverified environment",
+                state="BLOCKED",
+            )
         result["weekly_verdict"] = {
             "steps": dict(verdict_steps),
             "attempts": verdict_attempts,

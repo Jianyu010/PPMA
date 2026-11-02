@@ -681,6 +681,7 @@ class CheckpointFallbackTests(unittest.TestCase):
             "proven_nightly_attempt": NIGHTLY_ATTEMPT,
             "checkpoint": {"state": "PASS", "reason": "created once", "ref": NAME},
             "proof_manifest_sha256": "0" * 64,
+            "environment_digest": "0" * 64,
             "created": True,
             "biweekly_candidate": "NOT_AUTHORIZED",
             "stable_release": "NOT_AUTHORIZED",
@@ -695,6 +696,7 @@ class CheckpointFallbackTests(unittest.TestCase):
         assert result["checkpoint"]["ref"] is None
         assert result["created"] is False
         assert result["proven_nightly_sha"] is None
+        assert result["environment_digest"] is None
         assert result["source_run_id"] == RUN_ID
 
     def test_only_a_well_shaped_pass_survives_a_successful_script(self) -> None:
@@ -714,6 +716,7 @@ class CheckpointFallbackTests(unittest.TestCase):
             "proven_nightly_attempt": None,
             "checkpoint": {"state": "SKIPPED", "reason": NO_WEEKLY_CHECKPOINT, "ref": None},
             "proof_manifest_sha256": None,
+            "environment_digest": None,
             "created": False,
             "biweekly_candidate": "NOT_AUTHORIZED",
             "stable_release": "NOT_AUTHORIZED",

@@ -860,13 +860,11 @@ def _record_attempt(
             }
         has_drift = (
             report.get("environment_drift", False)
-            or not report.get("environment_digest")
             or report.get("environment_digest") == "unverified"
         )
         if has_drift and not observation.get("hard_invariant_failed"):
             observation["state"] = "NOT_COMPARABLE"
             observation["reason"] = "environment_drift"
-            observation["counts"] = False
     # _case_result measures the child lifecycle in the parent.
     # No child spawned / interrupted wait => no invented duration.
     observation["repeat"] = repeat
@@ -1178,9 +1176,7 @@ def run(
                 # The case never reached its planned slots, so it gets no verdict row at all:
                 # a cancelled case is not a failed case and must not be counted as one.
                 break
-            case_drift = (
-                environment_drift or not environment_digest or environment_digest == "unverified"
-            )
+            case_drift = environment_drift or environment_digest == "unverified"
             if getattr(case, "env_sensitive", False) and case_drift and not hard_failures:
                 verdict_row = {
                     "scenario_id": scenario.id,

@@ -141,7 +141,10 @@ jobs:
                   return False
               if proof["environment_digest"] is not None and (
                   not isinstance(proof["environment_digest"], str)
-                  or re.fullmatch(r"[0-9a-f]{64}", proof["environment_digest"]) is None
+                  or (
+                      proof["environment_digest"] != "unverified"
+                      and re.fullmatch(r"[0-9a-f]{64}", proof["environment_digest"]) is None
+                  )
               ):
                   return False
               if type(proof["environment_drift"]) is not bool:
@@ -179,6 +182,9 @@ jobs:
                       and set(proof["artifact_sha256"]) == {"audit", "weekly", "weekly_fake"}
                       and verdict is not None
                       and proof["pass_rate"] is not None
+                      and proof["environment_digest"] is not None
+                      and re.fullmatch(r"[0-9a-f]{64}", proof["environment_digest"]) is not None
+                      and proof["environment_drift"] is False
                   )
               return verdict is None
 
