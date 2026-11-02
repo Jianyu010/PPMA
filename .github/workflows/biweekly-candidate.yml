@@ -190,11 +190,17 @@ jobs:
                   return False
               if candidate["state"] != "PASS" and candidate["ref"] is not None:
                   return False
-              # A PASS always names the ref, the SHA and the frozen manifest it recorded.
+              # PASS requires a verified ref and manifest. An idempotent existing-ref
+              # PASS may have zero POSTs; an attempted POST must be acknowledged
+              # for this exact ref, never ambiguous or definitively rejected.
               if candidate["state"] == "PASS" and (
                   candidate["ref"] is None
                   or report["candidate_sha"] is None
                   or report["manifest_sha256"] is None
+                  or (attempted > 0 and (
+                      acknowledged != 1
+                      or report["attempted_candidate_ref"] != candidate["ref"]
+                  ))
               ):
                   return False
               # A Weekly Tuesday freezes nothing: no SHA, no ref, no manifest, no write.
@@ -235,6 +241,11 @@ jobs:
                   },
                   "manifest_sha256": None,
                   "created": False,
+                  "created_ambiguous": False,
+                  "ref_posts_attempted": 0,
+                  "ref_posts_acknowledged": 0,
+                  "ref_posts_rejected_4xx": 0,
+                  "ref_posts_rejected_422": 0,
                   "stable_release": "NOT_AUTHORIZED",
               }
               target.parent.mkdir(parents=True, exist_ok=True)
