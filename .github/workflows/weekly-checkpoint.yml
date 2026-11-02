@@ -102,6 +102,11 @@ jobs:
               "proof_manifest_sha256", "created",
               "biweekly_candidate", "stable_release",
           }
+          # Platform accounting is informational, not a release authorization.
+          # It is present only when the writer could collect its row inventory.
+          row_fields = {
+              "rows_ran", "rows_blocked", "rows_not_configured", "rows_not_proven",
+          }
 
           def valid_ref(value):
               # A ref is only acceptable if the date it names is a real calendar day.
@@ -119,8 +124,23 @@ jobs:
               return True
 
           def trustworthy_shape(report):
-              if not isinstance(report, dict) or set(report) != fields:
+              if not isinstance(report, dict) or set(report) not in (
+                  fields, fields | row_fields
+              ):
                   return False
+              if row_fields <= set(report):
+                  for key in row_fields:
+                      rows = report[key]
+                      if (
+                          not isinstance(rows, list)
+                          or len(rows) > 64
+                          or any(
+                              not isinstance(row, str)
+                              or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/ -]{0,99}", row) is None
+                              for row in rows
+                          )
+                      ):
+                          return False
               checkpoint = report["checkpoint"]
               if (
                   type(report["schema_version"]) is not int
@@ -130,6 +150,7 @@ jobs:
                   or type(report["source_attempt"]) is not int
                   or report["source_attempt"] != attempt
                   or report["source_sha"] != sha
+                  or report["mode"] != "create-only Weekly rollback checkpoint; no release authorization"
                   or type(report["created"]) is not bool
                   or report["biweekly_candidate"] != "NOT_AUTHORIZED"
                   or report["stable_release"] != "NOT_AUTHORIZED"
