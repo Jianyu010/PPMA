@@ -271,6 +271,37 @@ def test_weekly_refuses_token_shaped_row_values() -> None:
         assert result["rows_not_proven"] == []
 
 
+def test_weekly_rejects_embedded_and_other_provider_token_shapes() -> None:
+    # These strings obey the row-ID alphabet but are not safe artifact IDs.
+    for token in (
+        "linux-ghp_" + "a" * 36,
+        "linux-glpat-" + "a" * 24,
+        "windows-npm_" + "a" * 24,
+        "linux-hf_" + "a" * 24,
+        "macos-xapp-" + "a" * 24,
+        "linux-xoxa-" + "a" * 24,
+        "linux-" + "a" * 32 + "-fake",
+    ):
+        report = weekly_receipt()
+        report["rows_not_proven"] = [token]
+        result = fallback("weekly-checkpoint.yml", report, outcome="success")
+        assert result["checkpoint"]["state"] == "BLOCKED"
+        assert result["rows_not_proven"] == []
+
+
+def test_candidate_pass_rejects_mixed_acknowledged_and_non_422_refusal() -> None:
+    report = candidate_receipt()
+    report.update(
+        ref_posts_attempted=2,
+        ref_posts_acknowledged=1,
+        ref_posts_rejected_4xx=1,
+        ref_posts_rejected_422=0,
+    )
+    result = fallback("biweekly-candidate.yml", report, outcome="success")
+    assert result["candidate"]["state"] == "BLOCKED"
+    assert result["created"] is False
+
+
 def test_weekly_failed_writer_cannot_keep_a_pass() -> None:
     result = fallback("weekly-checkpoint.yml", weekly_receipt(), outcome="failure")
     assert result["checkpoint"]["state"] == "BLOCKED"
