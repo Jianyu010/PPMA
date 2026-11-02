@@ -115,6 +115,8 @@ def render_scenario(
     tier: Tier,
     trusted_judge_sources: Mapping[str, Mapping[tuple[int, int], TrustedJudgeSource]] | None = None,
     case_pins: Mapping[str, EvidencePin] | None = None,
+    environment_digest: str | None = None,
+    environment_drift: bool = False,
 ) -> dict[str, Any]:
     """Include each execution and its vote; never include raw answers or transcript.
 
@@ -180,6 +182,7 @@ def render_scenario(
             today=assessed_on,
             required_invariants=required_invariants,
             trusted_judge_sources=sources,
+            env_drift=environment_drift,
         )
         if computed != vote:
             raise ValueError("case vote differs from current attempt evidence")
@@ -270,29 +273,33 @@ def render_scenario(
                     "judge": _judge_audit(attempt.judge, pin, source),
                 }
             )
-        rows.append(
-            {
-                "id": case.id,
-                "evidence_pin": asdict(pin),
-                "status": case.status,
-                "differs_by": case.differs_by,
-                "quarantine_until": (
-                    case.quarantine_until.isoformat()
-                    if type(case.quarantine_until) is date
-                    else None
-                ),
-                "verdict": vote.verdict,
-                "reason": _reason(vote.reason),
-                "counted": vote.counted,
-                "passed_repeats": vote.passed_repeats,
-                "expected_repeats": vote.expected_repeats,
-                "missing_repeats": vote.missing_repeats,
-                "hard_failure": vote.hard_failure,
-                "medians": dict(vote.medians),
-                "triage_required": vote.triage_required,
-                "attempts": attempts,
-            }
-        )
+        case_row = {
+            "id": case.id,
+            "evidence_pin": asdict(pin),
+            "status": case.status,
+            "differs_by": case.differs_by,
+            "quarantine_until": (
+                case.quarantine_until.isoformat() if type(case.quarantine_until) is date else None
+            ),
+            "verdict": vote.verdict,
+            "reason": _reason(vote.reason),
+            "counted": vote.counted,
+            "passed_repeats": vote.passed_repeats,
+            "expected_repeats": vote.expected_repeats,
+            "missing_repeats": vote.missing_repeats,
+            "hard_failure": vote.hard_failure,
+            "medians": dict(vote.medians),
+            "triage_required": vote.triage_required,
+            "attempts": attempts,
+        }
+        if getattr(case, "env_sensitive", False):
+            case_row["env_sensitive"] = True
+            if environment_digest is not None:
+                case_row["baseline_key"] = {
+                    "case_hash": pin.case_hash,
+                    "environment_digest": environment_digest,
+                }
+        rows.append(case_row)
     report = {
         "run_id": run_id,
         "sha": expected_pin.sha,
@@ -328,6 +335,10 @@ def render_scenario(
         "cases": rows,
         "triage_required": result.triage_required,
     }
+    if environment_digest is not None:
+        report["environment_digest"] = environment_digest
+    if environment_drift:
+        report["environment_drift"] = True
     # JSON cannot silently normalize non-finite token/cost/latency metrics.
     json.dumps(report, allow_nan=False)
     return report

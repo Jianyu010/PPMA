@@ -230,6 +230,7 @@ def advance(
         "proven_nightly_attempt": None,
         "checkpoint": {"state": "BLOCKED", "reason": "evidence unavailable", "ref": None},
         "proof_manifest_sha256": None,
+        "environment_digest": None,
         "created": False,
         "biweekly_candidate": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
@@ -338,6 +339,14 @@ def advance(
     night = nightly_from_actions(gh, run_id=nightly_run_id, sha=candidate, attempt=nightly_attempt)
     if night.state != "PASS" or night.sha != candidate:
         return block(f"proven Nightly is not verifiable ({night.state}: {_flat(night.reason)})")
+    # Environment verification (#2098)
+    env_digest = report.get("environment_digest")
+    env_drift = report.get("environment_drift", False)
+    if env_digest is not None:
+        result["environment_digest"] = env_digest
+    if env_drift or env_digest == "unverified":
+        return block("BLOCKED (environment)")
+
     manifest = _manifest(
         source_run_id=run_id,
         source_attempt=attempt,
@@ -359,6 +368,8 @@ def advance(
             "artifact_sha256": artifacts["weekly"],
             "manifest_sha256": manifest,
             "steps": dict(verdict["steps"]),
+            "environment_digest": env_digest,
+            "environment_drift": env_drift,
         },
         sha=candidate,
         night=night,

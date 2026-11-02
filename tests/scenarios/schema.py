@@ -166,6 +166,9 @@ class Case(StrictModel):
     # #2095: the protected core the nightly impact selection always runs. Selection metadata,
     # not case semantics, so it never changes ``case_hash`` below.
     anchor: bool = False
+    # #2098: cases whose validity depends on the exact execution environment (GUI, performance,
+    # install). When the environment drifts, these cases are marked NOT_COMPARABLE.
+    env_sensitive: bool = False
 
     @field_validator("id")
     @classmethod
@@ -417,6 +420,8 @@ def _semantic_hash(
         "source_tests",
         # #2095: an anchor only says the nightly always runs the case; it is not behaviour.
         "anchor",
+        # #2098: env_sensitive marks environmental sensitivity, not case execution steps.
+        "env_sensitive",
     }
     if without_identity:
         # A second case is not independent merely because its label, cadence,
