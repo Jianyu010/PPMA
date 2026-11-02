@@ -30,7 +30,12 @@ def main() -> None:
     mapped = mapped_lock(original)
     if mapped == original:
         raise RuntimeError("Expected PyPI registry or distribution URLs in uv.lock")
-    path.write_text(mapped, encoding="utf-8", newline="\n")
+    # Written aside and renamed: a step killed mid-write would otherwise hand `uv sync` a
+    # half-rewritten lock, which fails like a dead mirror and costs the lane its whole budget
+    # before anyone can tell the two apart (#1284 review F2).
+    staged = path.with_name("uv.lock.aliyun")
+    staged.write_text(mapped, encoding="utf-8", newline="\n")
+    os.replace(staged, path)
     with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
         output.write(f"UV_DEFAULT_INDEX={MIRROR}simple/\n")
 

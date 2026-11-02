@@ -1,0 +1,47 @@
+"""The wall-clock ceiling a release-matrix row allows the route this executor was handed (#1284).
+
+The Stage-B receipt records the ceiling the coordinator enforced; the release matrix refuses a
+receipt whose ``budget.timeout_seconds`` exceeds its row's, so a fixed 9000 could prove no Linux
+row at all (2700 for ``synthetic-soak``, 3600 for ``offline-check``). The manifest is the release
+contract, and the executor already fetched the tested tree, so the bound is read from it rather
+than restated in the workflow. A route no row names keeps the coordinator's own default.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+DEFAULT_SECONDS = 9000
+"""``scripts/ci_e2e_evidence.py --timeout-seconds``'s own default, for a route no row names."""
+
+
+def route_ceiling(manifest: Path, route: str) -> int:
+    """The tightest ``timeout_seconds`` of every row that names ``route`` as its evidence."""
+    rows = json.loads(manifest.read_text(encoding="utf-8"))["rows"]
+    bounds = [
+        row["timeout_seconds"]
+        for row in rows
+        if isinstance(row, dict)
+        and isinstance(row.get("evidence"), dict)
+        and row["evidence"].get("route") == route
+    ]
+    if not bounds:
+        return DEFAULT_SECONDS
+    if not all(isinstance(bound, int) and bound > 0 for bound in bounds):
+        raise SystemExit(f"the manifest's bound for route {route!r} is not a positive integer")
+    return min(bounds)
+
+
+def main() -> None:
+    """Print the bound so the workflow can hand it to the coordinator."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--route", required=True)
+    args = parser.parse_args()
+    print(route_ceiling(args.manifest, args.route))
+
+
+if __name__ == "__main__":
+    main()

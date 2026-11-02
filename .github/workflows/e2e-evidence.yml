@@ -41,7 +41,7 @@ jobs:
     # Advisory until Issue/route receipts are validated by Stage C, never a release gate.
     continue-on-error: true
     runs-on: [self-hosted, ppma-gate]
-    # Every step is bounded; their sum is 282m. The extra 13m is transition slack between steps,
+    # Every step is bounded; their sum is 283m. The extra 12m is transition slack between steps,
     # and a cap under that sum would truncate the always() failure receipt (#1284).
     timeout-minutes: 295
     env:
@@ -51,6 +51,9 @@ jobs:
       # One pin for both bootstrap paths: the PATH check refuses anything older, and the fallback
       # installs exactly this version (#1284).
       UV_VERSION: "0.13.6"
+      # Replaced below by the bound this route's row allows; a job where the install never ran
+      # still writes its block receipt with the coordinator's own default (#1284).
+      EVIDENCE_TIMEOUT_SECONDS: "9000"
       TESTED_SHA: ${{ github.workflow_sha }}
       ISSUE_INPUT: ${{ inputs.issue }}
       ROUTE_INPUT: ${{ inputs.route }}
@@ -279,6 +282,22 @@ jobs:
           chmod +x "$RUN_ROOT/oasdiff/oasdiff"
           echo "$RUN_ROOT/oasdiff" >> "$GITHUB_PATH"
 
+      # The receipt records the ceiling the coordinator enforced, and the matrix refuses one that
+      # exceeds its row's ("an automated row's receipt must fit inside both", release-matrix.md).
+      # A flat 9000 fit no Linux row — 2700 for synthetic-soak, 3600 for offline-check — so no
+      # receipt from a real executor could prove either (#1284, run 41365321707's PASS was refused
+      # with "evidence timeout exceeds the row bound"). The bound comes from the manifest in the
+      # tested tree, the same contract the matrix judges against.
+      - name: Resolve the wall-clock ceiling this route's row allows
+        id: budget
+        if: ${{ steps.install.outcome == 'success' }}
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          seconds=$(python3 "$SOURCE/scripts/ci_route_budget.py" \
+            --manifest "$SOURCE/docs/specs/release-matrix-v2.json" --route "$ROUTE_INPUT")
+          echo "EVIDENCE_TIMEOUT_SECONDS=$seconds" >> "$GITHUB_ENV"
+
       - name: Route the bounded evidence run
         id: evidence
         if: ${{ steps.install.outcome == 'success' && steps.contract_tags.outcome == 'success' && steps.oasdiff.outcome == 'success' }}
@@ -302,7 +321,7 @@ jobs:
             --runner-name "$RUNNER_NAME_INPUT" --runner-os "$RUNNER_OS_INPUT" \
             --runner-arch "$RUNNER_ARCH_INPUT" --runner-environment "$RUNNER_ENV_INPUT" \
             --agent "$SOAK_AGENT" --model "$PPMA_LLM_MODEL" \
-            --max-calls "$MAX_CALLS_INPUT" --timeout-seconds 9000 \
+            --max-calls "$MAX_CALLS_INPUT" --timeout-seconds "$EVIDENCE_TIMEOUT_SECONDS" \
             --confirm "$CONFIRM_INPUT" --capabilities "$ARTIFACT/capabilities.json"
 
       - name: Record a bootstrap, source or install block
@@ -338,7 +357,7 @@ jobs:
             --runner-name "$RUNNER_NAME_INPUT" --runner-os "$RUNNER_OS_INPUT" \
             --runner-arch "$RUNNER_ARCH_INPUT" --runner-environment "$RUNNER_ENV_INPUT" \
             --agent "$SOAK_AGENT" --model "$PPMA_LLM_MODEL" \
-            --max-calls "$MAX_CALLS_INPUT" --timeout-seconds 9000 \
+            --max-calls "$MAX_CALLS_INPUT" --timeout-seconds "$EVIDENCE_TIMEOUT_SECONDS" \
             --confirm "$CONFIRM_INPUT" --blocked-reason "$reason"
 
       - name: Summarize the receipt
