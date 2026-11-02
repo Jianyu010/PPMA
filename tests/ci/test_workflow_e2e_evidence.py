@@ -121,13 +121,15 @@ def test_the_install_maps_the_lock_to_the_mirror_the_other_lanes_use() -> None:
     # A failed mapping is named in the block receipt: an unmapped lock times out just like a
     # broken wheel, and the operator must be able to tell which one happened.
     block = next(
-        step for step in job["steps"] if step["name"] == "Record a bootstrap, source or install block"
+        step
+        for step in job["steps"]
+        if step["name"] == "Record a bootstrap, source or install block"
     )
     assert "steps.mirror.outcome" in block["run"]
 
 
 def test_the_run_is_bounded_by_the_ceiling_its_row_allows() -> None:
-    """#1284: the real PASS at run 41365321707 was refused — "evidence timeout exceeds the row bound"."""
+    """#1284: run 41365321707's real PASS was refused — "evidence timeout exceeds the row bound"."""
     job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["evidence"]
     ids = [step.get("id") for step in job["steps"]]
     # The bound must be resolved before the blocks that record it: the routed run and the
