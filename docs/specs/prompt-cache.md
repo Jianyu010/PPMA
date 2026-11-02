@@ -207,7 +207,10 @@ and only a controlled run separates a cold prompt from a reused one (#1959).
 `scripts/ci_cache_trial.py` is that run: three shapes — `cold`, `warm-identical` and
 `warm-append` — with three independent trials each against one model on one gateway, prompts
 synthetic and the report counts only. It sends nothing without `--authorize
-RUN_BOUNDED_CACHE_TRIAL` and a `--max-calls` ceiling its plan fits under.
+RUN_BOUNDED_CACHE_TRIAL` and a `--max-calls` ceiling its plan fits under. The `Cache trial`
+workflow (`.github/workflows/cache-trial.yml`) is how an operator runs it on the soak runner
+against the soak's own gateway: a `plan` dispatch prints the 21-call plan and spends nothing, and
+a live dispatch still needs the literal above.
 
 ## 5. Open follow-ups
 

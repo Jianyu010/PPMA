@@ -16,6 +16,11 @@ The receipt is the run summary's stage chain and the artifact a later reader can
 model. A stage that did not run (a duplicate night's ``night`` guard, a skipped upstream) is
 ``BLOCKED`` with the reason, never green: a skipped stage is not proven.
 
+``--seed-failure`` is the acceptance probe: a trusted operator can ask this stage to fail on a
+real dispatch, so the chain's skip behaviour is observable in a run link rather than only in a
+test. It writes the same ``BLOCKED`` receipt with ``seeded: preflight`` in the reason, and
+``soak``/``live`` never start, so the probe cannot spend a model call.
+
 Standard library only; the verdict is a pure function, tested offline.
 """
 
@@ -52,22 +57,37 @@ def _results(needs: Mapping[str, Any]) -> dict[str, str]:
     return found
 
 
-def receipt(needs: Mapping[str, Any], *, started_at: datetime) -> dict[str, Any]:
-    """The stage's receipt: what it proved, what it cost, and why it stopped, if it did."""
+def receipt(
+    needs: Mapping[str, Any], *, started_at: datetime, seeded: str | None = None
+) -> dict[str, Any]:
+    """The stage's receipt: what it proved, what it cost, and why it stopped, if it did.
+
+    ``seeded`` marks an acceptance probe (a trusted operator asked this stage to fail so the
+    chain's skip behaviour can be observed on a real run). It blocks the stage exactly as a real
+    failure does, spends no model call, and is named in the reason so a receipt can never pass
+    for an accident (#2096).
+    """
     results = _results(needs)
     failed = [name for name, result in results.items() if result != "success"]
     digest = hashlib.sha256(
-        json.dumps({"stage": STAGE, "results": results}, sort_keys=True).encode("utf-8")
+        json.dumps(
+            {"stage": STAGE, "results": results, "seeded": seeded or ""}, sort_keys=True
+        ).encode("utf-8")
     ).hexdigest()
+    real = "; ".join(f"{name} {results[name]}" for name in failed)
+    if seeded:
+        reason = f"seeded failure ({seeded}, acceptance probe)"
+        reason = f"{reason}; {real}" if real else reason
+    else:
+        reason = real
     return {
         "stage": STAGE,
         "started_at": started_at.isoformat(),
         "spent_calls": 0,
-        "skipped_reason": ""
-        if not failed
-        else "; ".join(f"{name} {results[name]}" for name in failed),
+        "seeded": seeded or "",
+        "skipped_reason": reason,
         "artifact_digest": digest,
-        "state": "PASS" if not failed else "BLOCKED",
+        "state": "BLOCKED" if (failed or seeded) else "PASS",
         "results": results,
     }
 
@@ -114,6 +134,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--needs", required=True, help="toJSON(needs) of the preflight job")
     parser.add_argument("--out", required=True, help="where to write the receipt JSON")
     parser.add_argument("--started-at", help="the step's start instant (UTC ISO); defaults to now")
+    parser.add_argument(
+        "--seed-failure",
+        action="store_true",
+        help="acceptance probe: block this stage on purpose, spending no model call (#2096)",
+    )
     args = parser.parse_args(argv)
     try:
         needs = json.loads(args.needs)
@@ -122,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
     document = receipt(
         needs if isinstance(needs, Mapping) else {},
         started_at=_started(args.started_at or os.environ.get("GITHUB_RUN_STARTED_AT")),
+        seeded=STAGE if args.seed_failure else None,
     )
     with open(args.out, "w", encoding="utf-8") as handle:
         json.dump(document, handle, indent=2, sort_keys=True)
