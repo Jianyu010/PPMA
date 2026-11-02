@@ -349,6 +349,11 @@ def test_weekly_does_not_mistake_disk_test_and_live_rows_for_tokens() -> None:
         "task-live-runner-2026-11-03",
         "foo-disk-test-unit-suite-2026-11-03",
         "foo-task-live-runner-2026-11-03",
+        # F3: underscore-joined producer row labels are legitimate, even
+        # though Python's regex word boundary treats "_" as a word char.
+        "linux_disk-test-unit-suite",
+        "runner_disk-live-runner-image-2026",
+        "linux_task-live-runner-2026-11-03",
         "disk-test-unit-suite-2026-11-03-long",
     ):
         report = weekly_receipt()
