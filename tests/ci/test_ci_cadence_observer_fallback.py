@@ -290,6 +290,8 @@ def test_weekly_rejects_embedded_and_other_provider_token_shapes() -> None:
         "macos-xapp-" + "a" * 24,
         "linux-xoxa-" + "a" * 24,
         "linux-sk-proj-" + "a" * 24,
+        "untrustedsk-proj-" + "a" * 24,
+        "platformsk-live-" + "a" * 24,
         "linuxsk-proj-" + "a" * 24,
         "row1sk_live_" + "a" * 24,
         "linuxsk-ant-api03-" + "a" * 20,
