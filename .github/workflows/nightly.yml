@@ -356,6 +356,7 @@ jobs:
           set -euo pipefail
           uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios check
           uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
+            --lane nightly.yml/secondary-run \
             --tier nightly --platform "$PLATFORM" --backend "$BACKEND" --max-calls 0
       - name: Stage secondary platform execution receipt
         id: outcome
