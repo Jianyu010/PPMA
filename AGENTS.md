@@ -30,6 +30,17 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-11-02 — **Since the last nightly** (7 changes, in `docs/status-log.md`): LocalRouterAgent now
+  keeps an EstimateRatio sliding window per EngineIdentity and runtime build, scaling static token
+  estimates after 5 samples (#2121), while MoneyAgent reserves 2 × ceiling only for JsonShape asks
+  on re-asking adapters and 1 × otherwise, bounded by CallCap (#2122). The dispatch roster now uses
+  declared or runtime-detected tiers, returns None with effort_unmet instead of models[0], and
+  treats tier=None as no comparison basis (#2126). The trusted observer blocks a
+  digest-authenticated NOT_DUE candidate-inputs receipt and rejects scheduled Weekly runs outside
+  the 36-hour Tuesday window (#1284). Failed outcome wakes still deliver Rule 18 failure notices
+  (#1101), and the advisory run.json producer fails closed on any physical attempt for probation,
+  quarantined or retired cases (#1287).
+
 - 2026-11-01 — **Since the last nightly** (18 changes, in `docs/status-log.md`): #2054's report-only
   complete-cadence consumer fails closed on missing candidate/best-reference token pairs,
   self-asserted retries, hidden retry usage and sharp token drops, requiring an independently
@@ -140,20 +151,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   refusing newer layouts with StorageSchemaError/BackupError (#157); installs default to
   PPMA_CHANNEL=nightly with signed connectors (#1962). Blocked GUI lanes write
   .ppma/gui-results/not-run.json (#1921).
-
-- 2026-10-28 — **Since the last nightly** (120 changes, in `docs/status-log.md`): Record/Replay
-  stores prompt-cache usage (#158). Regression tooling now rejects symlinked `records/`, `resets/`
-  and history roots, supports per-scenario comparison, verifies D9 invariants per attempt, and
-  spends the nightly predicate retry (#1287, #1286); `weekly-checkpoint.yml` creates
-  `weekly-YYYY-MM-DD` only from trusted main, and Stage-B E2E is Nightly-only behind
-  `E2E_NIGHTLY_ENABLED` (#1284, #988). `command.decide` reads a `DECIDE_SLICE_TOKENS` slice (#1244),
-  Core owns `MISSION_FRAMING`/`MISSION_ANSWER_SCHEMA` (#763), Missions add adaptive watches and
-  Commander pause/resume/revoke (#170, #1560), and `limited` clearance reduces commands (#446).
-  Routing adds `engines.json` chains and a 30 s breaker (#156). Connectors add `ppma-anki` per-deck
-  cursors (#1002), gcal `gcal://freebusy` with no-write refused grants (#1001), and unified
-  confirmations (#1607); `/v0/spaces/{space}/stream` returns 422 for over-long `Last-Event-ID` and
-  preserves error headers (#1500, #1501). Internal profiling writes bounded
-  `<data_dir>/logs/profile.jsonl` behind owner-only `/_local/profiling` (#1530).
 
 ## 3. Read before working
 
