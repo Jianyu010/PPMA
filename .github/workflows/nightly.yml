@@ -583,7 +583,7 @@ jobs:
             cd "$tree_dir"
             if command -v uv >/dev/null 2>&1; then
               env -u PYTHONPATH -u PYTHONSAFEPATH \
-                uv run --locked python scripts/ci_env_fingerprint.py check \
+                uv run ${PPMA_UV_LOCK:---locked} python scripts/ci_env_fingerprint.py check \
                   --pinned docs/ops/cadence-environment.json \
                   --root "$tree_dir" \
                   --out "$RUNNER_TEMP/preflight/env.json" \
