@@ -268,6 +268,42 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         assert self.gh.posts == []
         assert self.gh.tags == {}
 
+    def test_scheduled_release_tuesday_delayed_exactly_36_hours_is_still_due(self) -> None:
+        # The authenticated Tuesday at 15:00 UTC remains identifiable at the
+        # inclusive boundary; do not reject a valid late runner as NOT_DUE.
+        self.gh.run["created_at"] = "2026-11-05T03:00:00Z"
+        result = self.assess()
+        assert result["candidate"]["state"] == "PASS", result
+        assert result["candidate"]["ref"] == NAME
+        assert result["candidate_sha"] == B
+
+    def test_scheduled_release_tuesday_outside_36_hours_is_blocked(self) -> None:
+        # Beyond the bound the observer cannot prove which Tuesday was due.
+        # A green source workflow must not mask the missing freeze as SKIPPED.
+        self.gh.run["created_at"] = "2026-11-05T03:00:01Z"
+        result = self.assess()
+        assert result["candidate"]["state"] == "BLOCKED", result
+        assert "outside authenticated Tuesday window" in result["candidate"]["reason"]
+        assert result["candidate"]["ref"] is None
+        assert result["created"] is False
+        assert self.gh.posts == []
+        assert self.gh.tags == {}
+
+    def test_scheduled_weekly_tuesday_outside_36_hours_is_also_blocked(self) -> None:
+        # Without an authenticated Tuesday, even the ordinary weekly skip
+        # cannot be used as positive evidence of no release candidate due.
+        self.gh.run["created_at"] = "2026-10-29T03:00:01Z"
+        result = self.assess()
+        assert result["candidate"]["state"] == "BLOCKED", result
+        assert self.gh.posts == []
+
+    def test_manual_dispatch_outside_window_is_still_a_benign_skip(self) -> None:
+        self.gh.run["event"] = "workflow_dispatch"
+        self.gh.run["created_at"] = "2026-11-05T03:00:01Z"
+        result = self.assess()
+        assert result["candidate"]["state"] == "SKIPPED", result
+        assert self.gh.posts == []
+
     def test_a_dispatch_is_never_a_release_week(self) -> None:
         self.gh.run["event"] = "workflow_dispatch"
         result = self.assess()
