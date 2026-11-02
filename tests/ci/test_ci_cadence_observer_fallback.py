@@ -96,6 +96,7 @@ def weekly_receipt(*, state: str = "PASS") -> dict[str, Any]:
             "ref": "weekly-2026-10-31" if state == "PASS" else None,
         },
         "proof_manifest_sha256": DIGEST if state == "PASS" else None,
+        "environment_digest": DIGEST if state == "PASS" else None,
         "created": state == "PASS",
         "biweekly_candidate": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
@@ -207,9 +208,29 @@ def test_weekly_invalid_row_is_replaced_not_uploaded() -> None:
     report["rows_ran"] = ["linux\nTOKEN=secret"]
     result = fallback("weekly-checkpoint.yml", report, outcome="success")
     assert result["checkpoint"]["state"] == "BLOCKED"
-    assert "rows_ran" not in result
+    assert result["rows_ran"] == []
+    assert result["rows_blocked"] == []
+    assert result["rows_not_configured"] == []
+    assert result["rows_not_proven"] == []
+    assert result["environment_digest"] is None
 
 
 def test_weekly_failed_writer_cannot_keep_a_pass() -> None:
     result = fallback("weekly-checkpoint.yml", weekly_receipt(), outcome="failure")
     assert result["checkpoint"]["state"] == "BLOCKED"
+
+
+def test_weekly_missing_environment_digest_cannot_pass() -> None:
+    report = weekly_receipt()
+    report["environment_digest"] = None
+    result = fallback("weekly-checkpoint.yml", report, outcome="success")
+    assert result["checkpoint"]["state"] == "BLOCKED"
+    assert result["created"] is False
+
+
+def test_weekly_malformed_environment_digest_cannot_pass() -> None:
+    report = weekly_receipt()
+    report["environment_digest"] = "unsafe"
+    result = fallback("weekly-checkpoint.yml", report, outcome="success")
+    assert result["checkpoint"]["state"] == "BLOCKED"
+    assert result["environment_digest"] is None
