@@ -1,2 +1,0 @@
-Synthetic regression fixture — fictional project Borealis.
-Task: draft two slides about the launch plan by Monday. No personal or confidential information.

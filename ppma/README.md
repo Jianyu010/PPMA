@@ -8,5 +8,5 @@ Linkie is the product. This proposed grouping contains four of its six capabilit
 - [Missions](missions/README.md): scoped execution and supervision.
 
 [HyperAgent](../hyperagent/README.md) and [Bridge/Connectors](../connector/README.md) are reusable
-peers. This grouping is not an omnibus runtime distribution. Existing code remains under
-`src/ppma` until the [transition roadmap](../docs/linkie-roadmap.md) earns each cutover.
+peers. This grouping is not an omnibus runtime distribution. Existing code remains on the legacy branches; this tree contains documentation only.
+Follow the [transition roadmap](../docs/linkie-roadmap.md) earns each cutover.

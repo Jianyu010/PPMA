@@ -11,10 +11,11 @@ Start with the [transition roadmap](../linkie-roadmap.md), then the original
 These files preserve the discussion's evidence and acceptance status. They are a snapshot:
 statements such as "not an initialized Git repository" describe the original showcase,
 not the transition branch now carrying it. The copied AGENTS.md describes that showcase;
-the repository-root AGENTS.md continues to govern the running implementation. This import
-does not replace any existing PPMA ADR or accept the proposed ownership/dependency matrices.
-The copied ADR-0001 is scoped to this design bundle and does not collide with the repository's
-existing ADR-0001.
+the repository-root AGENTS.md now supplies the concise Linkie guidance. The current branch
+is code-free, and working documents live in `docs/` outside this snapshot. Legacy PPMA ADRs
+and code remain on other branches/in history. The copied ADR-0001 preserves the original
+submission acceptance; the current version is [Linkie ADR-0001](../adr/0001-memory-submission-v1.md).
+Copying proposals does not accept the ownership/dependency matrices.
 
 [snapshot.json](snapshot.json) records original relative paths and SHA-256 digests.
 Source Markdown, skill YAML and linked historical archives are copied without content edits.

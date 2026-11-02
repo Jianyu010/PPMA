@@ -1,11 +1,11 @@
 # Linkie HyperAgent
 
 Proposed package location for the Linkie refactor. Runtime code has not moved here.
-The current implementation remains in `src/ppma/hyper_agent`.
+Extraction source in the legacy PPMA baseline: `src/ppma/hyper_agent`. No implementation is present here.
 
 - [Scope, boundaries, scenarios and task list](../docs/linkie-roadmap.md#25-hyperagent-separation).
 - [Package documentation](docs/README.md).
 
 Implement only accepted contract slices, with independent package tests and the shared
 behavior/performance checks in the roadmap. Directory placement does not authorize a
-new state writer or a change to the current public contract.
+new state writer or an unreviewed change to an accepted public contract.

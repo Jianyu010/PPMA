@@ -1,8 +1,0 @@
-# actionlint (#1546): the self-hosted runner labels PPMA's workflows use, so `runs-on` checks pass.
-self-hosted-runner:
-  labels:
-    - opencode-review
-    - ppma-ci
-    - ppma-ci-cn-check
-    - ppma-ci-cn-hygiene
-    - ppma-gate

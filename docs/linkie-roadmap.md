@@ -7,6 +7,11 @@ preserving its capabilities, correctness and performance. Memory's menu/detail r
 independent Commander development proceed alongside extraction, against the same Linkie
 contracts. A different directory tree alone does not meet this goal.
 
+**Branch scope:** documentation and package structure only. There is no application code, PPMA
+Core, executable test suite, build system or CI workflow in this branch. The existing PPMA
+implementation remains on other branches and at the [recorded source baseline](https://github.com/Jianyu010/PPMA/blob/064dca110677708de19ce113b95e8ff54818c286/).
+References to current/legacy code below identify extraction inputs there, not files here.
+
 This roadmap carries forward the owner's **Plan PPMA memory extraction** discussion
 (2026-10-30–2026-11-02), its [preserved design documents](linkie-baseline/README.md), and the
 owner's roadmap instructions on 2026-11-02. It separates accepted design from implementation
@@ -75,8 +80,8 @@ submits it. Memory durably receives it, but the reply is lost. Backend retries a
 Memory returns the original receipt and recovers the existing processing obligation. A genuinely
 new occurrence with the same text and a different identity is still new evidence.
 
-The accepted [submission v1](linkie-baseline/docs/specs/memory/observation-submission.md) and
-[its ADR](linkie-baseline/docs/adr/0001-memory-submission-v1.md) are the design baseline:
+The accepted [submission v1](specs/memory/observation-submission.md) and
+[its ADR](adr/0001-memory-submission-v1.md) are the design baseline:
 
 - `POST /api/memory/v1/submit`; one memory scope per instance, not health/financial spaces.
 - Required `source_id`, `event_id`, `content`; optional source `item_id`, `change_type`,
@@ -137,8 +142,8 @@ Tasks and decisions:
 - [ ] Test the normal sequence and changes between reads; verify reads do not wait for ingestion
   or invoke a memory model. Measure total menu/detail round trips and assembled context cost.
 
-**Reuse current work:** [surface/menu.py](../src/ppma/core/surface/menu.py) already implements
-an Entry-only `menu-v2` projection. [ADR-0050](adr/0050-menu-surfaces-and-entry-id-retrieval.md) separates
+**Reuse current work:** [surface/menu.py](https://github.com/Jianyu010/PPMA/blob/064dca110677708de19ce113b95e8ff54818c286/src/ppma/core/surface/menu.py) already implements
+an Entry-only `menu-v2` projection. [ADR-0050](https://github.com/Jianyu010/PPMA/blob/064dca110677708de19ce113b95e8ff54818c286/docs/adr/0050-menu-surfaces-and-entry-id-retrieval.md) separates
 that stage from the target fact/act layout. Reconcile this code and its tests with the standalone
 contract; do not build a competing menu implementation or declare the entire fact/act migration
 complete because the menu renderer exists.
@@ -220,7 +225,7 @@ proposing the same action solely because it sees the original need again.
   Standalone Memory must work with no running Proactivity instance.
 
 **Status:** the region and rationale are owner-requested; the detailed contract is deferred.
-See the [recorded discussion](linkie-baseline/docs/architecture/proactivity-surface-interaction.md).
+See the [recorded discussion](architecture/proactivity-surface-interaction.md).
 This can be designed jointly with Commander in parallel with MEM-02.
 
 ### 1.9 Internal extraction, lifecycle and completion evidence (MEM-06–08)
@@ -480,7 +485,7 @@ cases against these families before adding duplicates or claiming complete cover
 
 ### 4.3 Acceptance and tooling limits
 
-The accepted [cadence performance standard](specs/regression-scenarios.md#173-performance-reference-and-budget)
+The accepted [cadence performance standard](https://github.com/Jianyu010/PPMA/blob/064dca110677708de19ce113b95e8ff54818c286/docs/specs/regression-scenarios.md#173-performance-reference-and-budget)
 remains authoritative: best verified historical reference, positive cost/token/latency bounds of
 +5%, accuracy bound of -5% with required facts and absolute floors, and proper repeated cohorts
 and independent confirmation. These are existing acceptance bounds, **not a target to spend
@@ -493,16 +498,19 @@ adequate declared load sample; three timings are not a tail-latency measurement.
 coverage, recovery and performance results separately. A material or out-of-bound regression
 requires fixing or an explicit owner decision on the quantified trade-off; do not silently waive it.
 
-[Internal profiling](specs/internal-profiling.md) already provides content-free stage/usage data,
+[Internal profiling](https://github.com/Jianyu010/PPMA/blob/064dca110677708de19ce113b95e8ff54818c286/docs/specs/internal-profiling.md) already provides content-free stage/usage data,
 but is currently process-local. Define cross-process correlation before attributing a complete
 Linkie task, without logging private content or double-counting nested spans. The existing
 `scripts/profile_benchmark.py` measures profiler overhead, not full refactor equivalence. Reuse
 its measurement practices without claiming it establishes service or product performance.
 
-Run `make check` before any push per AGENTS.md. New gates include clean-wheel installation,
-black-box service/client conformance, forbidden dependency/authority tests and real-process
-recovery. Current report-only cadence mechanisms do not yet prove complete production assurance;
-the roadmap does not upgrade those claims merely by naming a new release.
+For this code-free preparation branch, verify documentation links, status consistency, preserved
+source integrity and absence of executable implementation. There is no `make check` here. When
+implementation begins, establish package-level checks plus clean-wheel installation, black-box
+service/client conformance, forbidden dependency/authority tests and real-process recovery. Run
+the legacy gate on the source baseline as comparison evidence, not as a test of this scaffold.
+Legacy report-only cadence mechanisms do not yet prove complete production assurance; the
+roadmap does not upgrade those claims merely by naming a new release.
 
 ## 5. Migration and naming
 
@@ -510,9 +518,9 @@ the roadmap does not upgrade those claims merely by naming a new release.
 identifiers now. PPMA also names the Backend/Memory/Proactivity/Missions family. Product naming
 is separate from distribution/import names, CLI commands and deployed resource identities.
 
-- [ ] Reconcile proposed [dependency](linkie-baseline/docs/protocols/package-dependencies.md)
-  and [data-ownership](linkie-baseline/docs/protocols/data-ownership.md) matrices with current
-  [invariants](../AGENTS.md). Accept superseding ADRs before per-owner commits, new reasoning
+- [ ] Reconcile proposed [dependency](protocols/package-dependencies.md)
+  and [data-ownership](protocols/data-ownership.md) matrices with current
+  [legacy invariants](https://github.com/Jianyu010/PPMA/blob/064dca110677708de19ce113b95e8ff54818c286/AGENTS.md). Accept superseding ADRs before per-owner commits, new reasoning
   entry points or local composition roots replace the current single Core authority.
 - [ ] Inventory fields/records across memory, skeleton, plans, acts, grants, tasks, delivery,
   settings/credentials and monetary liabilities; specify owners, identifiers and migration order.
@@ -531,9 +539,11 @@ is separate from distribution/import names, CLI commands and deployed resource i
 - [ ] Split frontend/shell and dashboard only against documented interfaces; neither gains
   private access to capability databases. Carry CI/install/release evidence through the cutover.
 
-The existing repository [ADRs](adr/README.md) still govern implementation. The captured Linkie
-ADR-0001 is scoped to the design bundle and does not replace existing PPMA ADR-0001. Detailed
-matrices marked proposed are not accepted just because they were copied into this branch.
+The current [Linkie ADRs](adr/README.md) record decisions for the target architecture; ADR-0001
+accepts Memory submission v1. Legacy PPMA ADRs remain in the source branch/history and govern
+that implementation. They are migration constraints to reconcile explicitly, not an inherited
+monolithic runtime in this branch. Detailed matrices marked proposed are not accepted merely
+because the documents now live at their canonical Linkie paths.
 
 ## 6. Checkpoint and next work
 
@@ -541,14 +551,14 @@ matrices marked proposed are not accepted just because they were copied into thi
 |---|---|
 | Branch | `codex/linkie-transition`, from local `main` at `064dca110677708de19ce113b95e8ff54818c286` |
 | Workspace | Isolated worktree at `/Users/jianyulong/.codex/worktrees/linkie-transition/PPMA`; the shared checkout continues its separate CI work |
-| Prior feature work | `feat/2102-cadence-secondary-rotation` stays at `439112fb598c6b807b43e24caa61e76e44774a94`; its two CI commits are excluded |
-| Rename | Canonical product/docs name is Linkie; technical identifiers and installed-product presentation remain to migrate |
-| Working source | `src/ppma`, contracts, Bridge, connectors, desktop and existing checks remain intact |
-| Design material | Original documents/digests and all showcase directory paths preserved; substantive package documentation placed at target root paths |
+| Prior feature work | The separate CI feature branch is untouched; its original `439112fb5` checkpoint and subsequent work are outside this branch |
+| Rename | Product/docs name is Linkie; future technical naming and installed-product migration remain planned |
+| Working source | **None in this branch.** Legacy runtime, contracts implementation, tests, workflows, installers and build/dependency files removed from this tree; retained in source branches/history |
+| Design material | Canonical Linkie docs plus immutable showcase snapshot/digests; package documentation at target paths; complete provisional directory inventory retained |
 | Accepted contract | MEM-01 submission v1 design complete; standalone implementation/conformance pending |
 | Other contracts | MEM-02–08 and other package interfaces carry explicit open tasks above |
-| Verification claims | This setup establishes documentation/branch state, not runtime or performance equivalence |
-| Publication | Local preparation; no deployment, remote repository rename, release or data migration |
+| Verification claims | Documentation integrity and code-free tree only. The interrupted legacy test run establishes no Linkie runtime or performance claim |
+| Publication | Branch push authorized; no deployment, remote repository rename, release or data migration |
 
 **Next discussion:** MEM-02 menu/detail entry semantics, especially “read menu E → E changes or
 retires → fetch E,” together with the Proactivity consumer needs. Keep submission closed except
