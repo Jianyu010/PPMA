@@ -41,9 +41,9 @@ jobs:
     # Advisory until Issue/route receipts are validated by Stage C, never a release gate.
     continue-on-error: true
     runs-on: [self-hosted, ppma-gate]
-    # Every step is bounded; their sum is 272m. The extra 13m is transition slack between steps,
+    # Every step is bounded; their sum is 282m. The extra 13m is transition slack between steps,
     # and a cap under that sum would truncate the always() failure receipt (#1284).
-    timeout-minutes: 285
+    timeout-minutes: 295
     env:
       # The hp-laptop executor can take more than uv's 30s default per wheel (#988).
       # Remain bounded by the install step's 50-minute timeout.
@@ -146,6 +146,25 @@ jobs:
         with:
           enable-cache: false
           version: ${{ env.UV_VERSION }}
+
+      # Every other lane on this pool (check, GUI, PR scenarios) validates the committed lock and
+      # then maps its disposable checkout to the CN package mirror before syncing; this executor
+      # alone kept the lock's pypi.org URLs, and pypi.org answers this link at a few KB/s: run
+      # 41365321707 spent both bounded attempts of the install below and died with ~34 MB of wheels
+      # (mypy, ruff, cryptography, virtualenv) still downloading (#1284). Best-effort on purpose —
+      # an unmapped lock still installs, just too slowly to finish — and bounded because the
+      # script's `uv lock --check` talks to PyPI before the rewrite itself is local.
+      - name: Map the locked URLs to the CN package mirror
+        id: mirror
+        if: ${{ steps.source.outcome == 'success' && (steps.uv.outcome == 'success' || steps.uv_fetch.outcome == 'success') }}
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          UV_HTTP_TIMEOUT: "120"
+        run: |
+          set -euo pipefail
+          cd "$SOURCE"
+          timeout --kill-after=30 540 python3 scripts/ci_aliyun_lock.py
 
       - name: Install the locked project in this run's isolated environment
         id: install

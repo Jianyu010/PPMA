@@ -97,6 +97,26 @@ def test_workflow_survives_a_flaky_package_download() -> None:
     assert 'if [ "$attempt" -lt 2 ]; then sleep 15; fi' in steps["install"]["run"]
 
 
+def test_the_install_maps_the_lock_to_the_mirror_the_other_lanes_use() -> None:
+    """#1284: run 41365321707 spent both 20m install attempts at pypi.org's few KB/s."""
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["evidence"]
+    ids = [step.get("id") for step in job["steps"]]
+    # It rewrites the checkout the install syncs, so it has to run before it.
+    assert ids.index("mirror") < ids.index("install")
+    mirror = job["steps"][ids.index("mirror")]
+    # One mechanism for the pool: the script tier 1, the GUI lane and PR scenarios already run.
+    assert "python3 scripts/ci_aliyun_lock.py" in mirror["run"]
+    assert "python3 scripts/ci_aliyun_lock.py" in (WORKFLOW.parent / "ci.yml").read_text(
+        encoding="utf-8"
+    )
+    assert 'cd "$SOURCE"' in mirror["run"]
+    # Best-effort: an unmapped lock still installs, just too slowly to finish on this link, and
+    # the script's `uv lock --check` talks to PyPI first, so the step is bounded as well.
+    assert mirror["continue-on-error"] is True
+    assert mirror["timeout-minutes"] <= 10
+    assert "steps.uv.outcome == 'success' || steps.uv_fetch.outcome == 'success'" in mirror["if"]
+
+
 def test_uv_bootstrap_prefers_the_executor_and_pins_the_fallback() -> None:
     """#1284: run 41192329529 died in setup-uv before the install step ever started."""
     job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["evidence"]
