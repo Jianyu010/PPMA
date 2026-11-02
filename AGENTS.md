@@ -30,6 +30,18 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-11-02 — **Since the last nightly** (8 changes, in `docs/status-log.md`): The settings walk
+  now lets a local predicate name interruptions (/_local/interruptions) in
+  tests/scenarios/shapes.py; gui_browser fill accepts spinbutton, a wait: settled follows the Eager
+  preset, and settings-controls stays probation pending #1283 (#1293). nightly.yml gains gated
+  seed_failure/seed_authorization lanes and cache-trial.yml runs ci_cache_trial.py; reinstall
+  tools/ci/gate-job-started to admit it (#2096, #1959). Stage-B now maps uv.lock to
+  mirrors.aliyun.com in e2e-evidence.yml, derives route budgets via ci_route_budget.py, and
+  normalizes platform names so real receipts can prove release-matrix rows (#1284). The biweekly
+  observer blocks scheduled Cadence runs outside the 36-hour Tuesday window; requests_answered
+  requires delivered, decision-pinned answers (#2095). Desktop splash, start error, and question
+  windows use APP_ICON (#1629).
+
 - 2026-11-02 — **Since the last nightly** (7 changes, in `docs/status-log.md`): LocalRouterAgent now
   keeps an EstimateRatio sliding window per EngineIdentity and runtime build, scaling static token
   estimates after 5 samples (#2121), while MoneyAgent reserves 2 × ceiling only for JsonShape asks
@@ -139,18 +151,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   docs/adr/0052-optional-local-model-task-routing.md. #1767’s Stage A audit now gives all 55 rows
   verdicts, with menu-v2 app arrays and ID12 expansion fixed. #1279 keeps one entry per mail
   assignment; #2027 adds workflow-health.yml; #1287’s stable prefetch names failing stages.
-
-- 2026-10-29 — **Since the last nightly** (98 changes, in `docs/status-log.md`): Nightly E2E now
-  uses PPMA's real evidence (#1468); Weekly runs decide by D4's two-of-three rate, treat
-  model_call_refused as a lost sample not a hard veto, and screen endpoint credentials
-  (#1284,#1287). install-clean/linux-stable, linking-native-app/native-sender, and six live-row
-  cases run through install_entrypoint.py, link_entrypoint.py, and live_entrypoint.py (#1785).
-  Effects follow the answered ui.ask through answers_to/answer refs (#111); restart ends missions
-  whose deadline_at passed (#171). POST/GET /_local/deliveries publishes owner-confirmed draft PRs
-  (#1826); Claude Code and Codex missions accept live input (#279). SQLite is SCHEMA_VERSION 2,
-  refusing newer layouts with StorageSchemaError/BackupError (#157); installs default to
-  PPMA_CHANNEL=nightly with signed connectors (#1962). Blocked GUI lanes write
-  .ppma/gui-results/not-run.json (#1921).
 
 ## 3. Read before working
 
