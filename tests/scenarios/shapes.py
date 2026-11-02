@@ -38,9 +38,14 @@ PREDICATE_KINDS = frozenset(
     }
 )
 # The only owner-local routes a GUI case may read back as saved state (#1293): the zone PPMA
-# writes times in, and how readily it acts on its own. A case names one of these keys, never a
-# path, so it cannot read any other owner route.
-LOCAL_ROUTES = {"timezone": "/_local/timezone", "proactivity": "/_local/proactivity"}
+# writes times in, how readily it acts on its own, and the interruption pins (quiet hours and
+# the daily cap) that the Proactivity page's own form saves. A case names one of these keys,
+# never a path, so it cannot read any other owner route.
+LOCAL_ROUTES = {
+    "timezone": "/_local/timezone",
+    "proactivity": "/_local/proactivity",
+    "interruptions": "/_local/interruptions",
+}
 DOTTED_PATH_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$")
 COUNT_RE = re.compile(r"^(?:>=|<=|>|<|==)?\d+$")
 
@@ -141,7 +146,7 @@ def validate_predicate(kind: str, value: Any) -> None:
         # A saved-state read (#1293): a GUI control's click has to survive as the owner route's
         # new value, not merely as a label that happened to render. The route is a key of
         # ``LOCAL_ROUTES`` and the path a dotted walk into its JSON, so the predicate can only
-        # ever read those two documents.
+        # ever read those three documents.
         predicate = _mapping("local", value, {"route", "path", "value"}, set())
         _choice("local", "route", predicate["route"], frozenset(LOCAL_ROUTES))
         if not isinstance(predicate["path"], str) or not DOTTED_PATH_RE.fullmatch(

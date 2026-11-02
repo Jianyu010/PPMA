@@ -98,9 +98,10 @@ proves the listener identity at readiness, not absence of later process
 exit or all orphaned descendants. If process-group SIGTERM fails (for example ESRCH after the child moves to another group), teardown attempts `Popen.kill()` on the **owned child only** and waits for it; it must never escalate against an unverified PGID. Permission errors and bounded reap timeouts do not replace the original GUI error, but a failed child kill is not proof that the child exited. Offline regression tests cover both ESRCH and PermissionError. Cleanup errors must not overwrite the original browser failure.
 
 `gui:` supports only `action: click|fill|select|check|expect`, `role`, and a **complete
-accessible name**. `fill` additionally needs `value` and a `textbox` role; `select`
-needs the option's visible label as `value` and a `combobox` role; `check` needs a
-`checkbox` or `radio` and takes no value. `name` — and a `select`'s `value` — may be a
+accessible name**. `fill` additionally needs `value` and a `textbox` or `spinbutton` role (a
+number input with bounds is still filled with text); `select` needs the option's visible label
+as `value` and a `combobox` role; `check` needs a `checkbox` or `radio` and takes no value.
+`name` — and a `select`'s `value` — may be a
 single string or `{en: ..., zh: ...}` for language-specific text. The allowed roles are
 `button`, `menuitem`, `textbox`, `heading`, `dialog`, `checkbox`, `radio`, `combobox`,
 `slider`, `spinbutton`, `link` and `status`. Arbitrary selectors and scripts are
@@ -122,10 +123,11 @@ than the pre-action baseline and no greater than the server head; an ignored
 and, when a page exists, `failure.png` under the case results directory.
 
 The settings walk also reads saved state back (#1293). A `local` predicate names one key of
-`shapes.LOCAL_ROUTES` — `timezone` (`/_local/timezone`) or `proactivity`
-(`/_local/proactivity`) — plus a dotted path into that one document, so a case can read those
-two owner routes and nothing else. The driver polls the route to a deadline, because a preset
-click's `PUT` is still in flight when the step returns, and an unmet read is its own structured
+`shapes.LOCAL_ROUTES` — `timezone` (`/_local/timezone`), `proactivity`
+(`/_local/proactivity`) or `interruptions` (`/_local/interruptions`) — plus a dotted path into
+that one document, so a case can read those three owner routes and nothing else. The driver
+polls the route to a deadline, because a preset click's `PUT` is still in flight when the step
+returns, and an unmet read is its own structured
 `failure` (`{"kind": "local", "predicate": …, "found": …}`), never a banner's word. Ledger
 predicates stay separate and are declared first: the broken-route negative still proves its
 `>=N` shortfall.
@@ -247,8 +249,10 @@ Settings menu, General, Privacy, Backup and export, Apps and model pages, each
 asserted by its exact bilingual accessible name). The settings walk also opens
 Import, Proactivity, Timezone, Language and About, and reads their value
 controls: the category `combobox` is changed by `select`, the language `radio` is
-set by `check`, and the proactivity `slider`, the interruption `spinbutton`, the
-quiet-hour `textbox` and the export/backup buttons are asserted by name. Both are
+set by `check`; the proactivity dial is read back from `/_local/proactivity`, the
+quiet-hour `textbox`es and the interruption `spinbutton` are written and then read
+back from `/_local/interruptions`, and the export/backup buttons are asserted by
+name. Both are
 already `implementation: automated` in their manifests (§"Scenario-worker adapter"
 above); what is still pending is their **probation** status, which only #1283's
 owner policy lifts. The scenario runner has now executed both `gui` cases on the
