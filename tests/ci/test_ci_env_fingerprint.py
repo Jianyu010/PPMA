@@ -638,3 +638,20 @@ def test_cli_check_non_object_actual_manifest(tmp_path: Path) -> None:
 
     code = main(["check", "--pinned", str(pinned_path), "--actual", str(actual_path)])
     assert code == 1
+
+
+def test_nightly_preflight_tarball_fetch_hides_token_from_argv() -> None:
+    """The preflight fetch must never put a GitHub token in curl argv (#2098 F44)."""
+    workflow = Path(__file__).resolve().parents[2] / ".github/workflows/nightly.yml"
+    jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+    steps = [
+        step
+        for job in jobs.values()
+        for step in job.get("steps", [])
+        if step.get("name") == "Fetch tree for preflight environment fingerprint"
+    ]
+    assert len(steps) == 1
+    script = steps[0]["run"]
+    assert "--config -" in script
+    assert "printf 'header = " in script
+    assert '-H "Authorization: Bearer $GH_TOKEN"' not in script
