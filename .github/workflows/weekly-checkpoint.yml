@@ -183,12 +183,14 @@ jobs:
                       r"(?:glpat|gldt|glrt|glptt|glcbt|gloas|glsoat)-[a-z0-9_-]{20,}|"
                       r"npm_[a-z0-9]{20,}|hf_[a-z0-9]{20,}|xapp-[a-z0-9-]{20,}|"
                       r"xox[baprsxcde]-[a-z0-9-]{10,}|"
-                      # Strong provider segments remain detectable anywhere; the
-                      # ambiguous sk-live/sk-test forms need a word boundary or
-                      # an explicit platform/row prefix to avoid "disk-test".
+                      # Strong provider segments remain detectable anywhere.
+                      # Ambiguous sk-live/sk-test values are suspicious after
+                      # a word boundary (10+ chars) or an unknown label (20+).
+                      # The "sk" suffix of normal disk/task IDs is exempt only
+                      # from the embedded-label case, not from other checks.
                       r"sk[-_](?:proj|ant|svcacct|admin)[-_][a-z0-9_-]{20,}|"
-                      r"(?:(?<![a-z0-9])|(?:linux|windows|macos|row|platform|task)[0-9]*)"
-                      r"sk[-_](?:live|test)[-_][a-z0-9_-]{20,}|"
+                      r"(?<![a-z0-9])sk[-_](?:live|test)[-_][a-z0-9_-]{10,}|"
+                      r"(?<!di)(?<!ta)sk[-_](?:live|test)[-_][a-z0-9_-]{20,}|"
                       r"(?<![a-z0-9])sk[-_][a-z0-9_-]{20,}|[0-9a-f]{40,})",
                       value,
                   ) is None
