@@ -283,8 +283,10 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         result = self.assess()
         assert result["candidate"]["state"] == "PASS", result
         assert result["created"] is False
-        assert result["created_ambiguous"] is True
-        assert "unconfirmed" in summary(result)
+        assert result["created_ambiguous"] is False
+        assert result["ref_posts_attempted"] == 1
+        assert result["ref_posts_rejected_422"] == 1
+        assert "no (ref POST rejected HTTP 422)" in summary(result)
         assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
         assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
 
@@ -304,6 +306,78 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         assert "unconfirmed" in summary(result)
         assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
         assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
+
+    def test_acknowledged_ref_post_stays_recorded_when_verification_fails(self) -> None:
+        class PostWriteReadLost(FakeGH):
+            def call(self, method: str, path: str, body: Any = None) -> Any:
+                if (
+                    (method, path) == ("GET", f"/git/ref/tags/{NAME}")
+                    and NAME in self.tags
+                    and "ref" in self.tags[NAME]
+                ):
+                    raise urllib.error.URLError("verification reply lost")
+                return super().call(method, path, body)
+
+        self.gh = PostWriteReadLost()
+        result = self.assess()
+        assert result["candidate"]["state"] == "BLOCKED", result
+        assert result["created"] is True
+        assert result["created_ambiguous"] is False
+        assert result["ref_posts_acknowledged"] == 1
+        assert "yes (acknowledged)" in summary(result)
+        assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
+
+    def test_lost_ref_reply_and_failed_read_stay_ambiguous_when_blocked(self) -> None:
+        class LostReplyAndReadLost(FakeGH):
+            def call(self, method: str, path: str, body: Any = None) -> Any:
+                if (method, path) == ("POST", "/git/refs"):
+                    super().call(method, path, body)
+                    raise urllib.error.URLError("ref write reply lost")
+                if (
+                    (method, path) == ("GET", f"/git/ref/tags/{NAME}")
+                    and NAME in self.tags
+                    and "ref" in self.tags[NAME]
+                ):
+                    raise urllib.error.URLError("verification reply lost")
+                return super().call(method, path, body)
+
+        self.gh = LostReplyAndReadLost()
+        result = self.assess()
+        assert result["candidate"]["state"] == "BLOCKED", result
+        assert result["created"] is False
+        assert result["created_ambiguous"] is True
+        assert result["ref_posts_attempted"] == 1
+        assert result["ref_posts_acknowledged"] == 0
+        assert result["ref_posts_rejected_422"] == 0
+        assert "unconfirmed" in summary(result)
+        assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
+
+    def test_rejected_ref_post_and_failed_read_are_not_lost_reply(self) -> None:
+        class RejectedThenReadLost(FakeGH):
+            def call(self, method: str, path: str, body: Any = None) -> Any:
+                if (method, path) == ("POST", "/git/refs"):
+                    assert isinstance(body, dict)
+                    self.posts.append((path, deepcopy(body)))
+                    name = body["ref"].removeprefix("refs/tags/")
+                    self.tags[name]["ref"] = body["sha"]  # another writer won
+                    raise urllib.error.HTTPError(
+                        path, 422, "Reference already exists", Message(), None
+                    )
+                if (
+                    (method, path) == ("GET", f"/git/ref/tags/{NAME}")
+                    and NAME in self.tags
+                    and "ref" in self.tags[NAME]
+                ):
+                    raise urllib.error.URLError("verification reply lost")
+                return super().call(method, path, body)
+
+        self.gh = RejectedThenReadLost()
+        result = self.assess()
+        assert result["candidate"]["state"] == "BLOCKED", result
+        assert result["created"] is False
+        assert result["created_ambiguous"] is False
+        assert result["ref_posts_rejected_422"] == 1
+        assert "no (ref POST rejected HTTP 422)" in summary(result)
 
     def test_a_weekly_tuesday_freezes_nothing(self) -> None:
         # 2026-10-27 is an interval week: the lane ran the Weekly tier.
