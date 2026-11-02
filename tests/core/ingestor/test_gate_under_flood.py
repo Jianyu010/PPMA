@@ -39,9 +39,6 @@ S1_HOLD = "hold.system1"
 GATE_SECONDS = 0.01
 """The deployment's ask bound when the lane is taken: waited out, never queued through."""
 
-FLOOD_SECONDS = 60.0
-"""The flood's own bound: long enough that it waits for a slot, as a real extraction would."""
-
 
 class _Blocking(FakeAgent):
     """A fake whose named tasks hold their slot until ``release`` is set."""
@@ -98,9 +95,7 @@ async def test_a_system_2_flood_does_not_delay_the_gate() -> None:
     """Headroom is the guarantee: while open work holds its share, the gate still answers."""
     engine = _Blocking({"ingest.gate": gate("noise", [], "a heartbeat")}, hold={S2_TASK})
     # Two slots for open work and none spare: only the reserved headroom can serve the gate.
-    pool = PooledAgent(
-        engine, capacity=2, system1_headroom=1, clock=clock, ask_seconds=FLOOD_SECONDS
-    )
+    pool = PooledAgent(engine, capacity=2, system1_headroom=1, clock=clock)
     ingestor = _ingestor(pool)
     flood = [asyncio.create_task(pool.ask(_s2(index))) for index in range(4)]
     try:

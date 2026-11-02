@@ -325,6 +325,36 @@ async def test_an_ask_with_no_deadline_is_bounded_by_the_deployment_ask_bound() 
 
 
 @pytest.mark.anyio
+async def test_a_system2_ask_keeps_the_wait_it_always_had() -> None:
+    """Open work has no deadline to miss: the bound the pool stamps is System 1's alone.
+
+    A queued extraction waits however long its lane takes, as before #154's gate bound: refusing
+    it would turn a sustained backlog that used to be answered into an error.
+    """
+    engine = _Watched()
+    pool = PooledAgent(
+        engine, capacity=1, system1_headroom=0, clock=lambda: POOL_NOW, ask_seconds=0.02
+    )
+    running = asyncio.create_task(pool.ask(_system2_request()))
+    await _until(lambda: engine.running == 1)
+    queued = asyncio.create_task(pool.ask(_system2_request()))
+    await asyncio.sleep(0.05)  # longer than the deployment's 0.02 s
+    assert not queued.done(), "a queued System-2 ask was refused by a bound it never had"
+    engine.open_wide()
+    finished = await asyncio.wait_for(asyncio.gather(running, queued), timeout=5)
+    assert len(finished) == 2
+
+
+@pytest.mark.anyio
+async def test_a_system2_ask_reaches_the_engine_without_a_deadline() -> None:
+    """The pool rewrites nothing for open work: the request the engine sees is the one sent."""
+    engine = _Captured()
+    pool = PooledAgent(engine, clock=lambda: POOL_NOW, ask_seconds=5.0)
+    await pool.ask(_system2_request())
+    assert engine.seen[0].deadline is None, "open work was given a deadline it never had"
+
+
+@pytest.mark.anyio
 async def test_a_task_s_own_budget_is_the_deadline_it_is_given() -> None:
     """A task that sets its own wall bound keeps it: the deployment value never shortens it."""
     engine = _Captured()

@@ -13,10 +13,11 @@ second, and a freed slot is handed straight to the next waiter.
 
 The pool bounds concurrency, and a queued ask's wait by the deadline it carries: an ask that
 cannot get a slot by then is refused with ``BudgetExhaustedError`` (nothing sent) rather than
-blocking a lane past its budget, so the Core can answer by rule (ADR-0028 §7). An ask that names
-no deadline is given one from the wall bound it already has — its own ``AskBudget.max_seconds``,
-or the deployment's ``ask_seconds`` (#564) — so a gate ask, which carries no deadline of its own,
-cannot queue past the time the runtime was willing to give it either (#154). Retries, the
+blocking a lane past its budget, so the Core can answer by rule (ADR-0028 §7). A System-1 ask
+that names no deadline is given one from the wall bound it already has — its own
+``AskBudget.max_seconds``, or the deployment's ``ask_seconds`` (#564) — so a gate ask, which
+carries no deadline of its own, cannot queue past the time the runtime was willing to give it
+either (#154). System 2 keeps the wait it always had: it has no deadline to miss. Retries, the
 per-attempt timeout and the money budget stay where they are (``call_policy``, ``tally``); the
 pool adds no retry of its own and passes every answer and every failure through unchanged.
 
@@ -104,25 +105,28 @@ class PooledAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Answer through the inner agent, holding one slot of the request's class."""
-        request = self._deadlined(request)
         klass = service_class(request)
+        request = self._deadlined(request, klass)
         await self._acquire(klass, request.deadline)
         try:
             return await self._inner.ask(request)
         finally:
             self._release(klass)
 
-    def _deadlined(self, request: AskRequest) -> AskRequest:
-        """``request`` with an absolute deadline when it names none (#154).
+    def _deadlined(self, request: AskRequest, klass: ServiceClass) -> AskRequest:
+        """A System-1 ``request`` with an absolute deadline when it names none (#154).
 
         The Core sets a deadline where the answer stops being wanted (a wake-relative exit
-        check, say), and that one is kept. Every other ask still has a wall bound: its own
-        ``AskBudget.max_seconds``, else the deployment's ``ask_seconds``. Stamping that bound as
-        a deadline is what lets the pool refuse a slot that arrives too late — an unbounded
-        queue wait is the one way a System-1 ask could still sit behind a flood — and it never
-        tightens a budget the task set itself.
+        check, say), and that one is kept. A System-1 ask that names none still has the wall
+        bound the deployment gives it — its own ``AskBudget.max_seconds``, else ``ask_seconds``
+        (#564) — and stamping it is what lets the pool refuse a slot that arrives too late,
+        instead of letting the ask queue behind another System-1 ask with no bound.
+
+        System 2 is left exactly as it was: open work has no deadline to miss, and its share of
+        the pool is held back so it never makes a System-1 ask wait. Giving it one here would
+        refuse a sustained backlog that used to be answered, not keep System 1 from waiting.
         """
-        if request.deadline is not None:
+        if klass is not ServiceClass.SYSTEM1 or request.deadline is not None:
             return request
         seconds = request.budget.max_seconds
         return replace(
