@@ -8,7 +8,10 @@ platforms: [linux, macos, windows]
 backends: [openai-compat]
 # Two turns on one row, where url-key-request spends one. Its evidence puts a turn at 3 to 6
 # model calls and two turns at twice that, so 14 keeps the margin that stopped a spent-out cap
-# vetoing Weekly checkpoints (#1284), and 5 minutes carry both settle barriers (#1986 F1).
+# vetoing Weekly checkpoints (#1284). The wall window stays at the sibling's 5 minutes: a turn
+# settled in at most 34 s over 3 to 6 calls (run 40826365962), so two turns plus one build are
+# well inside 300 s, and the night's 45-minute reserve (schema NIGHTLY_MINUTE_BUDGET, §13 D5)
+# has no room left to grow this window without a budget change of its own.
 # Selection metadata: no `anchor`, so the night samples this case or runs it as a shadow
 # (tests/scenarios/README.md, #2095); url-key-request is the scenario's protected member.
 budget: {calls: 14, minutes: 5}
