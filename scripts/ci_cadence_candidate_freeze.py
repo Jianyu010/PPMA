@@ -180,7 +180,13 @@ def freeze(
         return block("source run has no valid UTC creation time")
     # The same classifier the lane used, read from the run's own event: a release-week
     # Tuesday is only the scheduled run, so a dispatch freezes nothing (#1284 F1).
-    tier = week(created, scheduled=run.get("event") == "schedule")
+    scheduled = run.get("event") == "schedule"
+    tier = week(created, scheduled=scheduled)
+    # A scheduled run outside the authenticated Tuesday window has no trusted
+    # release-week identity. Never turn a missed candidate freeze into SKIPPED.
+    # Manual dispatches remain benign non-candidate observations.
+    if scheduled and tier["week"] is None:
+        return block("scheduled run outside authenticated Tuesday window")
     if tier["tier"] != "biweekly":
         result["candidate"] = {"state": "SKIPPED", "reason": NO_CANDIDATE_DUE, "ref": None}
         return result
