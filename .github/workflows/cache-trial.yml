@@ -12,7 +12,8 @@
 # nothing, which is the way to check the shape of a run before authorizing it.
 #
 # Why this runner: the gateway is the soak's (`SOAK_LLM_BASE_URL`, 127.0.0.1:18081 by default) and
-# lives beside the soak runner, so the trial runs there. Like the soak, it never sets
+# lives on the gate runner, so the trial runs where the soak does and falls back to the same
+# documented default (`SOAK_RUNNER`, nightly.yml's header). Like the soak, it never sets
 # `PPMA_LLM_API_KEY`: the runner carries it, and this job only copies it into the variable the
 # script reads, so no secret appears in the workflow or a log line. The tree is an API tarball at
 # `github.sha`, never a git checkout (the runners cannot reach github.com, #892/#518).
@@ -45,7 +46,7 @@ jobs:
   trial:
     # The tree and the gateway are main's, so a dispatch from anywhere else must not reach them.
     if: ${{ github.ref == 'refs/heads/main' }}
-    runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-soak"]') }}
+    runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
     # Three trials of three shapes at a 120 s per-request timeout, plus install and the fetch.
     timeout-minutes: 30
     steps:

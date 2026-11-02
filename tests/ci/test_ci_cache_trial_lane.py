@@ -76,6 +76,17 @@ def test_the_lane_fetches_the_tree_without_git() -> None:
     assert "uv sync ${PPMA_UV_LOCK:---locked}" in source
 
 
+def test_the_fallback_runner_is_the_soaks_documented_one() -> None:
+    """The gateway and the key are on the gate runner; an unset variable must land there (#2258 F1)."""
+    nightly = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nightly.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    soak = nightly["jobs"]["soak"]["runs-on"]
+    assert _job()["runs-on"] == soak
+
+
 def test_the_report_is_published_even_when_the_run_fails() -> None:
     upload = _job()["steps"][-1]
     assert "upload-artifact" in upload["uses"]
