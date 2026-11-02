@@ -858,7 +858,12 @@ def _record_attempt(
                 "case_hash": digest,
                 "environment_digest": report["environment_digest"],
             }
-        if report.get("environment_drift") and not observation.get("hard_invariant_failed"):
+        has_drift = (
+            report.get("environment_drift", False)
+            or not report.get("environment_digest")
+            or report.get("environment_digest") == "unverified"
+        )
+        if has_drift and not observation.get("hard_invariant_failed"):
             observation["state"] = "NOT_COMPARABLE"
             observation["reason"] = "environment_drift"
             observation["counts"] = False
@@ -1173,7 +1178,10 @@ def run(
                 # The case never reached its planned slots, so it gets no verdict row at all:
                 # a cancelled case is not a failed case and must not be counted as one.
                 break
-            if getattr(case, "env_sensitive", False) and environment_drift and not hard_failures:
+            case_drift = (
+                environment_drift or not environment_digest or environment_digest == "unverified"
+            )
+            if getattr(case, "env_sensitive", False) and case_drift and not hard_failures:
                 verdict_row = {
                     "scenario_id": scenario.id,
                     "case_id": case.id,

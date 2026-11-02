@@ -444,3 +444,43 @@ def test_get_capacity_unverified_on_oserror() -> None:
 
     cap = get_capacity(Path("/nonexistent/directory/unlikely/to/exist"))
     assert cap["free_disk_gb"] == UNVERIFIED
+
+
+def test_case_verdicts_accepts_not_comparable_rows() -> None:
+    """_case_verdicts accepts NOT_COMPARABLE rows on drift (#2098 F14)."""
+    from scripts.ci_weekly_proof import _case_verdicts
+
+    rows = [
+        {
+            "scenario_id": "gui-controls",
+            "case_id": "settings-controls",
+            "counts": False,
+            "repeat": 1,
+            "retry": 0,
+            "state": "NOT_COMPARABLE",
+            "hard_invariant_failed": False,
+        }
+    ]
+    verdicts = _case_verdicts(rows, repeats=1, planned=1)
+    assert len(verdicts) == 1
+    assert verdicts[0]["state"] == "NOT_COMPARABLE"
+    assert verdicts[0]["counts"] is False
+
+
+def test_checked_in_settings_controls_declares_env_sensitive() -> None:
+    """Checked-in settings-controls case declares env_sensitive (#2098 F17)."""
+    from tests.scenarios.schema import Case as YamlCase
+    from tests.scenarios.schema import _read_yaml
+
+    case_path = (
+        Path(__file__).resolve().parents[2]
+        / "tests"
+        / "scenarios"
+        / "gui-controls"
+        / "cases"
+        / "settings-controls"
+        / "case.yaml"
+    )
+    loaded = _read_yaml(case_path)
+    c = YamlCase.model_validate(loaded)
+    assert c.env_sensitive is True

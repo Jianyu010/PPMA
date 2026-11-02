@@ -632,6 +632,7 @@ class WeeklyCheckpointTests(unittest.TestCase):
         assert text.index("jobs:") < text.index("contents: write")
         assert "permissions:\n  actions: read\n  contents: read\n" in text
         # Trusted observer code comes from the default branch tip, never the source run.
+        assert "ci_env_fingerprint.py" in text
         assert "REF: ${{ github.sha }}" in text
         assert "github.event.workflow_run.head_sha }}" not in text.split("env:")[1]
         for guard in ("conclusion == 'success'", "head_branch == 'main'"):

@@ -1367,7 +1367,7 @@ jobs:
           if [ -n "${{ needs.preflight.outputs.env_digest }}" ]; then
             args+=(--environment-digest "${{ needs.preflight.outputs.env_digest }}")
           fi
-          if [ "${{ needs.preflight.outputs.env_drift }}" = "true" ]; then
+          if [ "${{ needs.preflight.outputs.env_drift }}" = "true" ] || [ -z "${{ needs.preflight.outputs.env_digest }}" ] || [ "${{ needs.preflight.outputs.env_digest }}" = "unverified" ]; then
             args+=(--environment-drift)
           fi
           if [ -f "$RUNNER_TEMP/scenarios/changed-paths.txt" ]; then

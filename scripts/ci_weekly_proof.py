@@ -128,7 +128,7 @@ def _zip_json(blob: bytes, filename: str) -> Mapping[str, Any]:
 # Spec §15 D4: the Weekly bar is at least one counted (active, non-probation) case with a
 # pass, its rate reported with a warning below two thirds, and a probation-only lane can
 # never create a checkpoint. The same rows decide the fake lane, which has no rate bar.
-ROW_STATES = frozenset({"OBSERVED_PASS", "FAIL", "BLOCKED"})
+ROW_STATES = frozenset({"OBSERVED_PASS", "FAIL", "BLOCKED", "NOT_COMPARABLE"})
 RATE_WARN = 2 / 3
 
 
@@ -173,15 +173,21 @@ def _case_verdicts(rows: Any, *, repeats: Any, planned: Any) -> list[dict[str, A
             for row in group
             if row["state"] == "OBSERVED_PASS" and not row.get("hard_invariant_failed", False)
         )
+        is_not_comparable = any(row["state"] == "NOT_COMPARABLE" for row in group)
+        case_state = (
+            "NOT_COMPARABLE"
+            if is_not_comparable
+            else ("PASS" if passes * 3 >= repeats * 2 else "FAIL")
+        )
         verdicts.append(
             {
                 "scenario_id": scenario_id,
                 "case_id": case_id,
-                "counts": group[0]["counts"],
+                "counts": False if is_not_comparable else group[0]["counts"],
                 "attempts": repeats,
                 "passes": passes,
                 "hard_failures": sum(1 for row in group if row.get("hard_invariant_failed", False)),
-                "state": "PASS" if passes * 3 >= repeats * 2 else "FAIL",
+                "state": case_state,
             }
         )
     if len(verdicts) * repeats != len(rows):
@@ -477,7 +483,8 @@ def inspect(
                     or scenario.get("observed_calls_used") != 0
                     or scenario.get("observed_calls_complete") is not True
                     or not all(
-                        item["state"] == "PASS" and not item["hard_failures"] for item in verdicts
+                        item["state"] in ("PASS", "NOT_COMPARABLE") and not item["hard_failures"]
+                        for item in verdicts
                     )
                 ):
                     return block("weekly_fake: not a complete zero-call observation")

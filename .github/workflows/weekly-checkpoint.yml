@@ -42,7 +42,7 @@ jobs:
           chmod 700 "$RUNNER_TEMP/weekly-checkpoint"
           for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py \
                       ci_cadence_week.py ci_cadence_refs.py ci_weekly_proof.py \
-                      ci_cadence_checkpoint.py; do
+                      ci_cadence_checkpoint.py ci_env_fingerprint.py; do
             # The bearer token must never appear in curl's argv or logs.
             printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
               curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \

@@ -429,8 +429,27 @@ jobs:
           if [[ "$lane_help" == *"--lane"* ]]; then
             lane_args=(--lane cadence-evidence.yml/weekly)
           fi
+          env_args=()
+          if [ -f "scripts/ci_env_fingerprint.py" ] && [ -f "docs/ops/cadence-environment.json" ]; then
+            RUNNER_LABELS='["ppma-gate", "self-hosted"]' \
+              uv run ${PPMA_UV_LOCK:---locked} python scripts/ci_env_fingerprint.py check \
+                --pinned docs/ops/cadence-environment.json \
+                --out "$RUNNER_TEMP/env.json" \
+                --github-output "$RUNNER_TEMP/env_output.txt" || true
+            if [ -f "$RUNNER_TEMP/env_output.txt" ]; then
+              env_digest=$(grep "^digest=" "$RUNNER_TEMP/env_output.txt" | cut -d= -f2- || true)
+              env_drift=$(grep "^drift=" "$RUNNER_TEMP/env_output.txt" | cut -d= -f2- || true)
+              if [ -n "$env_digest" ]; then
+                env_args+=(--environment-digest "$env_digest")
+              fi
+              if [ "$env_drift" = "true" ] || [ -z "$env_digest" ] || [ "$env_digest" = "unverified" ]; then
+                env_args+=(--environment-drift)
+              fi
+            fi
+          fi
           env -u PYTHONPATH -u PYTHONSAFEPATH uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier "$CADENCE_TIER" \
             ${lane_args[@]+"${lane_args[@]}"} \
+            ${env_args[@]+"${env_args[@]}"} \
             --agent "$SOAK_AGENT" --agent-model "$SOAK_MODEL" \
             --backend "$BACKEND" --platform linux \
             --max-calls "$SCENARIO_MAX_CALLS" --out "$RUNNER_TEMP/weekly-scenarios"
