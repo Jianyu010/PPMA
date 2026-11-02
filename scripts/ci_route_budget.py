@@ -32,9 +32,12 @@ def route_ceiling(manifest: Path, route: str) -> int:
     # ``type(...) is int`` rather than ``isinstance``: a JSON ``true`` is an int subclass, and a
     # stray boolean would otherwise become a one-second ceiling (review F4). A row that names the
     # route but omits the key lands in the same refusal instead of a KeyError.
-    if not all(type(bound) is int and bound > 0 for bound in bounds):
-        raise SystemExit(f"the manifest's bound for route {route!r} is not a positive integer")
-    return int(min(bounds))
+    valid_bounds: list[int] = []
+    for bound in bounds:
+        if isinstance(bound, bool) or not isinstance(bound, int) or bound <= 0:
+            raise SystemExit(f"the manifest's bound for route {route!r} is not a positive integer")
+        valid_bounds.append(bound)
+    return min(valid_bounds)
 
 
 def main() -> None:
