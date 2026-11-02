@@ -630,6 +630,34 @@ def test_the_receipt_carries_the_executor_probe_projected_onto_its_known_keys(
     assert "trusted" not in json.dumps(on_disk["capabilities"])
 
 
+@pytest.mark.parametrize(
+    ("github_os", "expected"),
+    [("Linux", "linux"), ("macOS", "macos"), ("Windows", "windows")],
+)
+def test_the_receipt_records_the_platform_the_matrix_compares(
+    tmp_path: Path, github_os: str, expected: str
+) -> None:
+    """#1288: a real receipt said ``Linux`` while every row says ``linux``, so none proved a row."""
+    probe = tmp_path / "capabilities.json"
+    probe.write_text(json.dumps({**PROBE, "platform": expected}), encoding="utf-8")
+    args = receipt_args(tmp_path, probe)
+    args.runner_os = github_os
+    receipt = _write_receipt(
+        args,
+        result="PASS",
+        reason="make check passed",
+        source=None,
+        assertions=[],
+        report=None,
+        log=None,
+        exit_code=0,
+    )
+    assert receipt["runner"]["os"] == expected
+    # The probe beside it already speaks that vocabulary; one receipt cannot carry two spellings.
+    assert receipt["runner"]["os"] == receipt["capabilities"]["platform"]
+    assert evidence.platform_name(github_os) == expected
+
+
 def test_an_absent_malformed_or_partial_probe_is_dropped_not_guessed(tmp_path: Path) -> None:
     assert _capabilities(None) is None
     assert _capabilities(tmp_path / "absent.json") is None
