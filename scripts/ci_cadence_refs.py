@@ -109,15 +109,24 @@ def create_weekly_checkpoint(
 
         # GitHub POST /git/refs fails atomically on duplicate names. Never
         # retry an ambiguous create (timeout/422): only reread its exact tag.
-        with suppress(OSError, ValueError, TypeError, urllib.error.HTTPError):
+        # The refusal is kept, not swallowed: a 404 (GitHub will not resolve that object for a
+        # new ref), a 401/403 (token or ruleset) and a 422 (name already taken) each need a
+        # different repair, and a frozen receipt that only says "unconfirmed" cannot say which
+        # one happened (#2100).
+        refusal = ""
+        try:
             gh.call(
                 "POST",
                 "/git/refs",
                 {"ref": f"refs/tags/{name}", "sha": desired_sha},
             )
+        except urllib.error.HTTPError as exc:
+            refusal = f" (HTTP {exc.code})"
+        except (OSError, ValueError, TypeError) as exc:
+            refusal = f" ({type(exc).__name__})"
         after = _exact_ref(gh, name)
         if after is None:
-            return Decision("BLOCKED", "checkpoint creation unconfirmed", desired_sha)
+            return Decision("BLOCKED", f"checkpoint creation unconfirmed{refusal}", desired_sha)
         return immutable_ref(name=name, desired_sha=desired_sha, current_sha=after, proof=proof)
     except (OSError, ValueError, TypeError, urllib.error.HTTPError) as exc:
         return Decision(
