@@ -7,6 +7,7 @@ Read [protocols](protocols/README.md) first. Select other areas below as needed.
 | Document / area | When to read |
 |---|---|
 | [Refactor roadmap](linkie-roadmap.md) | Detailed Memory boundaries, six package plans, parallel development and performance preservation. |
+| [Main convergence ledger](migration/main-convergence.md) | Track ongoing main developments for later adaptation and final cutover. |
 | [Legacy PPMA baseline](legacy-baseline.md) | Source-only references for extraction and behavioral/performance comparisons; no legacy code in this tree. |
 | [Design snapshot](linkie-baseline/README.md) | Original showcase provenance; historical evidence rather than current guidance. |
 | [Current status](current-status.md) | Every task: current scope, decisions and implementation status. |

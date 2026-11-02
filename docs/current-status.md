@@ -6,6 +6,10 @@ Updated 2026-11-02. This page is mutable current guidance, not a history log.
   It contains no application code, PPMA Core logic, runtime tests, build/dependency files or
   executable CI. The existing PPMA implementation remains on other branches and in history.
   See the [roadmap](linkie-roadmap.md) for the source baseline and parallel work tracks.
+- Branch workflow: refactor work integrates into `codex/linkie-transition`; normal development
+  continues on `main`. After refactor completion, port continuing main developments, verify a
+  final cutoff and promote the Linkie tree. See [the procedure](procedures/branching-and-cutover.md)
+  and [convergence ledger](migration/main-convergence.md). No main replacement is happening now.
 - Agreed direction: independently usable memory; three default persistent processes
   (product host, memory service, Bridge); HyperAgent as a library. These are design
   choices, not deployed capabilities or measured results.

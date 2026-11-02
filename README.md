@@ -14,6 +14,17 @@ Start with the **[Linkie refactor roadmap](docs/linkie-roadmap.md)**. It contain
 3. Parallel Memory extraction, menu/exact-ID retrieval and Commander development, with shared
    interface checkpoints, performance-preserving comparisons and migration/rollback criteria.
 
+## How this branch is used
+
+Refactor work branches from and merges into `codex/linkie-transition`, building the new
+implementation from zero. Normal PPMA development continues on `main`. After the refactor,
+main's new developments are adapted into Linkie's packages; once parity, performance and
+migration are verified, the Linkie product replaces main.
+
+See the [branching and cutover procedure](docs/procedures/branching-and-cutover.md) and
+[main convergence ledger](docs/migration/main-convergence.md). This branch is not an early
+replacement PR, and main must not be merged wholesale to restore the old structure.
+
 ## Intended package structure
 
 | Package | Purpose |

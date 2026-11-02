@@ -415,6 +415,18 @@ remain conformant without importing Linkie's private implementations.
 
 ## 3. Parallel delivery and integration
 
+**Branch strategy (owner decision):** `codex/linkie-transition` is the long-lived integration
+branch, starting from zero application code. Refactor feature branches merge here while normal
+PPMA development continues to merge into `main`. After the refactor is complete, adapt all
+continuing main developments into Linkie's new packages, verify convergence and replace main
+with the assembled Linkie product. This branch must not merge into main as an early cleanup PR.
+
+Follow [branching and final cutover](procedures/branching-and-cutover.md). The
+[main convergence ledger](migration/main-convergence.md) tracks source changes from the pinned
+baseline; inventory now, port at convergence. Whole-branch merges from main must not reintroduce
+the old implementation. Final comparison includes the latest main cutoff as well as inherited
+performance bounds, and a final tail audit accounts for changes during porting.
+
 Parallel work is intentional. **Shared contracts lead; independent implementations follow;
 whole-product evidence gates integration.** It is not necessary to finish all of Memory before
 starting Commander, nor to rewrite both against provisional private interfaces.
@@ -435,8 +447,9 @@ starting Commander, nor to rewrite both against provisional private interfaces.
    owner. A temporary adapter can translate old boundaries, but must have a named removal step.
 4. **Integrate vertical slices:** observation → receipt → committed menu/detail; then change →
    Commander decision → admitted intent → outcome → action status. Compare to the legacy behavior.
-5. **Migrate and cut over:** only proven slices replace old paths; remove the temporary path after
-   coverage, compatibility and recovery are verified. Keep one authority per state/effect.
+5. **Converge, migrate and cut over:** complete Linkie, then port and verify main's continuing
+   developments through a final cutoff. Replace main only when capability parity, performance,
+   compatibility and recovery are proven. Keep one authority per state/effect.
 
 Use branch/PRs by package or bounded contract slice. Avoid simultaneous independent changes to
 shared types: contract changes are versioned and reviewed with both consumer and provider cases.
