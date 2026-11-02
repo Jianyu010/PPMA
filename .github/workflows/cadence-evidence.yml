@@ -777,18 +777,28 @@ jobs:
           RUNNER_LABELS: '["ppma-gate", "self-hosted"]'
         run: |
           set -euo pipefail
-          env_drift=false
-          env -u PYTHONPATH -u PYTHONSAFEPATH \
-            uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint check \
-              --pinned docs/ops/cadence-environment.json \
-              --root "$GITHUB_WORKSPACE" \
-              --out "$RUNNER_TEMP/weekly-fake-env.json" \
-              --github-output "$GITHUB_OUTPUT" || env_drift=true
-          digest=$(python3 -c "
+          # The proven Nightly SHA may predate this fingerprint module or pin.
+          # Never abort the whole Weekly lane or claim a comparable environment.
+          env_drift=true
+          digest=unverified
+          if [ -f scripts/ci_env_fingerprint.py ] && [ -f docs/ops/cadence-environment.json ]; then
+            env_drift=false
+            env -u PYTHONPATH -u PYTHONSAFEPATH \
+              uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint check \
+                --pinned docs/ops/cadence-environment.json \
+                --root "$GITHUB_WORKSPACE" \
+                --out "$RUNNER_TEMP/weekly-fake-env.json" \
+                --github-output "$GITHUB_OUTPUT" || env_drift=true
+            if [ -f "$RUNNER_TEMP/weekly-fake-env.json" ]; then
+              digest=$(python3 -c "
           import json
           data = json.load(open('$RUNNER_TEMP/weekly-fake-env.json'))
           print(data.get('environment_digest', 'unverified'))
-          ")
+          ") || { digest=unverified; env_drift=true; }
+            else
+              env_drift=true
+            fi
+          fi
           echo "drift=$env_drift" >> "$GITHUB_OUTPUT"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
