@@ -545,3 +545,27 @@ def test_case_verdicts_drift_with_hard_failure_coexisting() -> None:
     assert verdicts[0]["state"] == "FAIL"
     assert verdicts[0]["hard_failures"] == 1
     assert verdicts[0]["counts"] is True
+
+
+def test_cli_check_returns_two_on_drift(tmp_path: Path) -> None:
+    """CLI check returns 2 when environment drifts (#2098 F28)."""
+    pinned_path = tmp_path / "pinned.json"
+    pinned_path.write_text(json.dumps(FIXTURE_PINNED), encoding="utf-8")
+    actual_path = tmp_path / "actual.json"
+    drifted = copy.deepcopy(FIXTURE_PINNED)
+    drifted["kernel"] = "different-kernel"
+    actual_path.write_text(json.dumps(drifted), encoding="utf-8")
+
+    code = main(["check", "--pinned", str(pinned_path), "--actual", str(actual_path)])
+    assert code == 2
+
+
+def test_cli_check_supports_expected_alias(tmp_path: Path) -> None:
+    """CLI check supports --expected alias (#2098 F25)."""
+    pinned_path = tmp_path / "pinned.json"
+    pinned_path.write_text(json.dumps(FIXTURE_PINNED), encoding="utf-8")
+    actual_path = tmp_path / "actual.json"
+    actual_path.write_text(json.dumps(FIXTURE_PINNED), encoding="utf-8")
+
+    code = main(["check", "--expected", str(pinned_path), "--actual", str(actual_path)])
+    assert code == 0

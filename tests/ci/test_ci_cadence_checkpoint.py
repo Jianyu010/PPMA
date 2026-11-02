@@ -685,6 +685,10 @@ class CheckpointFallbackTests(unittest.TestCase):
             "created": True,
             "biweekly_candidate": "NOT_AUTHORIZED",
             "stable_release": "NOT_AUTHORIZED",
+            "rows_ran": ["linux"],
+            "rows_blocked": [],
+            "rows_not_configured": ["macos", "windows"],
+            "rows_not_proven": [],
         }
 
     def test_failed_fetch_or_script_still_uploads_a_blocked_receipt(self) -> None:
@@ -720,6 +724,10 @@ class CheckpointFallbackTests(unittest.TestCase):
             "created": False,
             "biweekly_candidate": "NOT_AUTHORIZED",
             "stable_release": "NOT_AUTHORIZED",
+            "rows_ran": [],
+            "rows_blocked": [],
+            "rows_not_configured": [],
+            "rows_not_proven": [],
         }
 
     def test_a_release_week_skip_survives_only_without_a_tag(self) -> None:

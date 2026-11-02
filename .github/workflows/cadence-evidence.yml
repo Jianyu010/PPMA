@@ -772,16 +772,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint capture \
-            --root "$GITHUB_WORKSPACE" \
-            --out "$RUNNER_TEMP/weekly-fake-env.json"
           env_drift=false
-          if ! uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint check \
-            --expected docs/ops/cadence-environment.json \
-            --actual "$RUNNER_TEMP/weekly-fake-env.json"; then
-            env_drift=true
-          fi
-          digest=$(uv run ${PPMA_UV_LOCK:---locked} python -c "
+          env -u PYTHONPATH -u PYTHONSAFEPATH \
+            uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint check \
+              --pinned docs/ops/cadence-environment.json \
+              --root "$GITHUB_WORKSPACE" \
+              --out "$RUNNER_TEMP/weekly-fake-env.json" \
+              --github-output "$GITHUB_OUTPUT" || env_drift=true
+          digest=$(python3 -c "
           import json
           data = json.load(open('$RUNNER_TEMP/weekly-fake-env.json'))
           print(data.get('environment_digest', 'unverified'))
@@ -816,8 +814,10 @@ jobs:
           fi
           env_args=()
           if [[ "$lane_help" == *"--environment-digest"* ]]; then
-            env_args=(--environment-digest "${{ steps.env.outputs.digest }}" \
-                      --environment-drift "${{ steps.env.outputs.drift }}")
+            env_args+=(--environment-digest "${{ steps.env.outputs.digest }}")
+            if [ "${{ steps.env.outputs.drift }}" = "true" ]; then
+              env_args+=(--environment-drift)
+            fi
           fi
           env -u PYTHONPATH -u PYTHONSAFEPATH -u PPMA_LLM_API_KEY -u OPENAI_API_KEY \
             -u PPMA_LLM_BASE_URL -u OPENAI_BASE_URL -u ANTHROPIC_API_KEY \

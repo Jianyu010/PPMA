@@ -367,28 +367,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint capture \
-            --root "$GITHUB_WORKSPACE" \
-            --out "$RUNNER_TEMP/gui-env.json"
           env_drift=false
-          if ! uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint check \
-            --expected docs/ops/cadence-environment.json \
-            --actual "$RUNNER_TEMP/gui-env.json"; then
-            env_drift=true
-          fi
-          digest=$(uv run ${PPMA_UV_LOCK:---locked} python -c "
+          env -u PYTHONPATH -u PYTHONSAFEPATH \
+            uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint check \
+              --pinned docs/ops/gui-environment.json \
+              --root "$GITHUB_WORKSPACE" \
+              --out "$RUNNER_TEMP/gui-env.json" \
+              --github-output "$GITHUB_OUTPUT" || env_drift=true
+          digest=$(python3 -c "
           import json
           data = json.load(open('$RUNNER_TEMP/gui-env.json'))
           print(data.get('environment_digest', 'unverified'))
           ")
+          env_args=(--environment-digest "$digest")
+          if [ "$env_drift" = "true" ]; then
+            env_args+=(--environment-drift)
+          fi
           # `--gui` is what lets a `ui: web` case be selected at all: the general fake jobs
           # never pass it, so they cannot select a case whose Chromium they do not install.
           # `--lane` says this is the Nightly's GUI rehearsal of `--tier weekly` cases, never
           # the Weekly's own lane, so its receipt is not read as Weekly evidence (#2215).
           uv run ${PPMA_UV_LOCK:---locked} --group gui python -m tests.scenarios run \
             --tier weekly --lane gui-report.yml/report \
-            --environment-digest "$digest" \
-            --environment-drift "$env_drift" \
+            "${env_args[@]}" \
             --backend fake --agent fake --agent-model fake \
             --platform linux --max-calls 0 --gui --out .ppma/gui-results/scenario-runner
 

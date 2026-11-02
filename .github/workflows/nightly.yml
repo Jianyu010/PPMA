@@ -557,6 +557,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          rm -rf "$RUNNER_TEMP/preflight/tree"
           mkdir -p "$RUNNER_TEMP/preflight/tree"
           curl -sSfL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors \
             -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
@@ -579,11 +580,12 @@ jobs:
           script="$tree_dir/scripts/ci_env_fingerprint.py"
           manifest="$tree_dir/docs/ops/cadence-environment.json"
           if [ -f "$script" ] && [ -f "$manifest" ]; then
-            python3 "$script" check \
-              --pinned "$manifest" \
-              --root "$tree_dir" \
-              --out "$RUNNER_TEMP/preflight/env.json" \
-              --github-output "$GITHUB_OUTPUT"
+            env -u PYTHONPATH -u PYTHONSAFEPATH \
+              python3 "$script" check \
+                --pinned "$manifest" \
+                --root "$tree_dir" \
+                --out "$RUNNER_TEMP/preflight/env.json" \
+                --github-output "$GITHUB_OUTPUT" || true
           fi
 
       - name: Publish the stage receipt
@@ -1337,6 +1339,7 @@ jobs:
           # reserve 72 calls with their retry, and the runner refuses the set before any call
           # when a wider selection does not fit.
           SCENARIO_MAX_CALLS: ${{ vars.SCENARIO_MAX_CALLS || '120' }}
+          RUNNER_LABELS: ${{ vars.SOAK_RUNNER || '["self-hosted", "ppma-gate"]' }}
         run: |
           set -euo pipefail
           # The soak's model: SOAK_MODEL, else PPMA's default (a gateway model, openai only).
@@ -1359,17 +1362,16 @@ jobs:
           esac
           last_green=$(cat "$RUNNER_TEMP/scenarios/last-green-sha.txt" 2>/dev/null || true)
           # Fingerprint on the actual execution runner (#2098 F21, F22)
-          env_digest=""
           env_drift=false
-          if uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint capture \
-              --root "$GITHUB_WORKSPACE" \
-              --out "$RUNNER_TEMP/scenarios/env.json" 2>/dev/null; then
-            if ! uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint check \
-                --expected docs/ops/cadence-environment.json \
-                --actual "$RUNNER_TEMP/scenarios/env.json" 2>/dev/null; then
-              env_drift=true
-            fi
-            env_digest=$(uv run ${PPMA_UV_LOCK:---locked} python -c "
+          env_digest=""
+          if [ -f "scripts/ci_env_fingerprint.py" ] && [ -f "docs/ops/cadence-environment.json" ]; then
+            env -u PYTHONPATH -u PYTHONSAFEPATH \
+              uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint check \
+                --pinned docs/ops/cadence-environment.json \
+                --root "$GITHUB_WORKSPACE" \
+                --out "$RUNNER_TEMP/scenarios/env.json" \
+                --github-output "$RUNNER_TEMP/scenarios/env.out" || env_drift=true
+            env_digest=$(python3 -c "
             import json
             data = json.load(open('$RUNNER_TEMP/scenarios/env.json'))
             print(data.get('environment_digest', 'unverified'))

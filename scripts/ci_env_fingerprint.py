@@ -239,7 +239,9 @@ def capture_fingerprint(
         },
         "capacity": get_capacity(root_path),
     }
-    return cast(dict[str, Any], sanitize_value(raw_env))
+    sanitized = cast(dict[str, Any], sanitize_value(raw_env))
+    sanitized["environment_digest"] = environment_digest(sanitized)
+    return sanitized
 
 
 def _find_secret(obj: Any) -> str | None:
@@ -365,7 +367,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     check_p = subparsers.add_parser(
         "check", help="Capture and check environment against pinned manifest"
     )
-    check_p.add_argument("--pinned", type=Path, required=True, help="Pinned environment json")
+    check_p.add_argument(
+        "--pinned",
+        "--expected",
+        dest="pinned",
+        type=Path,
+        required=True,
+        help="Pinned environment json",
+    )
     check_p.add_argument("--out", type=Path, default=None, help="Path to write actual env.json")
     check_p.add_argument("--actual", type=Path, default=None, help="Existing actual env.json")
     check_p.add_argument("--root", type=Path, default=None, help="Repository root path")
@@ -420,6 +429,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             output_data = {
                 **actual,
+                "environment_digest": result["actual_digest"],
                 "drift_report": {
                     "drift": drift,
                     "status": result["status"],
@@ -449,7 +459,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f.write(f"digest={result['actual_digest']}\n")
                 f.write(f"status={result['status']}\n")
 
-        return 0
+        return 2 if drift else 0
 
     return 0
 

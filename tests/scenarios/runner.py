@@ -1184,6 +1184,7 @@ def run(
                     "counts": False,
                     "state": "NOT_COMPARABLE",
                     "reason": "environment_drift",
+                    "decided": decided,
                     "passes": 0,
                     "attempts": decided,
                     "hard_failures": 0,

@@ -101,6 +101,7 @@ jobs:
               "proven_nightly_sha", "proven_nightly_attempt", "checkpoint",
               "proof_manifest_sha256", "environment_digest", "created",
               "biweekly_candidate", "stable_release",
+              "rows_ran", "rows_blocked", "rows_not_configured", "rows_not_proven",
           }
 
           def valid_ref(value):
@@ -165,6 +166,15 @@ jobs:
                   or re.fullmatch(r"[0-9a-f]{64}", env_digest) is None
               ):
                   return False
+              for row_field in (
+                  "rows_ran",
+                  "rows_blocked",
+                  "rows_not_configured",
+                  "rows_not_proven",
+              ):
+                  val = report.get(row_field)
+                  if not isinstance(val, list) or any(not isinstance(x, str) for x in val):
+                      return False
               if report["created"] and (
                   checkpoint["state"] != "PASS"
                   or os.environ.get("VERIFY_OUTCOME") != "success"
@@ -221,6 +231,10 @@ jobs:
                   "created": False,
                   "biweekly_candidate": "NOT_AUTHORIZED",
                   "stable_release": "NOT_AUTHORIZED",
+                  "rows_ran": [],
+                  "rows_blocked": [],
+                  "rows_not_configured": [],
+                  "rows_not_proven": [],
               }
               target.parent.mkdir(parents=True, exist_ok=True)
               # If replacement fails, never upload the invalid original.
