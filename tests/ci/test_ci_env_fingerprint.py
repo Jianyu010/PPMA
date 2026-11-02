@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+
+import yaml  # type: ignore[import-untyped]
 
 from scripts.ci_cadence import Decision, weekly
 from scripts.ci_env_fingerprint import (
@@ -569,3 +573,46 @@ def test_cli_check_supports_expected_alias(tmp_path: Path) -> None:
 
     code = main(["check", "--expected", str(pinned_path), "--actual", str(actual_path)])
     assert code == 0
+
+
+def test_weekly_fake_old_nightly_tree_fingerprint_is_fail_closed(tmp_path: Path) -> None:
+    """A pinned Nightly predating the env module must yield unverified, not crash or PASS."""
+    workflow = Path(__file__).resolve().parents[2] / ".github/workflows/cadence-evidence.yml"
+    jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+    steps = jobs["weekly_fake"]["steps"]
+    script = next(step["run"] for step in steps if step.get("id") == "env")
+
+    # Test both missing-file directions, without invoking uv or any network/model request.
+    for name, module_exists, pin_exists in (
+        ("old-tree", False, False),
+        ("missing-module", False, True),
+        ("missing-pin", True, False),
+    ):
+        candidate = tmp_path / name
+        candidate.mkdir()
+        if module_exists:
+            (candidate / "scripts").mkdir()
+            (candidate / "scripts/ci_env_fingerprint.py").write_text("", encoding="utf-8")
+        if pin_exists:
+            (candidate / "docs/ops").mkdir(parents=True)
+            (candidate / "docs/ops/cadence-environment.json").write_text("{}", encoding="utf-8")
+        output = candidate / "github-output"
+        env = {
+            **os.environ,
+            "GITHUB_OUTPUT": str(output),
+            "RUNNER_TEMP": str(candidate),
+            "GITHUB_WORKSPACE": str(candidate),
+        }
+        result = subprocess.run(
+            ["bash", "-c", script],
+            cwd=candidate,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=20,
+        )
+        assert result.returncode == 0, result.stderr
+        lines = output.read_text(encoding="utf-8").splitlines()
+        assert "drift=true" in lines
+        assert "digest=unverified" in lines
