@@ -64,11 +64,18 @@ def secondary_failure(needs: dict[str, Any]) -> tuple[str, str] | None:
         if not job or not isinstance(job, dict):
             continue
         outputs = job.get("outputs", {})
-        row = outputs.get("row") or outputs.get("platform") or "secondary"
+        row = outputs.get("row") or outputs.get("platform")
+        if not row:
+            plan = needs.get("secondary-plan", {})
+            if isinstance(plan, dict):
+                plan_outs = plan.get("outputs", {})
+                row = plan_outs.get("row") or plan_outs.get("platform")
+        row = row or "secondary"
         state = outputs.get("state")
         reason = outputs.get("reason", "")
-        if job.get("result") != "success" or state in ("FAIL", "BLOCKED"):
-            return str(row), str(reason or state or job.get("result", "failure"))
+        res = job.get("result")
+        if res in ("failure", "timed_out") or state in ("FAIL", "BLOCKED"):
+            return str(row), str(reason or state or res or "failure")
     return None
 
 
@@ -78,8 +85,15 @@ def failed_jobs(needs: dict[str, Any]) -> list[str]:
     result: list[str] = []
     for name, job in sorted(needs.items()):
         if job.get("result") != "success":
-            if name in SECONDARY_JOBS and sec:
-                result.append(f"{name} ({sec[0]})")
+            if name in SECONDARY_JOBS:
+                state = job.get("outputs", {}).get("state")
+                is_fail = job.get("result") in ("failure", "timed_out")
+                if not is_fail and state not in ("FAIL", "BLOCKED"):
+                    continue
+                if sec:
+                    result.append(f"{name} ({sec[0]})")
+                else:
+                    result.append(name)
             else:
                 result.append(name)
     return result

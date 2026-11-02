@@ -8,6 +8,8 @@ blocking, and weekly checkpoint row accounting.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
@@ -16,7 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from scripts import ci_cadence, ci_cadence_checkpoint, ci_nightly
+from scripts import ci_cadence, ci_cadence_checkpoint, ci_nightly, ci_release_evidence
 
 
 @pytest.fixture
@@ -512,3 +514,134 @@ def test_release_evidence_integration_through_ci_release() -> None:
     decision = ci_release.evidence_decision(frozen, evidence_fn)
     assert decision.state == "FAIL"
     assert "secondary row failed during candidate cycle: macos-row" in decision.reason
+
+
+def test_skipped_secondary_run_does_not_fail_night() -> None:
+    # Secondary-run is skipped when not CONFIGURED (#2102 F11)
+    needs = {
+        "check": {"result": "success"},
+        "soak": {"result": "success"},
+        "live": {"result": "success"},
+        "secondary-plan": {
+            "result": "success",
+            "outputs": {"state": "NOT_CONFIGURED", "row": "", "reason": "no secondary rows"},
+        },
+        "secondary-run": {"result": "skipped"},
+    }
+    assert not ci_nightly.red_night(needs)
+    assert ci_nightly.failed_jobs(needs) == []
+    assert ci_nightly.secondary_failure(needs) is None
+
+
+def test_secondary_failure_names_row_from_plan_if_run_outputs_empty() -> None:
+    # Secondary-run failed and has empty outputs; fallback to plan (#2102 F12)
+    needs = {
+        "check": {"result": "success"},
+        "secondary-plan": {
+            "result": "success",
+            "outputs": {"state": "CONFIGURED", "row": "macos-row", "platform": "macos"},
+        },
+        "secondary-run": {"result": "failure", "outputs": {}},
+    }
+    sec = ci_nightly.secondary_failure(needs)
+    assert sec is not None
+    assert sec[0] == "macos-row"
+    failed = ci_nightly.failed_jobs(needs)
+    assert "secondary-run (macos-row)" in failed
+
+
+def test_collect_secondary_receipts_accepts_failed_nightly_runs() -> None:
+    # A nightly whose secondary-run failed concludes failure (#2102 F2)
+    sha = "e" * 40
+    run_meta = {
+        "id": 12345,
+        "head_branch": "main",
+        "head_sha": sha,
+        "status": "completed",
+        "conclusion": "failure",
+        "path": ".github/workflows/nightly.yml",
+        "event": "schedule",
+        "repository": {"full_name": "Jianyu010/PPMA", "id": 1},
+        "head_repository": {"full_name": "Jianyu010/PPMA", "id": 1},
+    }
+    artifact = {
+        "name": f"secondary-evidence-{sha}-macos-12345-1",
+        "archive_download_url": "https://example.com/art.zip",
+        "digest": "sha256:" + "a" * 64,
+        "workflow_run": {
+            "id": 12345,
+            "head_branch": "main",
+            "head_sha": sha,
+            "repository_id": 1,
+            "head_repository_id": 1,
+        },
+    }
+    receipt_data = {
+        "schema": "ppma-secondary-evidence-v1",
+        "sha": sha,
+        "platform": "macos",
+        "id": "macos-row",
+        "result": "FAIL",
+        "completed_at": "2026-11-02T10:00:00Z",
+    }
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("receipt.json", json.dumps(receipt_data))
+    payload = buf.getvalue()
+    claimed_digest = "sha256:" + hashlib.sha256(payload).hexdigest()
+    artifact["digest"] = claimed_digest
+
+    res = ci_release_evidence.collect_secondary_receipts(
+        frozen_sha=sha,
+        listed=[artifact],
+        fetch=lambda _url: payload,
+        run_metadata=lambda _rid: run_meta,
+    )
+    assert len(res) == 1
+    assert res[0]["id"] == "macos-row"
+    assert res[0]["result"] == "FAIL"
+
+
+def test_checkpoint_accounting_with_blocked_checkpoint() -> None:
+    # Row accounting derived even when checkpoint is blocked (#2102 F3, F13)
+    gh = MagicMock()
+    # Mock contents API call: no double repo prefix
+    gh.call.return_value = {
+        "content": base64.b64encode(
+            json.dumps(
+                {
+                    "schema": "ppma-cadence-rotation-v1",
+                    "min_frequency": 2,
+                    "rows": [
+                        {
+                            "id": "linux-row",
+                            "platform": "linux",
+                            "primary": True,
+                            "runner": ["linux"],
+                        },
+                        {"id": "macos-row", "platform": "macos", "runner": ["macos-14"]},
+                    ],
+                }
+            ).encode("utf-8")
+        ).decode("utf-8")
+    }
+    sec_ev = [
+        {"id": "macos-row", "platform": "macos", "result": "PASS"},
+    ]
+    res = ci_cadence_checkpoint.advance(
+        gh,
+        lambda _aid: b"",
+        repo="Jianyu010/PPMA",
+        run_id=999,
+        attempt=1,
+        sha="c" * 40,
+        policy_approved=False,  # BLOCKED!
+        secondary_evidence=sec_ev,
+    )
+    assert res["checkpoint"]["state"] == "BLOCKED"
+    assert "linux" in res["rows_ran"]
+    assert "macos-row" in res["rows_ran"]
+    assert "windows" in res["rows_not_configured"]

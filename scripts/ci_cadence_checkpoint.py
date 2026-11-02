@@ -15,6 +15,7 @@ A release-week Tuesday runs the biweekly lane instead of Weekly
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
@@ -113,6 +114,82 @@ class _PostCounter:
         return self._gh.call(method, path, *args)
 
 
+def _artifact_bytes(gh: Any, url: str) -> bytes:
+    import urllib.request
+
+    req = urllib.request.Request(url)
+    req.add_header("Authorization", f"Bearer {gh.token}")
+    req.add_header("Accept", "application/vnd.github+json")
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        return bytes(resp.read())
+
+
+def _row_accounting(
+    gh: Any,
+    candidate: str | None,
+    secondary_evidence: Sequence[Mapping[str, Any]] | None,
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    cfg_text: str | None = None
+    if candidate and SHA.fullmatch(candidate):
+        try:
+            remote_cfg = gh.call(
+                "GET",
+                f"/contents/docs/ops/cadence-rotation.json?ref={candidate}",
+            )
+            if isinstance(remote_cfg, dict) and "content" in remote_cfg:
+                import base64
+
+                cfg_text = base64.b64decode(remote_cfg["content"]).decode("utf-8")
+        except (KeyError, ValueError, OSError):
+            pass
+
+    if cfg_text is None:
+        rotation_file = Path("docs/ops/cadence-rotation.json")
+        if rotation_file.is_file():
+            with contextlib.suppress(OSError):
+                cfg_text = rotation_file.read_text(encoding="utf-8")
+
+    rows_ran: list[str] = ["linux"]
+    rows_blocked: list[str] = []
+    rows_not_configured: list[str] = list(STANDARD_SECONDARY_PLATFORMS)
+    rows_not_proven: list[str] = []
+
+    if cfg_text:
+        try:
+            cfg = json.loads(cfg_text)
+            val = validate_rotation_config(cfg)
+            configured_platforms = {r["platform"] for r in val["rows"]}
+            rows_not_configured = [
+                p for p in STANDARD_SECONDARY_PLATFORMS if p not in configured_platforms
+            ]
+            for r in val["rows"]:
+                if r.get("primary"):
+                    continue
+                if not r.get("runner"):
+                    rows_blocked.append(r["id"])
+                    rows_not_proven.append(r["id"])
+                else:
+                    rows_not_proven.append(r["id"])
+        except (ValueError, KeyError):
+            pass
+
+    if secondary_evidence is not None:
+        for item in secondary_evidence:
+            row_id = str(item.get("id") or item.get("platform") or "unknown")
+            if item.get("result") == "PASS":
+                if row_id not in rows_ran:
+                    rows_ran.append(row_id)
+                if row_id in rows_not_proven:
+                    rows_not_proven.remove(row_id)
+            else:
+                if row_id not in rows_not_proven:
+                    rows_not_proven.append(row_id)
+                if item.get("result") == "BLOCKED" and row_id not in rows_blocked:
+                    rows_blocked.append(row_id)
+
+    return rows_ran, rows_blocked, rows_not_configured, rows_not_proven
+
+
 def advance(
     gh: Any,
     download: Callable[[int], bytes],
@@ -139,6 +216,13 @@ def advance(
         "biweekly_candidate": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
     }
+    rows_ran, rows_blocked, rows_not_configured, rows_not_proven = _row_accounting(
+        gh, sha, secondary_evidence
+    )
+    result["rows_ran"] = rows_ran
+    result["rows_blocked"] = rows_blocked
+    result["rows_not_configured"] = rows_not_configured
+    result["rows_not_proven"] = rows_not_proven
 
     def block(reason: str, *, state: str = "BLOCKED") -> dict[str, Any]:
         # Every reason is bounded here so the receipt always fits its upload shape.
@@ -289,67 +373,14 @@ def advance(
         "reason": _flat(checkpoint.reason),
         "ref": proof.planned_ref,
     }
-    # Derive platform row accounting from rotation config and execution evidence (#2102)
-    cfg_text: str | None = None
-    try:
-        remote_cfg = gh.call(
-            "GET",
-            f"/repos/{repo}/contents/docs/ops/cadence-rotation.json?ref={candidate}",
+    if candidate != sha:
+        rows_ran, rows_blocked, rows_not_configured, rows_not_proven = _row_accounting(
+            gh, candidate, secondary_evidence
         )
-        if isinstance(remote_cfg, dict) and "content" in remote_cfg:
-            import base64
-
-            cfg_text = base64.b64decode(remote_cfg["content"]).decode("utf-8")
-    except Exception:
-        pass
-
-    if cfg_text is None:
-        rotation_file = Path("docs/ops/cadence-rotation.json")
-        if rotation_file.is_file():
-            cfg_text = rotation_file.read_text(encoding="utf-8")
-
-    rows_ran: list[str] = ["linux"]
-    rows_blocked: list[str] = []
-    rows_not_configured: list[str] = list(STANDARD_SECONDARY_PLATFORMS)
-    rows_not_proven: list[str] = []
-
-    if cfg_text:
-        try:
-            cfg = json.loads(cfg_text)
-            val = validate_rotation_config(cfg)
-            configured_platforms = {r["platform"] for r in val["rows"]}
-            rows_not_configured = [
-                p for p in STANDARD_SECONDARY_PLATFORMS if p not in configured_platforms
-            ]
-            for r in val["rows"]:
-                if r.get("primary"):
-                    continue
-                if not r.get("runner"):
-                    rows_blocked.append(r["id"])
-                    rows_not_proven.append(r["id"])
-                else:
-                    rows_not_proven.append(r["id"])
-        except Exception:
-            pass
-
-    if secondary_evidence is not None:
-        for item in secondary_evidence:
-            row_id = str(item.get("id") or item.get("platform") or "unknown")
-            if item.get("result") == "PASS":
-                if row_id not in rows_ran:
-                    rows_ran.append(row_id)
-                if row_id in rows_not_proven:
-                    rows_not_proven.remove(row_id)
-            else:
-                if row_id not in rows_not_proven:
-                    rows_not_proven.append(row_id)
-                if item.get("result") == "BLOCKED" and row_id not in rows_blocked:
-                    rows_blocked.append(row_id)
-
-    result["rows_ran"] = rows_ran
-    result["rows_blocked"] = rows_blocked
-    result["rows_not_configured"] = rows_not_configured
-    result["rows_not_proven"] = rows_not_proven
+        result["rows_ran"] = rows_ran
+        result["rows_blocked"] = rows_blocked
+        result["rows_not_configured"] = rows_not_configured
+        result["rows_not_proven"] = rows_not_proven
     return result
 
 
@@ -405,14 +436,29 @@ def main() -> int:
     token, repo = os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY", "")
     if not token:
         raise SystemExit("BLOCKED: missing GitHub token")
+    gh = GitHub(repo, token)
+    secondary_evidence: list[dict[str, Any]] = []
+    try:
+        from scripts import ci_release_evidence
+
+        listed = gh.pages("/actions/artifacts?per_page=100", key="artifacts")
+        secondary_evidence = ci_release_evidence.collect_secondary_receipts(
+            frozen_sha=args.sha,
+            listed=listed,
+            fetch=lambda url: _artifact_bytes(gh, url),
+            run_metadata=lambda run_id: gh.call("GET", f"/actions/runs/{run_id}"),
+        )
+    except Exception:
+        pass
     result = advance(
-        GitHub(repo, token),
+        gh,
         lambda artifact_id: download_artifact(repo, token, artifact_id),
         repo=repo,
         run_id=args.run_id,
         attempt=args.attempt,
         sha=args.sha,
         policy_approved=args.policy_approved,
+        secondary_evidence=secondary_evidence,
     )
     write_proof_atomic(args.out, result)
     print(summary(result))

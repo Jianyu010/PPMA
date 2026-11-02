@@ -231,6 +231,7 @@ jobs:
     outputs:
       row: ${{ steps.rotate.outputs.row }}
       platform: ${{ steps.rotate.outputs.platform }}
+      backend: ${{ steps.rotate.outputs.backend }}
       state: ${{ steps.rotate.outputs.state }}
       reason: ${{ steps.rotate.outputs.reason }}
       runner: ${{ steps.rotate.outputs.runner }}
@@ -282,6 +283,38 @@ jobs:
             exit 1
           fi
 
+      - name: Stage blocked secondary platform receipt
+        if: ${{ always() && steps.rotate.outputs.state == 'BLOCKED' }}
+        env:
+          PLATFORM: ${{ steps.rotate.outputs.platform }}
+          ROW: ${{ steps.rotate.outputs.row }}
+          REASON: ${{ steps.rotate.outputs.reason }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/secondary-evidence"
+          python3 -c "
+          import json, os
+          from datetime import datetime, UTC
+          receipt = {
+              'schema': 'ppma-secondary-evidence-v1',
+              'sha': os.environ['GITHUB_SHA'],
+              'platform': os.environ['PLATFORM'],
+              'id': os.environ['ROW'],
+              'result': 'BLOCKED',
+              'reason': os.environ['REASON'],
+              'completed_at': datetime.now(UTC).isoformat(),
+          }
+          with open('$RUNNER_TEMP/secondary-evidence/receipt.json', 'w') as f:
+              json.dump(receipt, f, indent=2)
+          "
+
+      - name: Upload blocked secondary execution evidence
+        if: ${{ always() && steps.rotate.outputs.state == 'BLOCKED' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: secondary-evidence-${{ github.sha }}-${{ steps.rotate.outputs.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/secondary-evidence/receipt.json
+          retention-days: 30
+
   secondary-run:
     needs: [secondary-plan]
     if: ${{ !cancelled() && needs.secondary-plan.result == 'success' && needs.secondary-plan.outputs.state == 'CONFIGURED' }}
@@ -292,6 +325,12 @@ jobs:
     defaults:
       run:
         shell: bash
+    outputs:
+      row: ${{ needs.secondary-plan.outputs.row }}
+      platform: ${{ needs.secondary-plan.outputs.platform }}
+      backend: ${{ needs.secondary-plan.outputs.backend }}
+      state: ${{ steps.outcome.outputs.state }}
+      reason: ${{ steps.outcome.outputs.reason }}
     steps:
       - name: Fetch the exact candidate (API archive, no git)
         env:
@@ -311,9 +350,15 @@ jobs:
       - name: Execute secondary platform check
         env:
           PLATFORM: ${{ needs.secondary-plan.outputs.platform }}
+          BACKEND: ${{ needs.secondary-plan.outputs.backend || 'fake' }}
+          ROW: ${{ needs.secondary-plan.outputs.row }}
         run: |
-          uv run ${PPMA_UV_LOCK:---locked} pytest tests/scenarios/ -k "not live" --durations=10
+          set -euo pipefail
+          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios check
+          uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
+            --tier nightly --platform "$PLATFORM" --backend "$BACKEND" --max-calls 0
       - name: Stage secondary platform execution receipt
+        id: outcome
         if: ${{ always() }}
         env:
           PLATFORM: ${{ needs.secondary-plan.outputs.platform }}
@@ -321,6 +366,12 @@ jobs:
           STATUS: ${{ job.status }}
         run: |
           mkdir -p "$RUNNER_TEMP/secondary-evidence"
+          state="FAIL"
+          if [ "$STATUS" = "success" ]; then
+            state="PASS"
+          fi
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "reason=$STATUS" >> "$GITHUB_OUTPUT"
           python3 -c "
           import json, os
           from datetime import datetime, UTC
@@ -340,7 +391,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: secondary-evidence-${{ github.sha }}-${{ needs.secondary-plan.outputs.platform }}
+          name: secondary-evidence-${{ github.sha }}-${{ needs.secondary-plan.outputs.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/secondary-evidence/receipt.json
           retention-days: 30
 
