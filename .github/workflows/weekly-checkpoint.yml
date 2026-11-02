@@ -186,11 +186,12 @@ jobs:
                       # Strong provider segments remain detectable anywhere.
                       # Ambiguous sk-live/sk-test values are suspicious after
                       # a word boundary or an unknown label (10+ chars).
-                      # Exempt only disk/task words at a word boundary; never
-                      # exempt unrelated labels merely ending in di/ta.
+                      # Exempt disk/task only when di/ta starts a label
+                      # (start, "-" or "_"); Python's word boundary excludes "_".
+                      # Never exempt medisk/datask or arbitrary prefixes.
                       r"sk[-_](?:proj|ant|svcacct|admin)[-_][a-z0-9_-]{20,}|"
                       r"(?<![a-z0-9])sk[-_](?:live|test)[-_][a-z0-9_-]{10,}|"
-                      r"(?<!\bdi)(?<!\bta)sk[-_](?:live|test)[-_][a-z0-9_-]{10,}|"
+                      r"(?<!(?<![a-z0-9])di)(?<!(?<![a-z0-9])ta)sk[-_](?:live|test)[-_][a-z0-9_-]{10,}|"
                       r"(?<![a-z0-9])sk[-_][a-z0-9_-]{20,}|[0-9a-f]{40,})",
                       value,
                   ) is None
