@@ -100,8 +100,10 @@ jobs:
           fields = {
               "schema_version", "mode", "source_run_id", "source_attempt", "source_sha",
               "candidate_sha", "release_friday", "candidate", "manifest_sha256", "created",
-              "stable_release",
+              "created_ambiguous", "ref_posts_attempted", "ref_posts_acknowledged",
+              "ref_posts_rejected_4xx", "ref_posts_rejected_422", "stable_release",
           }
+          optional_fields = {"attempted_candidate_ref"}
 
           def valid_ref(value):
               # A candidate ref is only acceptable if the date it names is a real calendar day.
@@ -122,7 +124,9 @@ jobs:
               return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
           def trustworthy_shape(report):
-              if not isinstance(report, dict) or set(report) != fields:
+              if not isinstance(report, dict) or set(report) not in (
+                  fields, fields | optional_fields
+              ):
                   return False
               candidate = report["candidate"]
               if (
@@ -133,7 +137,9 @@ jobs:
                   or type(report["source_attempt"]) is not int
                   or report["source_attempt"] != attempt
                   or report["source_sha"] != sha
+                  or report["mode"] != "create-only biweekly candidate freeze; no release authorization"
                   or type(report["created"]) is not bool
+                  or type(report["created_ambiguous"]) is not bool
                   or report["stable_release"] != "NOT_AUTHORIZED"
                   or not isinstance(candidate, dict)
                   or set(candidate) != {"state", "reason", "ref"}
@@ -157,20 +163,50 @@ jobs:
                   return False
               if report["manifest_sha256"] is not None and not digest(report["manifest_sha256"]):
                   return False
-              if report["created"] and (
-                  candidate["state"] != "PASS" or candidate["ref"] is None
+              # The writer's audit counters are independent of its final verdict:
+              # a confirmed POST can be followed by a failed verification read.
+              counters = (
+                  report["ref_posts_attempted"],
+                  report["ref_posts_acknowledged"],
+                  report["ref_posts_rejected_4xx"],
+                  report["ref_posts_rejected_422"],
+              )
+              if any(type(n) is not int or n < 0 or n > 1 for n in counters):
+                  return False
+              attempted, acknowledged, rejected, rejected_422 = counters
+              if acknowledged + rejected > attempted or rejected_422 > rejected:
+                  return False
+              if report["created"] != (acknowledged > 0):
+                  return False
+              if report["created_ambiguous"] != (attempted > acknowledged + rejected):
+                  return False
+              if ("attempted_candidate_ref" in report) != (attempted > 0):
+                  return False
+              if attempted and (
+                  not valid_ref(report["attempted_candidate_ref"])
+                  or report["candidate_sha"] is None
+                  or report["release_friday"] is None
               ):
                   return False
-              # A PASS always names the ref, the SHA and the frozen manifest it recorded.
+              if candidate["state"] != "PASS" and candidate["ref"] is not None:
+                  return False
+              # PASS requires a verified ref and manifest. An idempotent existing-ref
+              # PASS may have zero POSTs; an attempted POST must be acknowledged
+              # for this exact ref, never ambiguous or definitively rejected.
               if candidate["state"] == "PASS" and (
                   candidate["ref"] is None
                   or report["candidate_sha"] is None
                   or report["manifest_sha256"] is None
+                  or (attempted > 0 and (
+                      acknowledged != 1
+                      or report["attempted_candidate_ref"] != candidate["ref"]
+                  ))
               ):
                   return False
               # A Weekly Tuesday freezes nothing: no SHA, no ref, no manifest, no write.
               if candidate["state"] == "SKIPPED" and (
                   report["created"]
+                  or attempted
                   or candidate["ref"] is not None
                   or report["candidate_sha"] is not None
                   or report["manifest_sha256"] is not None
@@ -205,6 +241,11 @@ jobs:
                   },
                   "manifest_sha256": None,
                   "created": False,
+                  "created_ambiguous": False,
+                  "ref_posts_attempted": 0,
+                  "ref_posts_acknowledged": 0,
+                  "ref_posts_rejected_4xx": 0,
+                  "ref_posts_rejected_422": 0,
                   "stable_release": "NOT_AUTHORIZED",
               }
               target.parent.mkdir(parents=True, exist_ok=True)

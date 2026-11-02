@@ -131,6 +131,7 @@ jobs:
                   or type(report["source_attempt"]) is not int
                   or report["source_attempt"] != attempt
                   or report["source_sha"] != sha
+                  or report["mode"] != "create-only Weekly rollback checkpoint; no release authorization"
                   or type(report["created"]) is not bool
                   or report["biweekly_candidate"] != "NOT_AUTHORIZED"
                   or report["stable_release"] != "NOT_AUTHORIZED"
@@ -173,7 +174,15 @@ jobs:
                   "rows_not_proven",
               ):
                   val = report.get(row_field)
-                  if not isinstance(val, list) or any(not isinstance(x, str) for x in val):
+                  if (
+                      not isinstance(val, list)
+                      or len(val) > 64
+                      or any(
+                          not isinstance(x, str)
+                          or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/ -]{0,99}", x) is None
+                          for x in val
+                      )
+                  ):
                       return False
               if report["created"] and (
                   checkpoint["state"] != "PASS"
