@@ -258,9 +258,11 @@ def requests_answered(seen: Observation) -> Check:
     """
     decided = ledger.decided(seen.ledger)
     commands = _kind(seen, "command")
-    reply_decisions = {entry.get("decision_id"): entry
-                       for entry in _kind(seen, "decision")
-                       if isinstance(entry.get("decision_id"), str)}
+    reply_decisions = {
+        entry.get("decision_id"): entry
+        for entry in _kind(seen, "decision")
+        if isinstance(entry.get("decision_id"), str)
+    }
     missing = []
     for entry in ledger.app_events(seen.ledger):
         if entry.get("type") != "user.request":
@@ -277,13 +279,15 @@ def requests_answered(seen: Observation) -> Check:
             and item.get("status") == "delivered"
             and item.get("request_id") == entry.get("message_id")
             and item.get("app") == entry.get("source_app")
-            and isinstance(item.get("body"), str) and bool(item["body"].strip())
+            and isinstance(item.get("body"), str)
+            and bool(item["body"].strip())
             and isinstance(item.get("decision_id"), str)
             and isinstance(reply_decisions.get(item.get("decision_id")), dict)
             and isinstance(reply_decisions[item["decision_id"]].get("cursor"), int)
             and isinstance(entry.get("cursor"), int)
             and reply_decisions[item["decision_id"]]["cursor"] > entry["cursor"]
-            for item in seen.feed if isinstance(item, dict)
+            for item in seen.feed
+            if isinstance(item, dict)
         )
         if not later and not any(decision.get("command_ids") for decision in own) and not reply:
             missing.append(

@@ -160,17 +160,30 @@ def test_a_user_request_needs_a_command_to_its_app() -> None:
 
 def test_exact_delivered_conversation_answer_completes_a_request_without_a_command() -> None:
     seen = _healthy()
-    seen.ledger += [_event(10, "r1", "user.request", text="Saturday?"),
-                    {**_decision(11, "r1"), "decision_id": "reply-decision"}]
-    reply = {"kind": "answer", "app": "diet", "request_id": "r1",
-             "decision_id": "reply-decision", "status": "delivered",
-             "body": "Please clarify what Saturday involves."}
+    seen.ledger += [
+        _event(10, "r1", "user.request", text="Saturday?"),
+        {**_decision(11, "r1"), "decision_id": "reply-decision"},
+    ]
+    reply = {
+        "kind": "answer",
+        "app": "diet",
+        "request_id": "r1",
+        "decision_id": "reply-decision",
+        "status": "delivered",
+        "body": "Please clarify what Saturday involves.",
+    }
     seen.feed = [reply]
     assert _failed(seen) == {}
 
-    for edit in ({"status": "pending"}, {"request_id": "other"}, {"app": "mail"},
-                 {"decision_id": "missing"}, {"decision_id": []}, {"kind": "request"},
-                 {"body": ""}):
+    for edit in (
+        {"status": "pending"},
+        {"request_id": "other"},
+        {"app": "mail"},
+        {"decision_id": "missing"},
+        {"decision_id": []},
+        {"kind": "request"},
+        {"body": ""},
+    ):
         seen.feed = [{**reply, **edit}]
         assert "requests_answered" in _failed(seen), edit
     seen.feed = [reply]

@@ -218,14 +218,24 @@ def test_a_request_with_no_command_fails_requests_answered(tmp_path: Path) -> No
 
 
 def test_a_converse_reply_is_pinned_to_the_original_request_and_decision(tmp_path: Path) -> None:
-    entries = [*_ledger(), _event(10, "r1", "user.request"),
-               {**_decision(11, "r1"), "decision_id": "d1"}]
-    answer = {"kind": "answer", "status": "delivered", "app": "diet",
-              "request_id": "r1", "decision_id": "d1", "body": "Tell me what you mean."}
+    entries = [
+        *_ledger(),
+        _event(10, "r1", "user.request"),
+        {**_decision(11, "r1"), "decision_id": "d1"},
+    ]
+    answer = {
+        "kind": "answer",
+        "status": "delivered",
+        "app": "diet",
+        "request_id": "r1",
+        "decision_id": "d1",
+        "body": "Tell me what you mean.",
+    }
     assert assess(_attempt(tmp_path, ledger=entries, feed=[answer])).decided["requests_answered"]
     for edit in ({"request_id": "r2"}, {"decision_id": "other"}, {"status": "pending"}):
-        assert not assess(_attempt(tmp_path, ledger=entries,
-                                   feed=[{**answer, **edit}])).decided["requests_answered"]
+        assert not assess(_attempt(tmp_path, ledger=entries, feed=[{**answer, **edit}])).decided[
+            "requests_answered"
+        ]
 
 
 def test_a_status_without_the_cap_block_leaves_within_cap_unverified(tmp_path: Path) -> None:
