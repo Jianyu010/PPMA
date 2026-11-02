@@ -68,9 +68,20 @@ steps:
   - gui: {action: expect, role: slider, name: {en: "How proactive PPMA is", zh: "PPMA 的主动程度"}}
   - gui: {action: expect, role: button, name: {en: Balanced, zh: 适中}}
   - gui: {action: expect, role: textbox, name: {en: "Quiet hours start", zh: "安静时段开始"}}
+  - gui: {action: expect, role: textbox, name: {en: "Quiet hours end", zh: "安静时段结束"}}
   - gui: {action: expect, role: spinbutton, name: {en: "Daily interruption limit", zh: "每日打扰上限"}}
+  - gui: {action: expect, role: button, name: {en: "Save and pin", zh: "保存并固定"}}
   # A preset commits at once (the dial's own PUT); the route must then report the stop it named.
   - gui: {action: click, role: button, name: {en: Eager, zh: 全力}}
+  # The dial's own PUT redraws this page, including the interruption form underneath it, so
+  # settle before filling or the values could be written into nodes that are about to vanish.
+  - wait: settled
+  # The interruption form is a second owner route (#1105): "Save and pin" must persist quiet
+  # hours and the daily cap, not only redraw its own message.
+  - gui: {action: fill, role: textbox, name: {en: "Quiet hours start", zh: "安静时段开始"}, value: "21:30"}
+  - gui: {action: fill, role: textbox, name: {en: "Quiet hours end", zh: "安静时段结束"}, value: "06:30"}
+  - gui: {action: fill, role: spinbutton, name: {en: "Daily interruption limit", zh: "每日打扰上限"}, value: "7"}
+  - gui: {action: click, role: button, name: {en: "Save and pin", zh: "保存并固定"}}
   - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
   # Backup and export: the export control and its unencrypted-copy warning live here.
   - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
@@ -110,5 +121,11 @@ predicates:
   - local: {route: timezone, path: source, value: pinned}
   - local: {route: timezone, path: zone, value: "Asia/Shanghai"}
   - local: {route: proactivity, path: level, value: eager}
+  # The interruption pins the Proactivity page's own form saved, read back from the same route
+  # it renders: the quiet-hours window and the daily cap it was told to keep.
+  - local: {route: interruptions, path: "quiet_hours.start", value: "21:30"}
+  - local: {route: interruptions, path: "quiet_hours.end", value: "06:30"}
+  - local: {route: interruptions, path: cap, value: 7}
+  - local: {route: interruptions, path: quiet_source, value: pinned}
 source_tests: [tests/api/test_gui.py, tests/api/test_gui_auth.py, tests/scenarios/test_gui_entrypoint.py]
 entrypoint: tests/scenarios/gui_entrypoint.py::run_case

@@ -135,8 +135,10 @@ def validate_gui_step(step: Any) -> dict[str, Any]:
         raise GuiCaseError("unsupported GUI action or accessible role")
     _translated(step["name"], "accessible name")
     if action == "fill":
-        if role != "textbox" or not isinstance(step.get("value"), str):
-            raise GuiCaseError("fill requires a textbox and string value")
+        # A spinbutton is a number input with bounds: it takes text like a textbox, and the
+        # Proactivity page's daily interruption limit is the first case that has to set one.
+        if role not in ("textbox", "spinbutton") or not isinstance(step.get("value"), str):
+            raise GuiCaseError("fill requires a textbox or spinbutton and a string value")
     elif action == "select":
         # A <select> option is chosen by its visible label, the same exact text a
         # reader sees; a translated label is allowed because option text is localized.
@@ -275,8 +277,9 @@ def _validate_local_spec(spec: Any) -> tuple[str, str, Any]:
     """Accept only a fully specified ``{route, path, value}`` saved-state predicate.
 
     ``route`` is a key of :data:`shapes.LOCAL_ROUTES`, never a path: the driver can read the
-    timezone and proactivity documents and nothing else. ``path`` is a dotted walk into the
-    returned JSON, and ``value`` a scalar, ``null`` or a ``~regex`` on the text found there.
+    timezone, proactivity and interruptions documents and nothing else. ``path`` is a dotted
+    walk into the returned JSON, and ``value`` a scalar, ``null`` or a ``~regex`` on the text
+    found there.
     """
     # Imported here, not at module scope: this file is also run directly as a script, and only
     # ``main`` knows where the checked-out repository root is at that point.

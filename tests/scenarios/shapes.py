@@ -38,9 +38,14 @@ PREDICATE_KINDS = frozenset(
     }
 )
 # The only owner-local routes a GUI case may read back as saved state (#1293): the zone PPMA
-# writes times in, and how readily it acts on its own. A case names one of these keys, never a
-# path, so it cannot read any other owner route.
-LOCAL_ROUTES = {"timezone": "/_local/timezone", "proactivity": "/_local/proactivity"}
+# writes times in, how readily it acts on its own, and the interruption pins (quiet hours and
+# the daily cap) that the Proactivity page's own form saves. A case names one of these keys,
+# never a path, so it cannot read any other owner route.
+LOCAL_ROUTES = {
+    "timezone": "/_local/timezone",
+    "proactivity": "/_local/proactivity",
+    "interruptions": "/_local/interruptions",
+}
 DOTTED_PATH_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$")
 COUNT_RE = re.compile(r"^(?:>=|<=|>|<|==)?\d+$")
 

@@ -34,6 +34,7 @@ def test_strict_gui_actions_and_loopback_origin() -> None:
         {"action": "click", "selector": "#save", "name": "Save"},
         {"action": "click", "role": "button", "name": ""},
         {"action": "fill", "role": "button", "name": "Save", "value": "x"},
+        {"action": "fill", "role": "slider", "name": "How proactive PPMA is", "value": "3"},
         {"action": "expect", "role": "heading", "name": "X", "value": "x"},
         {"action": "select", "role": "button", "name": "Save", "value": "x"},
         {"action": "select", "role": "combobox", "name": "Backend"},
@@ -99,6 +100,29 @@ def test_accessible_control_interactions_do_not_require_chromium() -> None:
     )
     _perform(page, {"action": "check", "role": "radio", "name": "English"})
     _perform(page, {"action": "expect", "role": "button", "name": "Settings"})
+
+
+def test_a_spinbutton_takes_fill_text() -> None:
+    """The Proactivity page's daily limit is a bounded number input, filled like a textbox."""
+
+    class Locator:
+        def fill(self, value: str, *, timeout: int) -> None:
+            assert (value, timeout) == ("7", 10_000)
+
+    class Page:
+        def get_by_role(self, role: str, *, name: str, exact: bool) -> Locator:
+            assert (role, name, exact) == ("spinbutton", "Daily interruption limit", True)
+            return Locator()
+
+    _perform(
+        Page(),
+        {
+            "action": "fill",
+            "role": "spinbutton",
+            "name": "Daily interruption limit",
+            "value": "7",
+        },
+    )
 
 
 def test_localized_accessible_names_are_exact() -> None:
@@ -1493,6 +1517,31 @@ def test_a_saved_state_predicate_reads_the_owner_route_back(monkeypatch: Any) ->
         "http://127.0.0.1:8765", {"route": "timezone", "path": "source", "value": "pinned"}
     )
     assert seen == ["/_local/timezone"]
+
+
+def test_the_interruption_pins_are_read_from_their_own_route(monkeypatch: Any) -> None:
+    """#1293: the Proactivity form's saves are read back from /_local/interruptions."""
+    from tests.scenarios import gui_browser
+
+    seen: list[str] = []
+
+    def fake_read(origin: str, path: str) -> dict[str, Any]:
+        assert origin == "http://127.0.0.1:8765"
+        seen.append(path)
+        return {
+            "quiet_hours": {"start": "21:30", "end": "06:30"},
+            "cap": 7,
+            "quiet_source": "pinned",
+        }
+
+    monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+    for spec in (
+        {"route": "interruptions", "path": "quiet_hours.start", "value": "21:30"},
+        {"route": "interruptions", "path": "cap", "value": 7},
+        {"route": "interruptions", "path": "quiet_source", "value": "pinned"},
+    ):
+        gui_browser._check_local("http://127.0.0.1:8765", spec)
+    assert seen == ["/_local/interruptions"] * 3
 
 
 def test_a_saved_state_predicate_names_the_value_it_found(monkeypatch: Any) -> None:
