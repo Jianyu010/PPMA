@@ -559,8 +559,9 @@ jobs:
         run: |
           rm -rf "$RUNNER_TEMP/preflight/tree"
           mkdir -p "$RUNNER_TEMP/preflight/tree"
-          curl -sSfL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors \
-            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | \
+            curl -sSfL --config - --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors \
+            -H "Accept: application/vnd.github+json" \
             -o "$RUNNER_TEMP/preflight/tree.tar.gz" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" || true
           if [ -f "$RUNNER_TEMP/preflight/tree.tar.gz" ]; then
