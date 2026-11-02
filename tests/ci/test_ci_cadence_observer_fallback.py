@@ -292,6 +292,11 @@ def test_weekly_rejects_embedded_and_other_provider_token_shapes() -> None:
         "linux-sk-proj-" + "a" * 24,
         "untrustedsk-proj-" + "a" * 24,
         "platformsk-live-" + "a" * 24,
+        "foosk-live-" + "a" * 24,
+        "freebsdsk-test-" + "a" * 24,
+        "gpusk-live-" + "a" * 24,
+        "linux-sk_test-" + "a" * 10,
+        "linux-sk_live_" + "a" * 12,
         "linuxsk-proj-" + "a" * 24,
         "row1sk_live_" + "a" * 24,
         "linuxsk-ant-api03-" + "a" * 20,
@@ -337,6 +342,8 @@ def test_weekly_does_not_mistake_disk_test_and_live_rows_for_tokens() -> None:
         "task-live-runner-01",
         "disk-test-unit-suite-2026-11-03",
         "disk-live-runner-image-2026",
+        "task-live-runner-2026-11-03",
+        "disk-test-unit-suite-2026-11-03-long",
     ):
         report = weekly_receipt()
         report["rows_ran"] = [row_id]
