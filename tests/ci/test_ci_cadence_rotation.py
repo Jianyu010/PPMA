@@ -629,7 +629,7 @@ def test_checkpoint_accounting_with_blocked_checkpoint() -> None:
         ).decode("utf-8")
     }
     sec_ev = [
-        {"id": "macos-row", "platform": "macos", "result": "PASS"},
+        {"id": "macos-row", "platform": "macos", "result": "PASS", "sha": "c" * 40},
     ]
     res = ci_cadence_checkpoint.advance(
         gh,

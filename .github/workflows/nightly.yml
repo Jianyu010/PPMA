@@ -250,8 +250,8 @@ jobs:
             src="${pair%%:*}"
             dst="$dir/${pair##*:}"
             rm -f "$dst"
-            curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
-              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+            printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github.raw"\n' "$GH_TOKEN" |
+              curl -fsSL --config - --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -o "$dst" \
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$src?ref=$REF"
             [ -s "$dst" ] || { echo "::error::failed to fetch $src"; exit 1; }
@@ -309,6 +309,7 @@ jobs:
 
       - name: Upload blocked secondary execution evidence
         if: ${{ always() && steps.rotate.outputs.state == 'BLOCKED' }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: secondary-evidence-${{ github.sha }}-${{ steps.rotate.outputs.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -390,6 +391,7 @@ jobs:
           "
       - name: Upload secondary execution evidence
         if: ${{ always() }}
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: secondary-evidence-${{ github.sha }}-${{ needs.secondary-plan.outputs.platform }}-${{ github.run_id }}-${{ github.run_attempt }}

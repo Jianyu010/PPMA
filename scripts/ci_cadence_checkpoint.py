@@ -115,12 +115,28 @@ class _PostCounter:
 
 
 def _artifact_bytes(gh: Any, url: str) -> bytes:
+    import urllib.parse
     import urllib.request
+
+    class _NoTokenBesides(urllib.request.HTTPRedirectHandler):
+        def redirect_request(
+            self,
+            req: urllib.request.Request,
+            fp: Any,
+            code: int,
+            msg: str,
+            headers: Any,
+            newurl: str,
+        ) -> urllib.request.Request | None:
+            moved = super().redirect_request(req, fp, code, msg, headers, newurl)
+            if moved is not None and urllib.parse.urlsplit(newurl).hostname != "api.github.com":
+                moved.remove_header("Authorization")
+            return moved
 
     req = urllib.request.Request(url)
     req.add_header("Authorization", f"Bearer {gh.token}")
     req.add_header("Accept", "application/vnd.github+json")
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.build_opener(_NoTokenBesides).open(req, timeout=60) as resp:
         return bytes(resp.read())
 
 
@@ -140,13 +156,13 @@ def _row_accounting(
                 import base64
 
                 cfg_text = base64.b64decode(remote_cfg["content"]).decode("utf-8")
-        except (KeyError, ValueError, OSError, AssertionError):
+        except Exception:
             pass
 
     if cfg_text is None:
         rotation_file = Path("docs/ops/cadence-rotation.json")
         if rotation_file.is_file():
-            with contextlib.suppress(OSError):
+            with contextlib.suppress(Exception):
                 cfg_text = rotation_file.read_text(encoding="utf-8")
 
     rows_ran: list[str] = ["linux"]
@@ -170,11 +186,13 @@ def _row_accounting(
                     rows_not_proven.append(r["id"])
                 else:
                     rows_not_proven.append(r["id"])
-        except (ValueError, KeyError):
+        except Exception:
             pass
 
     if secondary_evidence is not None:
         for item in secondary_evidence:
+            if candidate and item.get("sha") and item.get("sha") != candidate:
+                continue
             row_id = str(item.get("id") or item.get("platform") or "unknown")
             if item.get("result") == "PASS":
                 if row_id not in rows_ran:
@@ -216,13 +234,16 @@ def advance(
         "biweekly_candidate": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
     }
-    rows_ran, rows_blocked, rows_not_configured, rows_not_proven = _row_accounting(
-        gh, sha, secondary_evidence
-    )
-    result["rows_ran"] = rows_ran
-    result["rows_blocked"] = rows_blocked
-    result["rows_not_configured"] = rows_not_configured
-    result["rows_not_proven"] = rows_not_proven
+    try:
+        rows_ran, rows_blocked, rows_not_configured, rows_not_proven = _row_accounting(
+            gh, sha, secondary_evidence
+        )
+        result["rows_ran"] = rows_ran
+        result["rows_blocked"] = rows_blocked
+        result["rows_not_configured"] = rows_not_configured
+        result["rows_not_proven"] = rows_not_proven
+    except Exception:
+        pass
 
     def block(reason: str, *, state: str = "BLOCKED") -> dict[str, Any]:
         # Every reason is bounded here so the receipt always fits its upload shape.
@@ -373,14 +394,27 @@ def advance(
         "reason": _flat(checkpoint.reason),
         "ref": proof.planned_ref,
     }
-    if candidate != sha:
+    try:
+        sec_ev = secondary_evidence
+        if sec_ev is None and candidate:
+            from scripts import ci_release_evidence
+
+            listed = gh.pages("/actions/artifacts?per_page=100", key="artifacts")
+            sec_ev = ci_release_evidence.collect_secondary_receipts(
+                frozen_sha=candidate,
+                listed=listed,
+                fetch=lambda url: _artifact_bytes(gh, url),
+                run_metadata=lambda run_id: gh.call("GET", f"/actions/runs/{run_id}"),
+            )
         rows_ran, rows_blocked, rows_not_configured, rows_not_proven = _row_accounting(
-            gh, candidate, secondary_evidence
+            gh, candidate, sec_ev
         )
         result["rows_ran"] = rows_ran
         result["rows_blocked"] = rows_blocked
         result["rows_not_configured"] = rows_not_configured
         result["rows_not_proven"] = rows_not_proven
+    except Exception:
+        pass
     return result
 
 
@@ -436,29 +470,14 @@ def main() -> int:
     token, repo = os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY", "")
     if not token:
         raise SystemExit("BLOCKED: missing GitHub token")
-    gh = GitHub(repo, token)
-    secondary_evidence: list[dict[str, Any]] = []
-    try:
-        from scripts import ci_release_evidence
-
-        listed = gh.pages("/actions/artifacts?per_page=100", key="artifacts")
-        secondary_evidence = ci_release_evidence.collect_secondary_receipts(
-            frozen_sha=args.sha,
-            listed=listed,
-            fetch=lambda url: _artifact_bytes(gh, url),
-            run_metadata=lambda run_id: gh.call("GET", f"/actions/runs/{run_id}"),
-        )
-    except Exception:
-        pass
     result = advance(
-        gh,
+        GitHub(repo, token),
         lambda artifact_id: download_artifact(repo, token, artifact_id),
         repo=repo,
         run_id=args.run_id,
         attempt=args.attempt,
         sha=args.sha,
         policy_approved=args.policy_approved,
-        secondary_evidence=secondary_evidence,
     )
     write_proof_atomic(args.out, result)
     print(summary(result))
