@@ -13,7 +13,7 @@ import sys
 import tempfile
 import textwrap
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 ROOT = Path(__file__).resolve().parents[2]
 A, B = "a" * 40, "b" * 40
@@ -52,7 +52,7 @@ def fallback(lane: str, report: dict[str, Any], *, outcome: str) -> dict[str, An
             env=env,
             timeout=15,
         )
-        return json.loads(target.read_text(encoding="utf-8"))
+        return cast(dict[str, Any], json.loads(target.read_text(encoding="utf-8")))
 
 
 def candidate_receipt(*, state: str = "PASS") -> dict[str, Any]:
