@@ -79,6 +79,7 @@ def _attempt(
     tmp_path: Path,
     *,
     ledger: list[dict[str, Any]] | None = None,
+    feed: list[dict[str, Any]] | None = None,
     log: str = HEALTHY_LOG,
     policy: dict[str, Any] | None = None,
     **status: Any,
@@ -87,7 +88,7 @@ def _attempt(
         json.dumps({"entries": _ledger() if ledger is None else ledger}), encoding="utf-8"
     )
     (tmp_path / "status.json").write_text(json.dumps(_status(**status)), encoding="utf-8")
-    (tmp_path / "feed.json").write_text("[]", encoding="utf-8")
+    (tmp_path / "feed.json").write_text(json.dumps([] if feed is None else feed), encoding="utf-8")
     (tmp_path / "log.txt").write_text(log, encoding="utf-8")
     if policy is not None:
         (tmp_path / "flow.json").write_text(json.dumps(policy), encoding="utf-8")
@@ -214,6 +215,17 @@ def test_a_request_with_no_command_fails_requests_answered(tmp_path: Path) -> No
     ledger = [*_ledger(), _event(10, "r1", "user.request"), _decision(11, "r1")]
     verdicts = assess(_attempt(tmp_path, ledger=ledger))
     assert verdicts.decided["requests_answered"] is False
+
+
+def test_a_converse_reply_is_pinned_to_the_original_request_and_decision(tmp_path: Path) -> None:
+    entries = [*_ledger(), _event(10, "r1", "user.request"),
+               {**_decision(11, "r1"), "decision_id": "d1"}]
+    answer = {"kind": "answer", "status": "delivered", "app": "diet",
+              "request_id": "r1", "decision_id": "d1", "body": "Tell me what you mean."}
+    assert assess(_attempt(tmp_path, ledger=entries, feed=[answer])).decided["requests_answered"]
+    for edit in ({"request_id": "r2"}, {"decision_id": "other"}, {"status": "pending"}):
+        assert not assess(_attempt(tmp_path, ledger=entries,
+                                   feed=[{**answer, **edit}])).decided["requests_answered"]
 
 
 def test_a_status_without_the_cap_block_leaves_within_cap_unverified(tmp_path: Path) -> None:

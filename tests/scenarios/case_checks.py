@@ -110,6 +110,7 @@ def observe(directory: Path) -> Observed:
     return Observed(
         seen=Observation(
             ledger=list(seen.ledger),
+            feed=list(seen.feed),
             status=dict(seen.status),
             unsettled=recorded or 0,
             errors=_suffixes(seen.logs, ERROR),

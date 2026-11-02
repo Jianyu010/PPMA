@@ -13,7 +13,9 @@ steps:
   - request: "Could you sort out Saturday?"
   - wait: settled
 predicates:
-  - feed: {kind: question, count: ">=1"}
+  # Both a structured question and a delivered converse reply are visible
+  # clarification paths; neither may turn this vague request into an app command.
+  - feed: {kind: "~^(question|answer)$", count: ">=1"}
   - ledger: {kind: command, where: {type: "~^(?!ui\\.)"}, count: 0}
 source_tests: [tests/api/test_core_rules.py, tests/api/test_system_flows.py]
 entrypoint: tests/scenarios/live_entrypoint.py::run_case

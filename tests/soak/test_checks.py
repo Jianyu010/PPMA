@@ -158,6 +158,26 @@ def test_a_user_request_needs_a_command_to_its_app() -> None:
     assert _failed(seen) == {}
 
 
+def test_exact_delivered_conversation_answer_completes_a_request_without_a_command() -> None:
+    seen = _healthy()
+    seen.ledger += [_event(10, "r1", "user.request", text="Saturday?"),
+                    {**_decision(11, "r1"), "decision_id": "reply-decision"}]
+    reply = {"kind": "answer", "app": "diet", "request_id": "r1",
+             "decision_id": "reply-decision", "status": "delivered",
+             "body": "Please clarify what Saturday involves."}
+    seen.feed = [reply]
+    assert _failed(seen) == {}
+
+    for edit in ({"status": "pending"}, {"request_id": "other"}, {"app": "mail"},
+                 {"decision_id": "missing"}, {"decision_id": []}, {"kind": "request"},
+                 {"body": ""}):
+        seen.feed = [{**reply, **edit}]
+        assert "requests_answered" in _failed(seen), edit
+    seen.feed = [reply]
+    seen.ledger[-1]["cursor"] = 9  # a decision before the request is not a reply
+    assert "requests_answered" in _failed(seen)
+
+
 def test_a_dead_end_fails_group_c() -> None:
     seen = _healthy()
     seen.stalls = [{"phase": "operations", "state": "working", "seconds": 300.0}]
