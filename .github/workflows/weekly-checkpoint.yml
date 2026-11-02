@@ -175,14 +175,14 @@ jobs:
                       or re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", value) is None
                   ):
                       return False
-                  # An ID-shaped credential must not reach a downloadable artifact.
-                  return not (
-                      value.startswith((
-                          "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
-                          "github_pat_", "sk-", "sk_", "xoxb-", "xoxp-",
-                      ))
-                      or re.fullmatch(r"[0-9a-f]{40,}", value) is not None
-                  )
+                  # Row IDs are not a credential channel: reject embedded
+                  # provider tokens and long hex secrets, not just prefixes.
+                  # This receipt is downloadable, so a suspect row fails closed.
+                  return re.search(
+                      r"(?:gh[pousr]_|github_pat_|glpat-|npm_|hf_|xapp-|"
+                      r"xox[baprs]-|sk[-_]|[0-9a-f]{32,})",
+                      value,
+                  ) is None
 
               for row_field in (
                   "rows_ran",
