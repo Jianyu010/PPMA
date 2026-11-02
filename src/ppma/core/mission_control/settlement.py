@@ -6,6 +6,7 @@ from ppma.common import mission_protocol as wire
 from ppma.core.mission_control import keys
 from ppma.core.mission_control.backlog import return_backlog
 from ppma.core.mission_control.lifecycle import LifecycleAction, next_step
+from ppma.core.mission_control.locks import execution_ended
 from ppma.core.mission_control.models import (
     MissionAttempt,
     MissionReceipt,
@@ -45,34 +46,28 @@ async def settle_result(
     attempt = MissionAttempt.model_validate(found.value)
     if attempt.task_id != task.task_id or attempt.dispatch_id != result.dispatch_id:
         raise ValueError("reviewed result belongs to another execution")
-    changed: list[MissionRecord] = [
-        attempt.model_copy(
-            update={
-                "condition": wire.ExecutionCondition.STOPPED,
-                "stop_confirmed_at": now,
-                "ended_at": now,
-            }
-        )
-    ]
+    changed: list[MissionRecord] = []
     deletes: tuple[str, ...] = ()
     terminalized = False
     task_advanced = False
+    # The reviewed dispatch is terminal, so this execution ended with the condition the review
+    # settles it in: ``stopped`` for a deliverable, ``failed`` for a failure. The task, its
+    # binding and the attempt record all carry it, or consistency reports the settlement's own
+    # task as a binding/attempt disagreement (#1519 F2).
+    ended = wire.ExecutionCondition.STOPPED
     if (
         task.binding is not None
         and task.binding.attempt_id == attempt_id
         and task.owner_epoch == attempt.owner_epoch
     ):
-        # A reviewed dispatch is terminal, so this execution has ended. Which pair that leaves is
-        # the one lifecycle authority's question, not a second table here (#1519): the completion
-        # step records the ended execution (and settles a committed pause), and a cycle that does
-        # not keep the task then accepts the reviewed deliverable or failure.
-        step = next_step(
-            task.lifecycle,
-            wire.ExecutionCondition.STOPPED,
-            LifecycleAction.EXECUTION_COMPLETED,
-        )
+        # Which pair that leaves is the one lifecycle authority's question, not a second table
+        # here (#1519): the completion step records the ended execution — and settles a committed
+        # pause — and a cycle that does not keep the task then accepts the reviewed outcome. A
+        # pair the step refuses is the owner's to settle: ``paused`` means the pause was already
+        # answered, and the reviewed result must not complete a task the owner is holding.
+        step = next_step(task.lifecycle, task.execution, LifecycleAction.EXECUTION_COMPLETED)
         continuing = task.watch is not None and task.watch.until > now
-        if step.accepted and not continuing:
+        if step.accepted and not continuing and execution_ended(step.execution):
             acceptance = (
                 LifecycleAction.DELIVERABLE_ACCEPTED
                 if result.outcome.value == "completed"
@@ -83,13 +78,18 @@ async def settle_result(
                 step = accepted
         if step.accepted:
             terminalized = step.retire_routes
-            task_advanced = step.changed
+            # The revision is the fence owner controls and decision requests are checked
+            # against, so it follows every change the settlement commits — recording the
+            # checkpoint is one — and not only a moved pair (#1519 F4).
+            task_advanced = step.changed or task.checkpoint_ref != key
+            if step.execution is not None and execution_ended(step.execution):
+                ended = step.execution
             changed.append(
                 task.model_copy(
                     update={
                         "lifecycle": step.lifecycle,
                         "execution": step.execution,
-                        "task_revision": task.task_revision + int(step.changed),
+                        "task_revision": task.task_revision + int(task_advanced),
                         "binding": task.binding.model_copy(update={"status": step.execution}),
                         "checkpoint_ref": key,
                         "resource_locks": () if step.release_locks else task.resource_locks,
@@ -103,6 +103,16 @@ async def settle_result(
                     for record in await state.list(space, prefix=keys.LOCKS_PREFIX)
                     if record.value.get("task_id") == task.task_id
                 )
+    changed.insert(
+        0,
+        attempt.model_copy(
+            update={
+                "condition": ended,
+                "stop_confirmed_at": now,
+                "ended_at": now,
+            }
+        ),
+    )
     extra = [
         MissionWrite(key, {**staged.value, "reviewed": True}),
         MissionWrite(

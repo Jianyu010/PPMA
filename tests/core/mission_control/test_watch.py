@@ -313,9 +313,12 @@ async def test_continuing_watch_receipt_reports_the_committed_revision() -> None
     assert settled.receipt.task_revision == updated.task_revision
 
 
-@pytest.mark.anyio
-async def test_a_reviewed_cycle_that_moves_nothing_keeps_the_revision() -> None:
-    """A pair that already reads waiting/stopped is not advanced again by its review (#1519)."""
+async def _settle_a_reviewed_waiting_cycle(*, checkpoint_ref: str | None) -> tuple[Any, Any, Any]:
+    """Settle one reviewed result on a task a status line already left waiting/stopped.
+
+    Returns the task the settlement was given, the task record it wrote and the receipt it
+    settled, so a test can compare the revision the receipt reports with the one committed.
+    """
     from dataclasses import asdict
 
     from ppma.common import mission_protocol as wire
@@ -343,11 +346,13 @@ async def test_a_reviewed_cycle_that_moves_nothing_keeps_the_revision() -> None:
             "matcher": {"clauses": [{"app": "notes", "event_type": "notes.page_saved"}]},
         }
     )
-    # A status line already proved this execution ended, so the review reports nothing new.
+    # A status line already proved this execution ended, so the pair the review settles is
+    # ``waiting``/``stopped`` and only the completion report is left to record.
     task = await harness.task(
         watch=watch,
         lifecycle=wire.TaskLifecycle.WAITING,
         execution=wire.ExecutionCondition.STOPPED,
+        checkpoint_ref=checkpoint_ref,
         binding=wire.ExecutionBinding(
             dispatch_id=DISPATCH_ID,
             attempt_id=ATTEMPT_ID,
@@ -388,10 +393,40 @@ async def test_a_reviewed_cycle_that_moves_nothing_keeps_the_revision() -> None:
     assert commit is not None
     updated = next(record for record in commit.records if isinstance(record, MissionTask))
     settled = next(record for record in commit.records if isinstance(record, MissionReceipt))
+    return task, updated, settled
+
+
+@pytest.mark.anyio
+async def test_a_reviewed_cycle_that_moves_nothing_keeps_the_revision() -> None:
+    """A pair that already reads waiting/stopped is not advanced again by its review (#1519)."""
+    from ppma.common import mission_protocol as wire
+    from tests.core.facade.test_mission_messages import ATTEMPT_ID
+
+    task, updated, settled = await _settle_a_reviewed_waiting_cycle(
+        checkpoint_ref="staged_mission_results/" + ATTEMPT_ID
+    )
     assert updated.lifecycle is wire.TaskLifecycle.WAITING
     assert updated.execution is wire.ExecutionCondition.STOPPED
     assert updated.task_revision == task.task_revision
     assert settled.receipt.task_revision == task.task_revision
+
+
+@pytest.mark.anyio
+async def test_a_reviewed_cycle_that_records_a_checkpoint_moves_the_revision() -> None:
+    """Recording the settled checkpoint is a change the revision fence has to report (#1519).
+
+    ``task_revision`` is what an owner control or a decision request is checked against, so a
+    settlement that rewrites the record at the same revision lets a request planned before it
+    look current and act on a task it never saw.
+    """
+    from ppma.common import mission_protocol as wire
+    from tests.core.facade.test_mission_messages import ATTEMPT_ID
+
+    task, updated, settled = await _settle_a_reviewed_waiting_cycle(checkpoint_ref=None)
+    assert updated.lifecycle is wire.TaskLifecycle.WAITING
+    assert updated.checkpoint_ref == "staged_mission_results/" + ATTEMPT_ID
+    assert updated.task_revision == task.task_revision + 1
+    assert settled.receipt.task_revision == updated.task_revision
 
 
 @pytest.mark.anyio

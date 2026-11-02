@@ -28,6 +28,7 @@ from ppma.core.facade.mission_messages import sender_key
 from ppma.core.mission_control import keys
 from ppma.core.mission_control.models import MissionRecord
 from ppma.core.mission_control.operations import MissionOperation, MissionOperations
+from ppma.hyper_agent.ports.harness import DispatchOutcome
 from tests.core.facade.test_mission_messages import (
     AT,
     ATTEMPT_ID,
@@ -495,6 +496,7 @@ class SettlementRow:
     execution: ExecutionCondition
     watching: bool
     expected_lifecycle: TaskLifecycle
+    outcome: DispatchOutcome = DispatchOutcome.COMPLETED
 
 
 SETTLEMENT_ROWS: tuple[SettlementRow, ...] = (
@@ -518,6 +520,21 @@ SETTLEMENT_ROWS: tuple[SettlementRow, ...] = (
         ExecutionCondition.WAITING,
         True,
         TaskLifecycle.WAITING,
+    ),
+    SettlementRow(
+        "a reviewed result settles a task the pause already stopped",
+        TaskLifecycle.PAUSED,
+        ExecutionCondition.STOPPED,
+        False,
+        TaskLifecycle.PAUSED,
+    ),
+    SettlementRow(
+        "a reviewed failure settles task, binding and attempt as failed",
+        TaskLifecycle.RUNNING,
+        ExecutionCondition.RUNNING,
+        False,
+        TaskLifecycle.FAILED,
+        DispatchOutcome.FAILED,
     ),
 )
 
@@ -561,7 +578,10 @@ async def _settle_reviewed(harness: Harness, row: SettlementRow) -> dict[str, ob
             extra=(
                 MissionWrite(
                     "staged_mission_results/" + ATTEMPT_ID,
-                    {"result": asdict(helpers.result(DISPATCH_ID)), "reviewed": False},
+                    {
+                        "result": asdict(helpers.result(DISPATCH_ID, outcome=row.outcome)),
+                        "reviewed": False,
+                    },
                 ),
                 MissionWrite(records.dispatch_key(DISPATCH_ID), {"status": "completed"}),
             )
@@ -581,23 +601,50 @@ async def test_a_reviewed_execution_settles_through_the_one_authority(row: Settl
     """The review path no longer writes its own transition table (#1519).
 
     The expected pair is what ``next_step`` answers for the reviewed, ended execution: the
-    completion step, then the acceptance of a deliverable the review calls completed.
+    completion step — then the acceptance of the reviewed outcome. A pair that step refuses is
+    the owner's to settle, and the settlement must leave it exactly as it found it.
     """
     from ppma.core.mission_control.lifecycle import LifecycleAction, next_step
+    from ppma.core.mission_control.locks import execution_ended
 
-    completion = next_step(row.lifecycle, row.execution, LifecycleAction.EXECUTION_COMPLETED)
-    acceptance = next_step(
-        completion.lifecycle, completion.execution, LifecycleAction.DELIVERABLE_ACCEPTED
-    )
-    assert completion.accepted is True
-    assert row.expected_lifecycle is (
-        completion.lifecycle if row.watching else acceptance.lifecycle
-    )
+    step = next_step(row.lifecycle, row.execution, LifecycleAction.EXECUTION_COMPLETED)
+    if step.accepted and not row.watching and execution_ended(step.execution):
+        acceptance = (
+            LifecycleAction.DELIVERABLE_ACCEPTED
+            if row.outcome is DispatchOutcome.COMPLETED
+            else LifecycleAction.FAILURE_ACCEPTED
+        )
+        accepted = next_step(step.lifecycle, step.execution, acceptance)
+        assert accepted.accepted is True
+        step = accepted
+    assert row.expected_lifecycle is step.lifecycle
 
     task = await _settle_reviewed(Harness(), row)
     assert task is not None, "the reviewed result settled the task"
     assert task["lifecycle"] == row.expected_lifecycle.value
-    assert task["execution"] == ExecutionCondition.STOPPED.value
+    assert task["execution"] == step.execution.value
+
+
+@pytest.mark.anyio
+async def test_a_reviewed_failure_settles_task_binding_and_attempt_together() -> None:
+    """The reviewed outcome is one condition the three records share (#1519).
+
+    A settlement that records the attempt as ``stopped`` while the task and its binding read
+    ``failed`` leaves consistency reporting a binding/attempt disagreement, so recovery holds the
+    task it just settled.
+    """
+    from ppma.core.mission_control import keys as mission_keys
+
+    harness = Harness()
+    task = await _settle_reviewed(harness, SETTLEMENT_ROWS[-1])
+    assert task is not None
+    assert task["lifecycle"] == TaskLifecycle.FAILED.value
+    assert task["execution"] == ExecutionCondition.FAILED.value
+    binding = task["binding"]
+    assert isinstance(binding, dict)
+    assert binding["status"] == ExecutionCondition.FAILED.value
+    attempt = await harness.stored(mission_keys.attempt_key(ATTEMPT_ID))
+    assert attempt["condition"] == ExecutionCondition.FAILED.value
 
 
 @pytest.mark.anyio

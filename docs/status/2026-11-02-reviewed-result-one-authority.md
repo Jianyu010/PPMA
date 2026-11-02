@@ -9,6 +9,12 @@
   step also answers the effects: the lock goes because the execution ended (a watch that keeps the
   task keeps it as a review cycle, not as a second owner of a resource), route retirement and
   backlog return follow `retire_routes`, and a pair that already reads `waiting`/`stopped` — a
-  status line proved the end first — advances nothing and keeps the task revision it reports to
-  its receipt. The parity table drives the settlement entry point over the same committed state as
-  the owner and protocol entries.
+  status line proved the end first — advances nothing. The revision the receipt reports follows
+  every change the settlement commits and not only a moved pair, because recording the checkpoint
+  rewrites the task record a stale owner control or decision request is fenced against; and the
+  attempt record carries the condition the review settles the execution in, so the task, its
+  binding and the attempt cannot read `failed`/`failed`/`stopped` and make consistency hold the
+  task the settlement just settled. A pair the completion step refuses — a task the owner already
+  paused — is left exactly as it was found: the pause is the owner's to settle. The parity table
+  drives the settlement entry point over the same committed state as the owner and protocol
+  entries.
