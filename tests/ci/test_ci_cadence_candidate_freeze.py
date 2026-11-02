@@ -285,8 +285,10 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         assert result["created"] is False
         assert result["created_ambiguous"] is False
         assert result["ref_posts_attempted"] == 1
+        assert result["ref_posts_rejected_4xx"] == 1
         assert result["ref_posts_rejected_422"] == 1
-        assert "no (ref POST rejected HTTP 422)" in summary(result)
+        assert result["schema_version"] == 1
+        assert "no (ref POST rejected HTTP 4xx)" in summary(result)
         assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
         assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
 
@@ -324,6 +326,10 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         assert result["created"] is True
         assert result["created_ambiguous"] is False
         assert result["ref_posts_acknowledged"] == 1
+        assert result["attempted_candidate_ref"] == NAME
+        assert result["candidate_sha"] == B
+        assert result["release_friday"] == "2026-11-06"
+        assert f"Attempted candidate ref: {NAME}" in summary(result)
         assert "yes (acknowledged)" in summary(result)
         assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
 
@@ -348,7 +354,9 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         assert result["created_ambiguous"] is True
         assert result["ref_posts_attempted"] == 1
         assert result["ref_posts_acknowledged"] == 0
-        assert result["ref_posts_rejected_422"] == 0
+        assert result["attempted_candidate_ref"] == NAME
+        assert result["candidate_sha"] == B
+        assert result["ref_posts_rejected_4xx"] == 0
         assert "unconfirmed" in summary(result)
         assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
 
@@ -376,8 +384,72 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         assert result["candidate"]["state"] == "BLOCKED", result
         assert result["created"] is False
         assert result["created_ambiguous"] is False
+        assert result["ref_posts_rejected_4xx"] == 1
         assert result["ref_posts_rejected_422"] == 1
-        assert "no (ref POST rejected HTTP 422)" in summary(result)
+        assert "no (ref POST rejected HTTP 4xx)" in summary(result)
+
+    def test_definitive_ref_client_rejections_are_not_lost_replies(self) -> None:
+        for status in (400, 401, 403, 404, 409, 412, 415):
+            with self.subTest(status=status):
+
+                class Rejected(FakeGH):
+                    def call(
+                        self,
+                        method: str,
+                        path: str,
+                        body: Any = None,
+                        *,
+                        _status: int = status,
+                    ) -> Any:
+                        if (method, path) == ("POST", "/git/refs"):
+                            assert isinstance(body, dict)
+                            self.posts.append((path, deepcopy(body)))
+                            raise urllib.error.HTTPError(
+                                path, _status, "ref rejected", Message(), None
+                            )
+                        return super().call(method, path, body)
+
+                self.gh = Rejected()
+                result = self.assess()
+                assert result["candidate"]["state"] == "BLOCKED", result
+                assert result["created"] is False
+                assert result["created_ambiguous"] is False
+                assert result["ref_posts_attempted"] == 1
+                assert result["ref_posts_rejected_4xx"] == 1
+                assert result["ref_posts_rejected_422"] == 0
+                assert result["attempted_candidate_ref"] == NAME
+                assert "no (ref POST rejected HTTP 4xx)" in summary(result)
+
+    def test_ref_timeout_or_rate_limit_is_ambiguous(self) -> None:
+        for status in (408, 429):
+            with self.subTest(status=status):
+
+                class UnknownOutcome(FakeGH):
+                    def call(
+                        self,
+                        method: str,
+                        path: str,
+                        body: Any = None,
+                        *,
+                        _status: int = status,
+                    ) -> Any:
+                        if (method, path) == ("POST", "/git/refs"):
+                            assert isinstance(body, dict)
+                            self.posts.append((path, deepcopy(body)))
+                            raise urllib.error.HTTPError(
+                                path, _status, "retryable outcome", Message(), None
+                            )
+                        return super().call(method, path, body)
+
+                self.gh = UnknownOutcome()
+                result = self.assess()
+                assert result["candidate"]["state"] == "BLOCKED", result
+                assert result["created"] is False
+                assert result["created_ambiguous"] is True
+                assert result["ref_posts_rejected_4xx"] == 0
+                assert result["ref_posts_rejected_422"] == 0
+                assert result["attempted_candidate_ref"] == NAME
+                assert "unconfirmed" in summary(result)
 
     def test_a_weekly_tuesday_freezes_nothing(self) -> None:
         # 2026-10-27 is an interval week: the lane ran the Weekly tier.

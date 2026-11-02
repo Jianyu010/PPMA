@@ -118,6 +118,8 @@ class _PostCounter:
         self._gh = gh
         self.acknowledged_ref_posts = 0
         self.ref_posts_attempted = 0
+        self.ref_posts_rejected_4xx = 0
+        # Preserve the version-1 422-only audit field for existing readers.
         self.ref_posts_rejected_422 = 0
 
     def call(self, method: str, path: str, *args: Any) -> Any:
@@ -127,9 +129,12 @@ class _PostCounter:
         try:
             response = self._gh.call(method, path, *args)
         except urllib.error.HTTPError as exc:
-            # A server 422 is a definitive rejection, unlike a lost reply.
-            if is_ref_post and exc.code == 422:
-                self.ref_posts_rejected_422 += 1
+            # A definitive client rejection is not a lost reply. Timeouts and
+            # rate-limit replies (408/429) remain ambiguous for audit safety.
+            if is_ref_post and 400 <= exc.code < 500 and exc.code not in (408, 429):
+                self.ref_posts_rejected_4xx += 1
+                if exc.code == 422:
+                    self.ref_posts_rejected_422 += 1
             raise
         if is_ref_post:
             self.acknowledged_ref_posts += 1
@@ -166,6 +171,7 @@ def freeze(
         "created_ambiguous": False,
         "ref_posts_attempted": 0,
         "ref_posts_acknowledged": 0,
+        "ref_posts_rejected_4xx": 0,
         "ref_posts_rejected_422": 0,
         "stable_release": "NOT_AUTHORIZED",
     }
@@ -266,14 +272,21 @@ def freeze(
 
     def record_creation() -> None:
         # Raw write facts must survive a later BLOCKED verification result.
-        # A server-rejected 422 is not a lost reply; neither is a tag-object POST.
+        # Definitive 4xx rejections are not lost replies; tag-object POSTs do not count.
         result["ref_posts_attempted"] = writes.ref_posts_attempted
+        if writes.ref_posts_attempted:
+            # Known input identity survives a post-write verification failure.
+            # Do not turn a BLOCKED candidate verdict into an accepted ref.
+            result["attempted_candidate_ref"] = name
+            result["candidate_sha"] = candidate
+            result["release_friday"] = tier["release_friday"]
         result["ref_posts_acknowledged"] = writes.acknowledged_ref_posts
+        result["ref_posts_rejected_4xx"] = writes.ref_posts_rejected_4xx
         result["ref_posts_rejected_422"] = writes.ref_posts_rejected_422
         result["created"] = writes.acknowledged_ref_posts > 0
         result["created_ambiguous"] = (
             writes.ref_posts_attempted
-            > writes.acknowledged_ref_posts + writes.ref_posts_rejected_422
+            > writes.acknowledged_ref_posts + writes.ref_posts_rejected_4xx
         )
 
     try:
@@ -314,8 +327,8 @@ def summary(report: Mapping[str, Any]) -> str:
         if report["created"]
         else "unconfirmed (ref POST attempted without acknowledgement)"
         if report.get("created_ambiguous")
-        else "no (ref POST rejected HTTP 422)"
-        if report.get("ref_posts_rejected_422")
+        else "no (ref POST rejected HTTP 4xx)"
+        if report.get("ref_posts_rejected_4xx")
         else "no (no ref creation attempted)"
     )
     lines = [
@@ -328,11 +341,12 @@ def summary(report: Mapping[str, Any]) -> str:
         f"- Candidate SHA: {print_sha}",
         f"- Release Friday: {report['release_friday'] or ('none due' if skipped else 'BLOCKED')}",
         f"- Source run / attempt: {report['source_run_id']} / {report['source_attempt']}",
+        f"- Attempted candidate ref: {report.get('attempted_candidate_ref') or 'none'}",
         f"- Tag created by this run: {creation}",
-        "- Ref POST attempted / acknowledged / HTTP 422: "
+        "- Ref POST attempted / acknowledged / HTTP 4xx: "
         f"{report.get('ref_posts_attempted', 0)} / "
         f"{report.get('ref_posts_acknowledged', 0)} / "
-        f"{report.get('ref_posts_rejected_422', 0)}",
+        f"{report.get('ref_posts_rejected_4xx', 0)}",
     ]
     if report["manifest_sha256"]:
         lines.append(f"- Frozen manifest SHA-256: {report['manifest_sha256']}")
