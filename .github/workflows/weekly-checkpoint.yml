@@ -185,12 +185,12 @@ jobs:
                       r"xox[baprsxcde]-[a-z0-9-]{10,}|"
                       # Strong provider segments remain detectable anywhere.
                       # Ambiguous sk-live/sk-test values are suspicious after
-                      # a word boundary (10+ chars) or an unknown label (20+).
-                      # The "sk" suffix of normal disk/task IDs is exempt only
-                      # from the embedded-label case, not from other checks.
+                      # a word boundary or an unknown label (10+ chars).
+                      # Exempt only disk/task words at a word boundary; never
+                      # exempt unrelated labels merely ending in di/ta.
                       r"sk[-_](?:proj|ant|svcacct|admin)[-_][a-z0-9_-]{20,}|"
                       r"(?<![a-z0-9])sk[-_](?:live|test)[-_][a-z0-9_-]{10,}|"
-                      r"(?<!di)(?<!ta)sk[-_](?:live|test)[-_][a-z0-9_-]{20,}|"
+                      r"(?<!\\bdi)(?<!\\bta)sk[-_](?:live|test)[-_][a-z0-9_-]{10,}|"
                       r"(?<![a-z0-9])sk[-_][a-z0-9_-]{20,}|[0-9a-f]{40,})",
                       value,
                   ) is None
