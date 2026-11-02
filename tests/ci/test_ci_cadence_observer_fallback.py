@@ -289,6 +289,11 @@ def test_weekly_rejects_embedded_and_other_provider_token_shapes() -> None:
         "linux-hf_" + "a" * 24,
         "macos-xapp-" + "a" * 24,
         "linux-xoxa-" + "a" * 24,
+        "linux-sk-proj-" + "a" * 24,
+        "linux-sk_live_" + "a" * 24,
+        "linux-sk-ant-api03-" + "a" * 20,
+        "sk-svcacct-" + "a" * 24,
+        "linux-sk_" + "a" * 24,
         "linux-" + "a" * 40 + "-fake",
     ):
         report = weekly_receipt()
@@ -304,6 +309,7 @@ def test_weekly_accepts_legitimate_row_ids_with_short_prefixes_and_digest() -> N
         "task_run",
         "disk-io",
         "linux-hf_compat",
+        "task_run_long_" + "z" * 24,
         "windows-npm_registry",
         "linux-" + "a" * 32 + "-fake",
     ):
