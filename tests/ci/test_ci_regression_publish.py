@@ -430,6 +430,37 @@ def test_direct_publisher_refuses_unaccounted_retry_marker(retry: Any) -> None:
         assert not output.exists()
 
 
+@pytest.mark.parametrize(
+    ("has_attempts", "attempts"),
+    [(False, None), (True, None), (True, {}), (True, "unknown")],
+)
+def test_excluded_case_without_explicit_zero_attempts_is_not_publishable(
+    has_attempts: bool, attempts: Any
+) -> None:
+    """Missing or malformed attempt evidence cannot prove zero physical cost."""
+    with tempfile.TemporaryDirectory() as root:
+        tmp = Path(root)
+        report = example_run()
+        case: dict[str, Any] = {
+            "id": "not-verified",
+            "status": "probation",
+            "verdict": "BLOCKED",
+        }
+        if has_attempts:
+            case["attempts"] = attempts
+        report["scenarios"][0]["cases"].append(case)
+        output = tmp / "publish"
+        with pytest.raises(MetricsError, match="non-active physical attempts"):
+            stage_records(
+                _write(tmp, report),
+                output,
+                expected_sha=SHA,
+                actions_run_id=42,
+                attempt=2,
+            )
+        assert not output.exists()
+
+
 def test_non_active_case_without_physical_attempts_stays_excluded() -> None:
     """A documented, unexecuted probation case has no hidden spend."""
     with tempfile.TemporaryDirectory() as root:
