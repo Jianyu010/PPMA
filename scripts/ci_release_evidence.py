@@ -35,6 +35,7 @@ from typing import Any
 from scripts import ci_release_matrix as matrix
 
 RECEIPT_PREFIX = "e2e-evidence-"
+SECONDARY_PREFIX = "secondary-evidence-"
 SIGNOFF_PREFIX = "manual-signoff-"
 SIGNOFF_SCHEMA = "ppma-manual-signoff-v1"
 MAX_ARTIFACTS = 400
@@ -332,3 +333,38 @@ def _signoff_binding(
         "manifest_sha256": frozen_digest,
         "result": result,
     }
+
+
+def collect_secondary_receipts(
+    *,
+    frozen_sha: str,
+    listed: Sequence[Mapping[str, Any]],
+    fetch: Download,
+    run_metadata: RunMetadata | None = None,
+) -> list[dict[str, Any]]:
+    """Collect authenticated secondary-row receipts bound to frozen_sha (#2102)."""
+    if not matrix.SHA.fullmatch(frozen_sha):
+        return []
+    prefix = f"{SECONDARY_PREFIX}{frozen_sha}-"
+    results: list[dict[str, Any]] = []
+    for artifact in listed:
+        name = artifact.get("name")
+        if not isinstance(name, str) or not name.startswith(prefix):
+            continue
+        url = artifact.get("archive_download_url")
+        claimed = artifact.get("digest")
+        if not isinstance(url, str) or artifact.get("expired") is True:
+            continue
+        if not _trusted_producer(artifact, is_receipt=True, run_metadata=run_metadata):
+            continue
+        try:
+            payload = fetch(url)
+        except (urllib.error.URLError, OSError, TimeoutError):
+            continue
+        if len(payload) > MAX_DOWNLOAD_BYTES or not verify_digest(payload, claimed):
+            continue
+        docs = documents(payload, yaml_suffix=False)
+        for doc in docs:
+            if doc.get("sha") == frozen_sha:
+                results.append(doc)
+    return results

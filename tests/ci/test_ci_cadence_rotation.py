@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -394,3 +395,120 @@ def test_weekly_checkpoint_names_rows() -> None:
     assert "- Rows blocked: windows-scratch" in text
     assert "- Rows not configured: macos" in text
     assert "- Rows not proven: windows-scratch" in text
+
+
+def test_validate_rotation_config_slug_ids(base_config: dict[str, Any]) -> None:
+    bad1 = json.loads(json.dumps(base_config))
+    bad1["rows"][0]["id"] = "Linux With Spaces"
+    with pytest.raises(ValueError, match="invalid or duplicate row id"):
+        ci_cadence.validate_rotation_config(bad1)
+
+    bad2 = json.loads(json.dumps(base_config))
+    bad2["rows"][0]["id"] = "row$special!"
+    with pytest.raises(ValueError, match="invalid or duplicate row id"):
+        ci_cadence.validate_rotation_config(bad2)
+
+
+def test_primary_fallback_and_enforcement() -> None:
+    # Linux row without explicit primary flag defaults to primary
+    cfg = {
+        "schema": "ppma-cadence-rotation-v1",
+        "rows": [
+            {
+                "id": "linux-default",
+                "platform": "linux",
+                "backend": "openai-compat",
+                "runner": ["self-hosted"],
+            }
+        ],
+    }
+    val = ci_cadence.validate_rotation_config(cfg)
+    assert val["rows"][0]["primary"] is True
+
+    # Non-Linux row cannot be primary
+    bad = {
+        "schema": "ppma-cadence-rotation-v1",
+        "rows": [
+            {
+                "id": "macos-primary",
+                "platform": "macos",
+                "backend": "openai-compat",
+                "runner": ["macos-14"],
+                "primary": True,
+            }
+        ],
+    }
+    with pytest.raises(ValueError, match="primary row must have platform 'linux'"):
+        ci_cadence.validate_rotation_config(bad)
+
+
+def test_cli_naive_datetime_and_json_errors(tmp_path: Path, base_config: dict[str, Any]) -> None:
+    cfg_file = tmp_path / "rotation.json"
+    cfg_file.write_text(json.dumps(base_config), encoding="utf-8")
+
+    # Naive ISO datetime with time component
+    assert ci_cadence.main(["--config", str(cfg_file), "--at", "2026-11-02T10:00:00"]) == 0
+
+    # Malformed JSON
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not valid json", encoding="utf-8")
+    assert ci_cadence.main(["--config", str(bad_json), "--check"]) == 1
+
+
+def test_secondary_jobs_do_not_throttle_nightly_merges() -> None:
+    # Primary jobs passed, secondary-run failed
+    needs = {
+        "check": {"result": "success"},
+        "soak": {"result": "success"},
+        "live": {"result": "success"},
+        "secondary-plan": {"result": "success"},
+        "secondary-run": {
+            "result": "failure",
+            "outputs": {"row": "windows-row", "state": "FAIL", "reason": "test failure"},
+        },
+    }
+    # Secondary failure must not cause red_night to be True (#2102 F10)
+    assert not ci_nightly.red_night(needs)
+
+    gh = MagicMock()
+    # update_state must not open or increment red streak for secondary-only failure
+    # (assuming full_night with summaries would keep/close, but state is not red)
+    status = ci_nightly.update_state(gh, needs, None, {"GITHUB_RUN_ID": "200", "NIGHT": "true"})
+    assert "red; streak" not in status
+
+
+def test_release_evidence_integration_through_ci_release() -> None:
+    from scripts import ci_release
+
+    sha = "f" * 40
+    digest = "0" * 64
+    frozen = ci_release.Frozen(
+        ref="weekly-candidate", sha=sha, digest=digest, day=date(2026, 11, 3)
+    )
+    required_rows = [
+        {
+            "id": "linux-row",
+            "sha": sha,
+            "manifest_sha256": digest,
+            "verified": True,
+            "artifact_sha256": digest,
+            "result": "PASS",
+            "native_gui_required": False,
+        }
+    ]
+    signoff = {
+        "verified": True,
+        "sha": sha,
+        "manifest_sha256": digest,
+        "result": "PASS",
+    }
+    sec_failure = [{"id": "macos-row", "platform": "macos", "result": "FAIL", "reason": "crashed"}]
+
+    def evidence_fn(
+        _frozen: ci_release.Frozen,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]]]:
+        return (required_rows, signoff, sec_failure)
+
+    decision = ci_release.evidence_decision(frozen, evidence_fn)
+    assert decision.state == "FAIL"
+    assert "secondary row failed during candidate cycle: macos-row" in decision.reason

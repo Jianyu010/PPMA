@@ -159,7 +159,9 @@ between biweekly cycles, the repository schedules a deterministic secondary-row 
   the Linux commit.
 - A red secondary row blocks the corresponding biweekly row and appears in the weekly checkpoint as
   `not proven`.
-- The weekly runs every configured row that has an available runner.
+- The weekly reports the cadence rotation schedule and executes any configured platform rows
+  for which runners are provisioned (defaulting to the pinned Linux row until secondary runners
+  are attached in #1293/#1921/#1822).
 - Until a macOS/Windows runner exists, the configuration contains only Linux, and the rotation job
   reports `NOT_CONFIGURED` with the missing platform labels.
 

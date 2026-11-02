@@ -53,11 +53,13 @@ STATE_STREAK = re.compile(r"^Nightly red streak \((\d+)\)$")
 VERIFIED = "<!-- ppma-nightly:verified -->"
 HARD_JOBS = ("soak", "live")
 """A red night in the real-model lanes is a hard-invariant failure: it throttles at once (#2067)."""
+SECONDARY_JOBS = frozenset(("secondary-plan", "secondary-run", "secondary-row", "secondary"))
+"""Secondary platform rows rotate across nights; failures do not throttle merges (#2102)."""
 
 
 def secondary_failure(needs: dict[str, Any]) -> tuple[str, str] | None:
     """If a secondary platform row ran and failed or was blocked, return (row_name, reason)."""
-    for name in ("secondary-row", "secondary"):
+    for name in ("secondary-run", "secondary-plan", "secondary-row", "secondary"):
         job = needs.get(name)
         if not job or not isinstance(job, dict):
             continue
@@ -76,7 +78,7 @@ def failed_jobs(needs: dict[str, Any]) -> list[str]:
     result: list[str] = []
     for name, job in sorted(needs.items()):
         if job.get("result") != "success":
-            if name in ("secondary-row", "secondary") and sec:
+            if name in SECONDARY_JOBS and sec:
                 result.append(f"{name} ({sec[0]})")
             else:
                 result.append(name)
@@ -210,8 +212,12 @@ def night_ran(needs: dict[str, Any]) -> bool:
 
 
 def red_night(needs: dict[str, Any]) -> bool:
-    """Whether any job of a night that ran failed; ``timed_out`` and ``startup_failure`` are red."""
-    return any(job.get("result") not in NOT_RED for job in needs.values())
+    """Whether any primary job that ran failed; secondary rows do not throttle (#2102)."""
+    return any(
+        job.get("result") not in NOT_RED
+        for name, job in needs.items()
+        if name not in SECONDARY_JOBS
+    )
 
 
 def hard_failure(needs: dict[str, Any]) -> bool:

@@ -20,7 +20,7 @@ import http.client
 import json
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -122,6 +122,7 @@ def advance(
     attempt: int,
     sha: str,
     policy_approved: bool = False,
+    secondary_evidence: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Verify one completed Weekly run and create at most one checkpoint tag."""
     result: dict[str, Any] = {
@@ -288,24 +289,67 @@ def advance(
         "reason": _flat(checkpoint.reason),
         "ref": proof.planned_ref,
     }
-    rotation_file = Path("docs/ops/cadence-rotation.json")
-    if rotation_file.is_file():
+    # Derive platform row accounting from rotation config and execution evidence (#2102)
+    cfg_text: str | None = None
+    try:
+        remote_cfg = gh.call(
+            "GET",
+            f"/repos/{repo}/contents/docs/ops/cadence-rotation.json?ref={candidate}",
+        )
+        if isinstance(remote_cfg, dict) and "content" in remote_cfg:
+            import base64
+
+            cfg_text = base64.b64decode(remote_cfg["content"]).decode("utf-8")
+    except Exception:
+        pass
+
+    if cfg_text is None:
+        rotation_file = Path("docs/ops/cadence-rotation.json")
+        if rotation_file.is_file():
+            cfg_text = rotation_file.read_text(encoding="utf-8")
+
+    rows_ran: list[str] = ["linux"]
+    rows_blocked: list[str] = []
+    rows_not_configured: list[str] = list(STANDARD_SECONDARY_PLATFORMS)
+    rows_not_proven: list[str] = []
+
+    if cfg_text:
         try:
-            cfg = json.loads(rotation_file.read_text(encoding="utf-8"))
+            cfg = json.loads(cfg_text)
             val = validate_rotation_config(cfg)
             configured_platforms = {r["platform"] for r in val["rows"]}
-            missing = [p for p in STANDARD_SECONDARY_PLATFORMS if p not in configured_platforms]
-            result["rows_ran"] = ["linux"]
-            result["rows_blocked"] = [r["id"] for r in val["rows"] if not r.get("runner")]
-            result["rows_not_configured"] = missing
+            rows_not_configured = [
+                p for p in STANDARD_SECONDARY_PLATFORMS if p not in configured_platforms
+            ]
+            for r in val["rows"]:
+                if r.get("primary"):
+                    continue
+                if not r.get("runner"):
+                    rows_blocked.append(r["id"])
+                    rows_not_proven.append(r["id"])
+                else:
+                    rows_not_proven.append(r["id"])
         except Exception:
-            result["rows_ran"] = ["linux"]
-            result["rows_blocked"] = []
-            result["rows_not_configured"] = list(STANDARD_SECONDARY_PLATFORMS)
-    else:
-        result["rows_ran"] = ["linux"]
-        result["rows_blocked"] = []
-        result["rows_not_configured"] = list(STANDARD_SECONDARY_PLATFORMS)
+            pass
+
+    if secondary_evidence is not None:
+        for item in secondary_evidence:
+            row_id = str(item.get("id") or item.get("platform") or "unknown")
+            if item.get("result") == "PASS":
+                if row_id not in rows_ran:
+                    rows_ran.append(row_id)
+                if row_id in rows_not_proven:
+                    rows_not_proven.remove(row_id)
+            else:
+                if row_id not in rows_not_proven:
+                    rows_not_proven.append(row_id)
+                if item.get("result") == "BLOCKED" and row_id not in rows_blocked:
+                    rows_blocked.append(row_id)
+
+    result["rows_ran"] = rows_ran
+    result["rows_blocked"] = rows_blocked
+    result["rows_not_configured"] = rows_not_configured
+    result["rows_not_proven"] = rows_not_proven
     return result
 
 
@@ -320,6 +364,7 @@ def summary(report: Mapping[str, Any]) -> str:
     rows_not_configured = (
         ", ".join(report.get("rows_not_configured", ["macos", "windows"])) or "none"
     )
+    rows_not_proven = ", ".join(report.get("rows_not_proven", [])) or "none"
     lines = [
         "## Weekly rollback checkpoint (#1284; create-only)",
         "",
@@ -336,11 +381,7 @@ def summary(report: Mapping[str, Any]) -> str:
         f"- Rows that ran: {rows_ran}",
         f"- Rows blocked: {rows_blocked}",
         f"- Rows not configured: {rows_not_configured}",
-    ]
-    not_proven = report.get("rows_not_proven") or []
-    if not_proven:
-        lines.append(f"- Rows not proven: {', '.join(not_proven)}")
-    lines += [
+        f"- Rows not proven: {rows_not_proven}",
         "",
         "Biweekly candidate / stable release: NOT_AUTHORIZED.",
         "",

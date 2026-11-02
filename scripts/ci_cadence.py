@@ -355,6 +355,7 @@ def release_evidence(
 SUPPORTED_PLATFORMS = frozenset(("linux", "macos", "windows"))
 STANDARD_SECONDARY_PLATFORMS = ("macos", "windows")
 DEFAULT_ROTATION_CONFIG = Path("docs/ops/cadence-rotation.json")
+ROW_ID_PATTERN = re.compile(r"^[a-z0-9_-]+\Z")
 
 
 def validate_rotation_config(config: Mapping[str, Any]) -> dict[str, Any]:
@@ -386,7 +387,7 @@ def validate_rotation_config(config: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(row, Mapping):
             raise ValueError("each rotation row must be an object")
         rid = row.get("id")
-        if not isinstance(rid, str) or not rid or rid in seen_ids:
+        if not isinstance(rid, str) or not ROW_ID_PATTERN.fullmatch(rid) or rid in seen_ids:
             raise ValueError(f"invalid or duplicate row id: {rid}")
         seen_ids.add(rid)
 
@@ -404,17 +405,26 @@ def validate_rotation_config(config: Mapping[str, Any]) -> dict[str, Any]:
         ):
             raise ValueError(f"missing runner labels in row: {rid}")
 
-        is_primary = row.get("primary", False)
-        if type(is_primary) is not bool:
+        has_primary_flag = "primary" in row
+        is_primary = row.get("primary")
+        if has_primary_flag and type(is_primary) is not bool:
             raise ValueError(f"row primary must be boolean in row: {rid}")
+        if is_primary is True and platform != "linux":
+            raise ValueError(
+                f"primary row must have platform 'linux', got '{platform}' in row: {rid}"
+            )
+
+        if not has_primary_flag and platform == "linux" and primary_row is None:
+            effective_primary = True
+        else:
+            effective_primary = bool(is_primary)
 
         row_dict = {
             "id": rid,
             "platform": platform,
             "backend": backend,
             "runner": list(runner),
-            "primary": is_primary
-            or (platform == "linux" and is_primary is not False and primary_row is None),
+            "primary": effective_primary,
         }
         if row_dict["primary"]:
             if primary_row is not None:
@@ -548,7 +558,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"Config file not found: {args.config}\n")
         return 2
 
-    raw_config = json.loads(args.config.read_text(encoding="utf-8"))
+    try:
+        raw_config = json.loads(args.config.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        sys.stderr.write(f"Config read/parse error: {exc}\n")
+        return 1
 
     if args.check:
         try:
@@ -562,12 +576,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.at:
         try:
             at_dt = datetime.fromisoformat(args.at.replace("Z", "+00:00"))
-            if at_dt.tzinfo is None:
-                at_val: date | datetime = date.fromisoformat(args.at)
-            else:
-                at_val = at_dt
+            at_val: date | datetime = at_dt.astimezone(UTC).date() if at_dt.tzinfo else at_dt.date()
         except ValueError:
-            at_val = date.fromisoformat(args.at)
+            try:
+                at_val = date.fromisoformat(args.at)
+            except ValueError as exc:
+                sys.stderr.write(f"Invalid date/datetime: {args.at} ({exc})\n")
+                return 1
     else:
         at_val = datetime.now(UTC).date()
 
@@ -583,6 +598,7 @@ def main(argv: list[str] | None = None) -> int:
     state = decision["state"]
     reason = decision["reason"]
     missing = ",".join(decision.get("missing_labels", []))
+    runner_json = json.dumps(row.get("runner", []))
 
     print(f"Date: {decision['date']}")
     print(f"State: {state}")
@@ -596,6 +612,7 @@ def main(argv: list[str] | None = None) -> int:
             out.write(f"state={state}\n")
             out.write(f"reason={reason}\n")
             out.write(f"missing_labels={missing}\n")
+            out.write(f"runner={runner_json}\n")
 
     return 0
 

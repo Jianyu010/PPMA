@@ -221,7 +221,7 @@ jobs:
     permissions:
       contents: read
 
-  secondary-row:
+  secondary-plan:
     needs: [night]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate]
@@ -233,6 +233,7 @@ jobs:
       platform: ${{ steps.rotate.outputs.platform }}
       state: ${{ steps.rotate.outputs.state }}
       reason: ${{ steps.rotate.outputs.reason }}
+      runner: ${{ steps.rotate.outputs.runner }}
     steps:
       - name: Fetch cadence scripts and config (contents API)
         timeout-minutes: 2
@@ -240,40 +241,108 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }}
         run: |
-          mkdir -p "$RUNNER_TEMP/cadence/scripts" "$RUNNER_TEMP/cadence/docs/ops"
-          curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
-            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
-            -o "$RUNNER_TEMP/cadence/scripts/ci_cadence.py" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_cadence.py?ref=$REF"
-          curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
-            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
-            -o "$RUNNER_TEMP/cadence/docs/ops/cadence-rotation.json" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/docs/ops/cadence-rotation.json?ref=$REF"
+          set -euo pipefail
+          dir="$RUNNER_TEMP/cadence"
+          rm -rf "$dir"
+          mkdir -p "$dir/scripts" "$dir/docs/ops"
+          for pair in "scripts/ci_cadence.py:scripts/ci_cadence.py" "docs/ops/cadence-rotation.json:docs/ops/cadence-rotation.json"; do
+            src="${pair%%:*}"
+            dst="$dir/${pair##*:}"
+            rm -f "$dst"
+            curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+              -o "$dst" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/$src?ref=$REF"
+            [ -s "$dst" ] || { echo "::error::failed to fetch $src"; exit 1; }
+          done
 
       - name: Select secondary row from cadence rotation
         id: rotate
-        env:
-          GITHUB_OUTPUT: ${{ github.output }}
         run: |
           python3 "$RUNNER_TEMP/cadence/scripts/ci_cadence.py" \
             --config "$RUNNER_TEMP/cadence/docs/ops/cadence-rotation.json" \
             --github-output "$GITHUB_OUTPUT"
 
       - name: Judge secondary row availability
+        env:
+          STATE: ${{ steps.rotate.outputs.state }}
+          REASON: ${{ steps.rotate.outputs.reason }}
+          ROW: ${{ steps.rotate.outputs.row }}
         run: |
-          state="${{ steps.rotate.outputs.state }}"
-          reason="${{ steps.rotate.outputs.reason }}"
-          echo "Secondary rotation state: $state ($reason)"
+          set -euo pipefail
+          echo "Secondary rotation state: $STATE ($REASON)"
           {
             echo "### Secondary platform row rotation"
-            echo "- State: $state"
-            echo "- Reason: $reason"
-            echo "- Row: ${{ steps.rotate.outputs.row || 'none' }}"
+            echo "- State: $STATE"
+            echo "- Reason: $REASON"
+            echo "- Row: ${ROW:-none}"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$state" = "BLOCKED" ]; then
-            echo "::error::Secondary row is $reason"
+          if [ "$STATE" = "BLOCKED" ]; then
+            echo "::error::Secondary row is $REASON"
             exit 1
           fi
+
+  secondary-run:
+    needs: [secondary-plan]
+    if: ${{ !cancelled() && needs.secondary-plan.result == 'success' && needs.secondary-plan.outputs.state == 'CONFIGURED' }}
+    runs-on: ${{ fromJSON(needs.secondary-plan.outputs.runner) }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Fetch the exact candidate (API archive, no git)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+            curl -fsSL --config - --connect-timeout 10 --max-time 120 --retry 3 --retry-all-errors \
+            -o "$RUNNER_TEMP/secondary-tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA"
+          tar -xzf "$RUNNER_TEMP/secondary-tree.tar.gz" -C "$GITHUB_WORKSPACE" \
+            --strip-components=1 --no-same-owner
+      - uses: astral-sh/setup-uv@v7
+      - name: Install dependencies
+        run: uv sync ${PPMA_UV_LOCK:---locked}
+      - name: Execute secondary platform check
+        env:
+          PLATFORM: ${{ needs.secondary-plan.outputs.platform }}
+        run: |
+          uv run ${PPMA_UV_LOCK:---locked} pytest tests/scenarios/ -k "not live" --durations=10
+      - name: Stage secondary platform execution receipt
+        if: ${{ always() }}
+        env:
+          PLATFORM: ${{ needs.secondary-plan.outputs.platform }}
+          ROW: ${{ needs.secondary-plan.outputs.row }}
+          STATUS: ${{ job.status }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/secondary-evidence"
+          python3 -c "
+          import json, os
+          from datetime import datetime, UTC
+          status = os.environ['STATUS'].upper()
+          receipt = {
+              'schema': 'ppma-secondary-evidence-v1',
+              'sha': os.environ['GITHUB_SHA'],
+              'platform': os.environ['PLATFORM'],
+              'id': os.environ['ROW'],
+              'result': 'PASS' if status == 'SUCCESS' else 'FAIL',
+              'completed_at': datetime.now(UTC).isoformat(),
+          }
+          with open('$RUNNER_TEMP/secondary-evidence/receipt.json', 'w') as f:
+              json.dump(receipt, f, indent=2)
+          "
+      - name: Upload secondary execution evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: secondary-evidence-${{ github.sha }}-${{ needs.secondary-plan.outputs.platform }}
+          path: ${{ runner.temp }}/secondary-evidence/receipt.json
+          retention-days: 30
 
   missions-fake:
     needs: [night]
@@ -1283,7 +1352,7 @@ jobs:
           python3 -m scripts.ci_status_summary pr
 
   report:
-    needs: [check, soak, live, missions-fake, preflight, secondary-row]
+    needs: [check, soak, live, missions-fake, preflight, secondary-plan, secondary-run]
     if: ${{ always() && github.ref == 'refs/heads/main' && needs.check.result != 'skipped' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 21
