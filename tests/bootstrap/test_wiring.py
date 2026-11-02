@@ -707,7 +707,9 @@ def test_a_cli_or_a2a_main_answers_unchanged_with_the_feature_off(
     answer = asyncio.run(pooled.ask(request))
 
     assert len(engine.seen) == 1, "one ask, one engine call: no shadow run and no second leg"
-    assert replace(engine.seen[0], budget=request.budget) == request, (
+    # The pool stamps the ask's own wall bound as a deadline (#154), the one field it adds.
+    assert engine.seen[0].deadline is not None, "the ask reached the engine without a bound"
+    assert replace(engine.seen[0], budget=request.budget, deadline=None) == request, (
         "routing reworded nothing; only the retry level below it narrows the remaining budget"
     )
     assert (answer.text, answer.provenance.adapter) == ("from the main engine", kind)

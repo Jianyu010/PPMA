@@ -10,6 +10,7 @@ import pytest
 from ppma.hyper_agent.adapters.agents.pool import CAPACITY, SYSTEM1_HEADROOM, PooledAgent
 from ppma.hyper_agent.ports import (
     AskAnswer,
+    AskBudget,
     AskRequest,
     BudgetExhaustedError,
     JsonShape,
@@ -283,6 +284,68 @@ async def test_an_ask_with_time_left_waits_for_its_slot() -> None:
     engine.open_wide()
     assert (await asyncio.wait_for(waiting, timeout=5)).text == "done"
     await asyncio.wait_for(running, timeout=5)
+
+
+class _Captured:
+    """An engine that records the requests it was asked, deadline included."""
+
+    def __init__(self) -> None:
+        self.seen: list[AskRequest] = []
+
+    @property
+    def name(self) -> str:
+        """The adapter id."""
+        return "captured"
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.seen.append(request)
+        return _answer()
+
+
+@pytest.mark.anyio
+async def test_an_ask_with_no_deadline_is_bounded_by_the_deployment_ask_bound() -> None:
+    """The gate names no deadline of its own, and it must still not queue past its budget.
+
+    The pool refuses a slot that arrives after the time the runtime was willing to give the ask;
+    without a stamped deadline the latest gate would wait behind the lane's holder forever.
+    """
+    engine = _Watched()
+    pool = PooledAgent(
+        engine, capacity=1, system1_headroom=0, clock=lambda: POOL_NOW, ask_seconds=0.02
+    )
+    running = asyncio.create_task(pool.ask(_system2_request()))
+    await _until(lambda: engine.running == 1)
+    with pytest.raises(BudgetExhaustedError) as refused:
+        await asyncio.wait_for(pool.ask(_gate_request()), timeout=5)
+    assert refused.value.calls == 0, "the pool never reached the engine"
+    assert engine.calls == [ServiceClass.SYSTEM2], "the late gate asked no engine"
+    assert not pool._system1_waiters, "a refused ask leaves no waiter behind"
+    engine.open_wide()
+    await asyncio.wait_for(running, timeout=5)
+
+
+@pytest.mark.anyio
+async def test_a_task_s_own_budget_is_the_deadline_it_is_given() -> None:
+    """A task that sets its own wall bound keeps it: the deployment value never shortens it."""
+    engine = _Captured()
+    pool = PooledAgent(engine, clock=lambda: POOL_NOW, ask_seconds=1.0)
+    await pool.ask(replace(_system1_request(), budget=AskBudget(max_seconds=300.0)))
+    assert engine.seen[0].deadline == POOL_NOW + timedelta(seconds=300)
+
+
+@pytest.mark.anyio
+async def test_a_deadline_the_core_set_is_kept_unchanged() -> None:
+    """A wake-relative deadline is the Core's word, not the pool's default to overwrite."""
+    engine = _Captured()
+    pool = PooledAgent(engine, clock=lambda: POOL_NOW, ask_seconds=300.0)
+    deadline = POOL_NOW + timedelta(seconds=5)
+    await pool.ask(replace(_system1_request(), deadline=deadline))
+    assert engine.seen[0].deadline == deadline
+
+
+def test_a_non_positive_ask_bound_is_refused() -> None:
+    with pytest.raises(ValueError, match="positive, finite"):
+        PooledAgent(_Watched(), ask_seconds=0)
 
 
 def test_the_defaults_never_queue_normal_work() -> None:

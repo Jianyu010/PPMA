@@ -11,9 +11,12 @@ gets the next free slot ahead of any queued System-2 ask. System 1 can use the w
 rate limit is implied (ADR-0028 Amendment 1): a slot is a slot in flight, never a count per
 second, and a freed slot is handed straight to the next waiter.
 
-The pool bounds concurrency, and a queued ask's wait by its own deadline: an ask that cannot get
-a slot by the deadline the Core set is refused with ``BudgetExhaustedError`` (nothing sent) rather
-than blocking a lane past its budget, so the Core can answer by rule (ADR-0028 §7). Retries, the
+The pool bounds concurrency, and a queued ask's wait by the deadline it carries: an ask that
+cannot get a slot by then is refused with ``BudgetExhaustedError`` (nothing sent) rather than
+blocking a lane past its budget, so the Core can answer by rule (ADR-0028 §7). An ask that names
+no deadline is given one from the wall bound it already has — its own ``AskBudget.max_seconds``,
+or the deployment's ``ask_seconds`` (#564) — so a gate ask, which carries no deadline of its own,
+cannot queue past the time the runtime was willing to give it either (#154). Retries, the
 per-attempt timeout and the money budget stay where they are (``call_policy``, ``tally``); the
 pool adds no retry of its own and passes every answer and every failure through unchanged.
 
@@ -25,11 +28,20 @@ ask cancelled while it waits never holds a slot nobody can free.
 from __future__ import annotations
 
 import asyncio
+import math
 from collections import deque
 from collections.abc import Callable
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
-from ppma.hyper_agent.ports import Agent, AskAnswer, AskRequest, ServiceClass, service_class
+from ppma.hyper_agent.ports import (
+    DEFAULT_ASK_SECONDS,
+    Agent,
+    AskAnswer,
+    AskRequest,
+    ServiceClass,
+    service_class,
+)
 from ppma.hyper_agent.ports.errors import BudgetExhaustedError
 
 
@@ -60,15 +72,19 @@ class PooledAgent:
         capacity: int = CAPACITY,
         system1_headroom: int = SYSTEM1_HEADROOM,
         clock: Callable[[], datetime] = _now,
+        ask_seconds: float = DEFAULT_ASK_SECONDS,
     ) -> None:
         if capacity < 1:
             raise ValueError("the pool needs at least one slot")
         if not 0 <= system1_headroom < capacity:
             raise ValueError("the System-1 headroom must be at least 0 and smaller than capacity")
+        if not math.isfinite(ask_seconds) or ask_seconds <= 0:
+            raise ValueError("the pool's ask_seconds must be a positive, finite number")
         self._inner = inner
         self._capacity = capacity
         self._system2_capacity = capacity - system1_headroom
         self._clock = clock
+        self._ask_seconds = ask_seconds
         self._in_flight: dict[ServiceClass, int] = {
             ServiceClass.SYSTEM1: 0,
             ServiceClass.SYSTEM2: 0,
@@ -88,12 +104,32 @@ class PooledAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Answer through the inner agent, holding one slot of the request's class."""
+        request = self._deadlined(request)
         klass = service_class(request)
         await self._acquire(klass, request.deadline)
         try:
             return await self._inner.ask(request)
         finally:
             self._release(klass)
+
+    def _deadlined(self, request: AskRequest) -> AskRequest:
+        """``request`` with an absolute deadline when it names none (#154).
+
+        The Core sets a deadline where the answer stops being wanted (a wake-relative exit
+        check, say), and that one is kept. Every other ask still has a wall bound: its own
+        ``AskBudget.max_seconds``, else the deployment's ``ask_seconds``. Stamping that bound as
+        a deadline is what lets the pool refuse a slot that arrives too late — an unbounded
+        queue wait is the one way a System-1 ask could still sit behind a flood — and it never
+        tightens a budget the task set itself.
+        """
+        if request.deadline is not None:
+            return request
+        seconds = request.budget.max_seconds
+        return replace(
+            request,
+            deadline=self._clock()
+            + timedelta(seconds=self._ask_seconds if seconds is None else seconds),
+        )
 
     def _admits(self, klass: ServiceClass) -> bool:
         """Whether an ask of ``klass`` may take a slot now."""
