@@ -55,9 +55,32 @@ HARD_JOBS = ("soak", "live")
 """A red night in the real-model lanes is a hard-invariant failure: it throttles at once (#2067)."""
 
 
+def secondary_failure(needs: dict[str, Any]) -> tuple[str, str] | None:
+    """If a secondary platform row ran and failed or was blocked, return (row_name, reason)."""
+    for name in ("secondary-row", "secondary"):
+        job = needs.get(name)
+        if not job or not isinstance(job, dict):
+            continue
+        outputs = job.get("outputs", {})
+        row = outputs.get("row") or outputs.get("platform") or "secondary"
+        state = outputs.get("state")
+        reason = outputs.get("reason", "")
+        if job.get("result") != "success" or state in ("FAIL", "BLOCKED"):
+            return str(row), str(reason or state or job.get("result", "failure"))
+    return None
+
+
 def failed_jobs(needs: dict[str, Any]) -> list[str]:
     """Jobs whose result is not success (failure, cancelled, skipped by a failure)."""
-    return sorted(name for name, job in needs.items() if job.get("result") != "success")
+    sec = secondary_failure(needs)
+    result: list[str] = []
+    for name, job in sorted(needs.items()):
+        if job.get("result") != "success":
+            if name in ("secondary-row", "secondary") and sec:
+                result.append(f"{name} ({sec[0]})")
+            else:
+                result.append(name)
+    return result
 
 
 def collect_summaries(directory: Path | None) -> str:
@@ -80,6 +103,8 @@ def report_body(
     summaries: str,
     sha: str,
     run: str,
+    *,
+    secondary_info: tuple[str, str] | None = None,
 ) -> str:
     """The issue body (or comment) for a failed night."""
     lines = [
@@ -87,6 +112,13 @@ def report_body(
         "",
         "Failed jobs: " + ", ".join(f"`{name}`" for name in failed),
         "",
+    ]
+    if secondary_info:
+        lines += [
+            f"Secondary platform row failure: `{secondary_info[0]}` ({secondary_info[1]}).",
+            "",
+        ]
+    lines += [
         f"Commits since the last green nightly: {compare_url}"
         if compare_url
         else "No earlier green nightly to compare with.",
@@ -337,7 +369,15 @@ def run(gh: GitHub, needs: dict[str, Any], summaries: str, env: dict[str, str]) 
         return f"green; closed #{number}"
     green = gh.last_green_sha(env.get("NIGHTLY_WORKFLOW", "nightly.yml"))
     compare = f"{server}/{gh.repo}/compare/{green}...{sha}" if green and green != sha else None
-    body = report_body(failed, run_url, compare, summaries, sha, env.get("GITHUB_RUN_ID", ""))
+    body = report_body(
+        failed,
+        run_url,
+        compare,
+        summaries,
+        sha,
+        env.get("GITHUB_RUN_ID", ""),
+        secondary_info=secondary_failure(needs),
+    )
     if issue is not None:
         gh.call("POST", f"/issues/{issue['number']}/comments", {"body": body})
         return f"failed; commented on #{issue['number']}"

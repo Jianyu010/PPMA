@@ -25,7 +25,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from scripts.ci_cadence import SHA, weekly
+from scripts.ci_cadence import (
+    SHA,
+    STANDARD_SECONDARY_PLATFORMS,
+    validate_rotation_config,
+    weekly,
+)
 from scripts.ci_cadence_actions import nightly_from_actions
 from scripts.ci_cadence_audit import download_artifact
 from scripts.ci_cadence_refs import create_weekly_checkpoint
@@ -283,6 +288,24 @@ def advance(
         "reason": _flat(checkpoint.reason),
         "ref": proof.planned_ref,
     }
+    rotation_file = Path("docs/ops/cadence-rotation.json")
+    if rotation_file.is_file():
+        try:
+            cfg = json.loads(rotation_file.read_text(encoding="utf-8"))
+            val = validate_rotation_config(cfg)
+            configured_platforms = {r["platform"] for r in val["rows"]}
+            missing = [p for p in STANDARD_SECONDARY_PLATFORMS if p not in configured_platforms]
+            result["rows_ran"] = ["linux"]
+            result["rows_blocked"] = [r["id"] for r in val["rows"] if not r.get("runner")]
+            result["rows_not_configured"] = missing
+        except Exception:
+            result["rows_ran"] = ["linux"]
+            result["rows_blocked"] = []
+            result["rows_not_configured"] = list(STANDARD_SECONDARY_PLATFORMS)
+    else:
+        result["rows_ran"] = ["linux"]
+        result["rows_blocked"] = []
+        result["rows_not_configured"] = list(STANDARD_SECONDARY_PLATFORMS)
     return result
 
 
@@ -292,23 +315,37 @@ def summary(report: Mapping[str, Any]) -> str:
     skipped = checkpoint["state"] == "SKIPPED"
     ref = checkpoint["ref"] or ("none due" if skipped else "BLOCKED")
     proven = "none due" if skipped else "BLOCKED"
-    return "\n".join(
-        [
-            "## Weekly rollback checkpoint (#1284; create-only)",
-            "",
-            "A checkpoint is a rollback point, never a release or candidate authorization.",
-            "",
-            f"- State: {checkpoint['state']}",
-            f"- Planned ref: {ref}",
-            f"- Proven Nightly SHA: {report['proven_nightly_sha'] or proven}",
-            f"- Source run / attempt: {report['source_run_id']} / {report['source_attempt']}",
-            f"- Tag created by this run: {'yes' if report['created'] else 'no'}",
-            f"- Reason: {_flat(checkpoint['reason'])}",
-            "",
-            "Biweekly candidate / stable release: NOT_AUTHORIZED.",
-            "",
-        ]
+    rows_ran = ", ".join(report.get("rows_ran", ["linux"]))
+    rows_blocked = ", ".join(report.get("rows_blocked", [])) or "none"
+    rows_not_configured = (
+        ", ".join(report.get("rows_not_configured", ["macos", "windows"])) or "none"
     )
+    lines = [
+        "## Weekly rollback checkpoint (#1284; create-only)",
+        "",
+        "A checkpoint is a rollback point, never a release or candidate authorization.",
+        "",
+        f"- State: {checkpoint['state']}",
+        f"- Planned ref: {ref}",
+        f"- Proven Nightly SHA: {report['proven_nightly_sha'] or proven}",
+        f"- Source run / attempt: {report['source_run_id']} / {report['source_attempt']}",
+        f"- Tag created by this run: {'yes' if report['created'] else 'no'}",
+        f"- Reason: {_flat(checkpoint['reason'])}",
+        "",
+        "### Platform rows",
+        f"- Rows that ran: {rows_ran}",
+        f"- Rows blocked: {rows_blocked}",
+        f"- Rows not configured: {rows_not_configured}",
+    ]
+    not_proven = report.get("rows_not_proven") or []
+    if not_proven:
+        lines.append(f"- Rows not proven: {', '.join(not_proven)}")
+    lines += [
+        "",
+        "Biweekly candidate / stable release: NOT_AUTHORIZED.",
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def main() -> int:

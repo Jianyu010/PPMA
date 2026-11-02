@@ -221,6 +221,60 @@ jobs:
     permissions:
       contents: read
 
+  secondary-row:
+    needs: [night]
+    if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      row: ${{ steps.rotate.outputs.row }}
+      platform: ${{ steps.rotate.outputs.platform }}
+      state: ${{ steps.rotate.outputs.state }}
+      reason: ${{ steps.rotate.outputs.reason }}
+    steps:
+      - name: Fetch cadence scripts and config (contents API)
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cadence/scripts" "$RUNNER_TEMP/cadence/docs/ops"
+          curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+            -o "$RUNNER_TEMP/cadence/scripts/ci_cadence.py" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_cadence.py?ref=$REF"
+          curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+            -o "$RUNNER_TEMP/cadence/docs/ops/cadence-rotation.json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/docs/ops/cadence-rotation.json?ref=$REF"
+
+      - name: Select secondary row from cadence rotation
+        id: rotate
+        env:
+          GITHUB_OUTPUT: ${{ github.output }}
+        run: |
+          python3 "$RUNNER_TEMP/cadence/scripts/ci_cadence.py" \
+            --config "$RUNNER_TEMP/cadence/docs/ops/cadence-rotation.json" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Judge secondary row availability
+        run: |
+          state="${{ steps.rotate.outputs.state }}"
+          reason="${{ steps.rotate.outputs.reason }}"
+          echo "Secondary rotation state: $state ($reason)"
+          {
+            echo "### Secondary platform row rotation"
+            echo "- State: $state"
+            echo "- Reason: $reason"
+            echo "- Row: ${{ steps.rotate.outputs.row || 'none' }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$state" = "BLOCKED" ]; then
+            echo "::error::Secondary row is $reason"
+            exit 1
+          fi
+
   missions-fake:
     needs: [night]
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
@@ -1229,7 +1283,7 @@ jobs:
           python3 -m scripts.ci_status_summary pr
 
   report:
-    needs: [check, soak, live, missions-fake, preflight]
+    needs: [check, soak, live, missions-fake, preflight, secondary-row]
     if: ${{ always() && github.ref == 'refs/heads/main' && needs.check.result != 'skipped' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
     timeout-minutes: 21

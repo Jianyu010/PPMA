@@ -144,6 +144,25 @@ A resubmitted candidate (a fix after Tuesday) is a new SHA. **Every** automated 
 manual sign-off is redone on it; all evidence for the old SHA is STALE. **Evidence from two SHAs
 is never combined.**
 
+### 3.2 Secondary platform row rotation
+
+To ensure platform-specific breaks (such as macOS and Windows) do not survive undetected
+between biweekly cycles, the repository schedules a deterministic secondary-row rotation:
+
+- `docs/ops/cadence-rotation.json` lists secondary rows (`macos`, `windows`, backend labels) and
+  a minimum frequency (default 2 nights per week).
+- Linux always runs every night. One secondary row rotates through the night, selected deterministically
+  as a pure function of date and config (`target_date.toordinal() % len(secondary_rows)`).
+- A row with no runner reports `BLOCKED (no runner)`, never skipped-green.
+- A red secondary row comments on the nightly issue with the row named.
+- The pinned Linux row alone still decides the nightly tag (§2); secondary failure cannot tag or untag
+  the Linux commit.
+- A red secondary row blocks the corresponding biweekly row and appears in the weekly checkpoint as
+  `not proven`.
+- The weekly runs every configured row that has an available runner.
+- Until a macOS/Windows runner exists, the configuration contains only Linux, and the rotation job
+  reports `NOT_CONFIGURED` with the missing platform labels.
+
 ## 4. Pass bars and metrics
 
 **Adopted 2026-10-29.** A cadence claim requires complete functional coverage and performance
@@ -1054,6 +1073,10 @@ the scenarios replacing them have proved themselves.
 | biweekly | candidate on the second Tuesday; stamp Thursday; release Friday | skip the release if not re-proved by Friday |
 | artifact retention | nightly 30 days; weekly and biweekly 365 days | the checkpoint manifest outlives the artifacts (§8.4) |
 | PR gate mode | report-only until adopted | one switch for all rows except the reservoir-close rule, which always fails |
+| secondary rotation frequency | 2 nights per week per secondary row | each configured row appears at least twice in 14 days (§3.2) |
+| secondary rotation selection | deterministic date modulo configured secondary rows | pure function of UTC date and `cadence-rotation.json` |
+| secondary row missing runner | `BLOCKED (no runner)` | never skipped-green; comments on nightly issue |
+| unconfigured secondary rows | `NOT_CONFIGURED` | names missing labels; distinct from BLOCKED |
 
 > **Origin.** Consolidated on 2026-10-23 from the team's release-cadence proposal, the owner's
 > design review (scenario grouping, human-run cases, the feature gate) and three review rounds of

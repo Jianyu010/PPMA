@@ -451,6 +451,17 @@ jobs:
           PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
         run: make live
 
+      - name: Verify configured cadence rotation rows
+        id: rotation-rows
+        if: ${{ always() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f docs/ops/cadence-rotation.json ]; then
+            python3 scripts/ci_cadence.py --config docs/ops/cadence-rotation.json --table >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Write redacted SHA-bound execution receipt
         if: ${{ always() }}
         shell: bash
