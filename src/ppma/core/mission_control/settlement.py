@@ -80,8 +80,10 @@ async def settle_result(
             terminalized = step.retire_routes
             # The revision is the fence owner controls and decision requests are checked
             # against, so it follows every change the settlement commits — recording the
-            # checkpoint is one — and not only a moved pair (#1519 F4).
-            task_advanced = step.changed or task.checkpoint_ref != key
+            # checkpoint and clearing the task's locks are both changes — and not only a moved
+            # pair (#1519 F4, F5).
+            released = step.release_locks and bool(task.resource_locks)
+            task_advanced = step.changed or task.checkpoint_ref != key or released
             if step.execution is not None and execution_ended(step.execution):
                 ended = step.execution
             changed.append(

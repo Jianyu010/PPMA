@@ -213,13 +213,16 @@ def _pause(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> Li
             retain_pending=True,
         )
     if execution is ExecutionCondition.STOPPED:
-        # Already confirmed dead: no need to pass through ``pausing``.
+        # Already confirmed dead: no need to pass through ``pausing``. The stop this skips is
+        # still a verified stop, so the dead execution's locks go here rather than waiting for a
+        # resume or a revoke that may never come (#1519).
         return _step(
             TaskLifecycle.PAUSED,
             ExecutionCondition.STOPPED,
             "pause with a confirmed stop",
             changed=True,
             retain_pending=True,
+            release_locks=True,
         )
     return _step(
         TaskLifecycle.PAUSING,

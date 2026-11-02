@@ -444,6 +444,21 @@ def test_l03_pause_with_nothing_to_stop_is_directly_paused() -> None:
     assert already_dead.execution is ExecutionCondition.STOPPED
 
 
+def test_l03_a_pause_of_an_execution_already_stopped_releases_its_locks() -> None:
+    """L03: the verified stop a pause skips ``pausing`` for is still a verified stop.
+
+    A status line can prove the end while the task keeps running (#1519), and the status path
+    deliberately records evidence without releasing anything. Pausing that pair is the step that
+    settles it, so the dead execution's lock goes with it — otherwise the resource stays locked by
+    a task that is not running, and nothing but a resume or a revoke would ever free it.
+    """
+    step = next_step(TaskLifecycle.RUNNING, ExecutionCondition.STOPPED, LifecycleAction.PAUSE)
+    assert step.lifecycle is TaskLifecycle.PAUSED
+    assert step.release_locks is True
+    never_started = next_step(TaskLifecycle.READY, None, LifecycleAction.PAUSE)
+    assert never_started.release_locks is False, "nothing ran, so there is no lock to release"
+
+
 @pytest.mark.parametrize("lifecycle", _TERMINAL_LIFECYCLES)
 def test_l03_pause_on_terminal_is_refused(lifecycle: TaskLifecycle) -> None:
     """L03: a terminal task cannot be paused."""
