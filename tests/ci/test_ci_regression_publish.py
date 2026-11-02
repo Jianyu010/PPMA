@@ -361,7 +361,12 @@ def test_passing_sibling_without_active_case_cannot_disappear() -> None:
                 "id": "not-yet-measured",
                 "verdict": "PASS",
                 "cases": [
-                    {"id": "probation", "status": "probation", "verdict": "PASS", "attempts": []}
+                    {
+                        "id": "probation",
+                        "status": "probation",
+                        "verdict": "PASS",
+                        "attempts": [],
+                    }
                 ],
             }
         )
