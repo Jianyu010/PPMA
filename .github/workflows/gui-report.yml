@@ -375,11 +375,19 @@ jobs:
               --root "$GITHUB_WORKSPACE" \
               --out "$RUNNER_TEMP/gui-env.json" \
               --github-output "$GITHUB_OUTPUT" || env_drift=true
-          digest=$(python3 -c "
-          import json
-          data = json.load(open('$RUNNER_TEMP/gui-env.json'))
-          print(data.get('environment_digest', 'unverified'))
-          ")
+          if [ -f "$RUNNER_TEMP/gui-env.json" ]; then
+            digest=$(python3 -c "
+            import json
+            try:
+                data = json.load(open('$RUNNER_TEMP/gui-env.json'))
+                print(data.get('environment_digest', 'unverified'))
+            except Exception:
+                print('unverified')
+            ")
+          else
+            digest="unverified"
+            env_drift=true
+          fi
           env_args=(--environment-digest "$digest")
           if [ "$env_drift" = "true" ]; then
             env_args+=(--environment-drift)

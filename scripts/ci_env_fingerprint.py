@@ -80,7 +80,9 @@ def get_uv_version() -> str:
             check=False,
         )
         if res.returncode == 0 and res.stdout.strip():
-            return res.stdout.strip().splitlines()[0]
+            raw = res.stdout.strip().splitlines()[0]
+            match = re.search(r"uv\s+(\d+\.\d+\.\d+)", raw)
+            return match.group(0) if match else raw
     except (OSError, subprocess.SubprocessError):
         pass
     return UNVERIFIED
@@ -404,6 +406,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"error: cannot parse pinned manifest {args.pinned}: {exc}", file=sys.stderr)
             return 1
 
+        if not isinstance(pinned, Mapping):
+            print(f"error: pinned manifest {args.pinned} is not a JSON object", file=sys.stderr)
+            return 1
+
         if args.actual is not None:
             if not args.actual.is_file():
                 print(f"error: actual file {args.actual} not found", file=sys.stderr)
@@ -412,6 +418,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 actual = json.loads(args.actual.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 print(f"error: cannot parse actual file {args.actual}: {exc}", file=sys.stderr)
+                return 1
+            if not isinstance(actual, Mapping):
+                print(f"error: actual file {args.actual} is not a JSON object", file=sys.stderr)
                 return 1
         else:
             actual = capture_fingerprint(root=args.root)

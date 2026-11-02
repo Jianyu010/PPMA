@@ -616,3 +616,25 @@ def test_weekly_fake_old_nightly_tree_fingerprint_is_fail_closed(tmp_path: Path)
         lines = output.read_text(encoding="utf-8").splitlines()
         assert "drift=true" in lines
         assert "digest=unverified" in lines
+
+
+def test_cli_check_non_object_pinned_manifest(tmp_path: Path) -> None:
+    """CLI check returns 1 when pinned manifest is not a JSON object (#2098 F41)."""
+    pinned_path = tmp_path / "pinned.json"
+    pinned_path.write_text(json.dumps(["not", "an", "object"]), encoding="utf-8")
+    actual_path = tmp_path / "actual.json"
+    actual_path.write_text(json.dumps(FIXTURE_PINNED), encoding="utf-8")
+
+    code = main(["check", "--pinned", str(pinned_path), "--actual", str(actual_path)])
+    assert code == 1
+
+
+def test_cli_check_non_object_actual_manifest(tmp_path: Path) -> None:
+    """CLI check returns 1 when actual manifest is not a JSON object."""
+    pinned_path = tmp_path / "pinned.json"
+    pinned_path.write_text(json.dumps(FIXTURE_PINNED), encoding="utf-8")
+    actual_path = tmp_path / "actual.json"
+    actual_path.write_text(json.dumps("string-not-object"), encoding="utf-8")
+
+    code = main(["check", "--pinned", str(pinned_path), "--actual", str(actual_path)])
+    assert code == 1
