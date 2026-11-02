@@ -68,6 +68,7 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
         jobs = gh.paginate(base + f"/attempts/{run['attempt']}/jobs", key="jobs", max_pages=2)
         run["jobs"] = [{"name": j.get("name"), "status": j.get("status"), "conclusion": j.get("conclusion"),
                         "url": j.get("html_url"), "failed_steps": [s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"],
+                        "started_at": j.get("started_at"), "completed_at": j.get("completed_at"),
                         # The nightly proof is a *step* conclusion, not a job conclusion: the soak
                         # and live jobs still succeed when the owner has turned the night off.
                         # Only the proof and failed steps are kept; the snapshot stays small.
@@ -91,6 +92,7 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
     # contains no generic test-report format: the E2E tab links to real proof.
     run["artifacts"] = [{"id": a["id"], "name": a["name"],
                          "size": a.get("size_in_bytes"), "expired": a.get("expired"),
+                         "created_at": a.get("created_at"),
                          "url": (run.get("url") or f"https://github.com/{cfg.repo}/actions/runs/{run['id']}")
                          + f"/artifacts/{a['id']}"}
                         for a in artifacts
@@ -98,7 +100,11 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
                         and (a.get("workflow_run") or {}).get("id", run["id"]) == run["id"]
                         and (a.get("workflow_run") or {}).get("head_sha", run.get("sha")) == run.get("sha")
                         and (run.get("attempt", 1) <= 1 or
-                             (a.get("created_at") or "") >= (run.get("started_at") or ""))][:40]
+                             (a.get("created_at") or "") >= (run.get("started_at") or "") or
+                             # GitHub's re-run-failed-jobs preserves successful GUI/app jobs
+                             # and their earlier exact-run proof artifacts (#1293).
+                             re.fullmatch(r"(?:live-app-e2e-\d+-\d+|gui-report-[a-f0-9]{40}-\d+-\d+)",
+                                          a.get("name") or ""))][:40]
     cached = {str(t["artifact_id"]): t for t in (cache or {}).get("tests", [])}
     # Artifacts already read that held no test counts; the same artifact is not downloaded again.
     inspected = dict((cache or {}).get("inspected") or {})

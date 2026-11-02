@@ -50,11 +50,44 @@ def _stage_jobs(jobs, key):
 
 
 def _artifact(run, prefix):
-    expected = (f"gui-report-{run.get('sha')}-{run.get('attempt') or 1}-{run['id']}"
-                if prefix == "gui-report" else
-                f"{prefix}-{run['id']}-{run.get('attempt') or 1}")
-    return next((a for a in run.get("artifacts") or [] if a.get("name") == expected
-                 and not a.get("expired")), None)
+    attempt = run.get("attempt") or 1
+    if prefix not in {"gui-report", "live-app-e2e"}:
+        expected = f"{prefix}-{run['id']}-{attempt}"
+        return next((a for a in run.get("artifacts") or []
+                     if a.get("name") == expected and not a.get("expired")), None)
+
+    # A re-run of failed jobs advances the workflow attempt but keeps the successful
+    # GUI/app job from attempt 1. Only that same job's time-bounded, exact-run
+    # artifact is reusable. A newly executed job cannot inherit an older PASS.
+    if prefix == "gui-report":
+        pattern = re.compile(rf"gui-report-{re.escape(str(run.get('sha') or ''))}-(\d+)-{run['id']}\Z")
+        jobs = [j for j in _stage_jobs(run.get("jobs") or [], "gui_fake")
+                if (j.get("name") or "").lower().endswith("/ report")]
+    else:
+        pattern = re.compile(rf"live-app-e2e-{run['id']}-(\d+)\Z")
+        jobs = _stage_jobs(run.get("jobs") or [], "live_app")
+    if len(jobs) != 1 or jobs[0].get("conclusion") != "success":
+        return None
+    started, completed = jobs[0].get("started_at"), jobs[0].get("completed_at")
+    if attempt > 1 and (not started or not completed or started > completed):
+        return None
+    matches = []
+    for artifact in run.get("artifacts") or []:
+        name = artifact.get("name") or ""
+        found = pattern.fullmatch(name)
+        if not found or artifact.get("expired"):
+            continue
+        evidence_attempt = int(found.group(1))
+        if not 1 <= evidence_attempt <= attempt:
+            continue
+        if attempt > 1 and not (started <= (artifact.get("created_at") or "") <= completed):
+            continue
+        matches.append((evidence_attempt, artifact))
+    if not matches:
+        return None
+    latest = max(number for number, _ in matches)
+    candidates = [artifact for number, artifact in matches if number == latest]
+    return {**candidates[0], "evidence_attempt": latest} if len(candidates) == 1 else None
 
 
 def read_real_app_report(gh, cfg, run):
@@ -84,7 +117,7 @@ def read_real_app_report(gh, cfg, run):
         return None
     if (doc.get("tested_sha") != run.get("sha") or
             doc.get("run_id") != str(run.get("id")) or
-            doc.get("attempt") != str(run.get("attempt") or 1) or
+            doc.get("attempt") != str(artifact["evidence_attempt"]) or
             not SHA.fullmatch(str(doc.get("tested_sha") or ""))):
         return None
     status = doc.get("status")
