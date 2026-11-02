@@ -33,5 +33,7 @@ assumption that separate commits are one transaction.
 Owner clarification, 2026-11-02: keeping operational authority in Proactivity and
 execution owners does not exclude action status from Memory retrieval. A dedicated
 surface region should expose work already triggered or underway to authorized
-readers. Its publication, freshness and coordination contract is deferred; see
-[Proactivity–surface interaction](../architecture/proactivity-surface-interaction.md).
+readers. Publication, freshness and recovery now have a
+[concrete interface proposal](../specs/memory/commander-interface.md); cross-owner
+claim coordination remains deferred. See the
+[Proactivity–surface rationale](../architecture/proactivity-surface-interaction.md).

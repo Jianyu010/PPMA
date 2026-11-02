@@ -43,5 +43,9 @@ rules remain proposed; acceptance does not imply implementation.
   authorization, revision and failure semantics and pass the eventual conformance kit.
 
 Rationale and internal implications: [memory submission design](../architecture/memory-submission-design.md).
+The [Memory–Commander interface draft](../specs/memory/commander-interface.md)
+proposes menu/details, context revalidation, committed-change replay and explicit
+action-status publication. It preserves this submission subset and does not make
+Memory the operational owner of actions. Its new wire shapes remain proposals.
 Submission wire defaults are accepted in ADR-0001. This does not accept unrelated
 package matrices or the remaining architecture, or authorize migration/implementation.

@@ -1,7 +1,8 @@
 # Proactivity and the memory surface
 
-**Discussion record, 2026-11-02.** Owner-requested direction; detailed contract
-deliberately deferred. No implementation, new endpoint or protocol freeze.
+**Discussion record, updated 2026-11-02.** Owner-requested direction; the
+[Memory–Commander interface draft](../specs/memory/commander-interface.md) now proposes
+publication, retrieval and recovery with diagrams. No implementation or protocol freeze.
 
 ## Requirement and reason
 
@@ -15,7 +16,7 @@ does not meet that requirement. Memory may expose action status without taking
 over the operational state machine. Proactivity continues to track its work;
 execution and delivery retain their respective authoritative owners.
 
-## Boundary to discuss later
+## Boundary carried into the interface draft
 
 This belongs to a dedicated Proactivity–surface interaction contract, separate
 from source-event submission and its durable received acknowledgement. Do not
@@ -29,13 +30,13 @@ state from an inferred belief. Its physical storage and publication mechanism
 are not decided by this note. Standalone Memory must not require a running Linkie
 Proactivity instance or import its implementation.
 
-## Deferred questions, not new promises
+## Questions addressed by the draft, not accepted promises
 
 - Who can publish which action records; how identity and lifecycle updates work.
 - How publication relates to accepting, dispatching and completing an action.
 - Freshness, crash recovery and reconciliation of projected versus authoritative state.
 - Which reads include action status, with what visibility and revision guarantees.
-- How competing actors coordinate: reading an action-status surface alone cannot
+- Still deferred: how independent owners coordinate claims. Reading an action-status surface alone cannot
   guarantee duplicate prevention when two actors both read before either publishes.
 - How action status affects Memory trimming versus Commander context assembly;
   distinguish memory reassessment/expiry, action reconsideration and execution deadlines.

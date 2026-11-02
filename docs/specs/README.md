@@ -4,6 +4,6 @@
 
 | Area | When to read | Status |
 |---|---|---|
-| [Memory](memory/README.md) | Memory consumer operations and guarantees | Submission v1 accepted; other scenarios deferred; no implementation |
+| [Memory](memory/README.md) | Submission, retrieval, changes and the Commander interaction contract | Submission v1 accepted; Commander interface draft available; no implementation |
 
 Other scaffold areas have no substantive specifications yet.

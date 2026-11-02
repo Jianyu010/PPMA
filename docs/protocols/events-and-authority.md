@@ -1,6 +1,6 @@
 # Events, authority and failure semantics
 
-**Status: proposed architecture, not accepted or implemented.** No migration or implementation is authorized by this document.
+**Status: proposed architecture, except the bounded owner-selected consistency principle below.** No implementation or migration is authorized by this document.
 
 - Apps report observations; authorized actors decide actions. App traffic enters
   one authenticated public event-ingress contract. No hidden side-door writes.
@@ -22,3 +22,16 @@
   and model clearance at the actual boundaries. User-pinned policy is not learned away.
 - Preserve provenance for beliefs, acts and commands. Never emit raw model
   self-confidence as calibrated command confidence.
+
+## Owner-selected action consistency, 2026-11-02
+
+Decide from committed Memory, recheck before actual dispatch, and accept that
+Memory may change after the check and before dispatch. A queue-time check alone
+does not satisfy this principle. If the recheck detects change, reread and reconsider.
+This does not order Memory commits atomically with action release, or include
+observations that have been received but not yet processed.
+
+Only this consistency principle was accepted. The proposed routes, tokens,
+whole-revision validation, local transactions and outboxes are detailed in the
+[Memory–Commander interface draft](../specs/memory/commander-interface.md), including
+the race diagram. They have not been accepted as a complete mechanism or runtime-verified.

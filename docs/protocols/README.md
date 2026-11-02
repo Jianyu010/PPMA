@@ -10,13 +10,15 @@
 Read the relevant topics below before changing an affected area. These are
 normative architectural proposals except where explicitly marked accepted:
 submission v1 is accepted under ADR-0001; detailed package/ownership rules remain
-under discussion. Stable principles in AGENTS.md and
+under discussion. The bounded action-consistency principle in events-and-authority
+is also owner-selected; its interface mechanisms remain proposed. Stable principles in AGENTS.md and
 the owner-approved documentation convention apply now.
 
 | Topic | Read when |
 |---|---|
 | [Memory service](memory-service.md) | Accepted submission subset and proposed broader memory boundaries |
 | [Submission v1](../specs/memory/observation-submission.md) | Implementing or consuming the accepted JSON/multipart submission contract |
+| [Memory–Commander interface draft](../specs/memory/commander-interface.md) | Designing menu/details, revalidation, change replay, action-status publication and Host handoff; includes diagrams |
 | [Packages and processes](packages-and-processes.md) | Naming, distribution, substitution or deployment changes |
 | [Package dependencies](package-dependencies.md) | Adding an import, shared contract or cross-package call |
 | [Internal boundaries](internal-boundaries.md) | Designing components, ports, adapters or composition |

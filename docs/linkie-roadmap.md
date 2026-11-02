@@ -58,7 +58,7 @@ conceptual unless an accepted specification supplies a wire path.
 | MEM-02 | Proactivity, DM or authorized UI via its backend → Memory | Complete permitted surface menu; exact-ID requests and full permitted details; revision/origin information | Two-level direction agreed; settle entry/menu/detail shapes and changed/retired/denied ID behavior |
 | MEM-03 | Authorized owner tool via backend → Memory | Explicit correction, withdrawal or forgetting request and its observable outcome | Scenario identified; define distinct operations, authority, effects and retention |
 | MEM-04 | Memory → subscribed Backend/Proactivity/DM | Committed changes and resumable positions; consumer reconnect/resync | Scenario identified; define envelope, revision/cursor rules, delivery and retention |
-| MEM-05 | Proactivity ↔ Memory's action-status surface | Authorized operational-status publication and permitted read projection | Dedicated region requested; publication, freshness and coordination contract deferred |
+| MEM-05 | Proactivity ↔ Memory's action-status surface | Authorized operational-status publication and permitted read projection | Dedicated region requested; publication/recovery draft available; independent-owner claims deferred |
 | MEM-06 | Memory engine → Memory data/commit layer | Typed processing/commit operations, validated changes, evidence and read projections | Internal boundary to extract; single memory-state owner, no unvalidated model writes |
 | MEM-07 | Memory → HyperAgent public library APIs | Memory-owned prompts/schemas, model requirements, clearance, budgets; answers/usage/failures | Reuse current ports; remove product-specific coupling and define local composition |
 | MEM-08 | Launching host/operator → Memory service lifecycle | Configuration, readiness, stop/drain, backup/restore and version compatibility | Package/deployment contract to specify; ordinary reads must not depend on host internals |
@@ -110,6 +110,11 @@ Tasks:
 These are implementation/conformance tasks, not reasons to restart the finished API discussion.
 
 ### 1.4 Scenario 2 — Read a menu, then fetch details (MEM-02)
+
+The [Memory–Commander interface draft](specs/memory/commander-interface.md) now supplies
+concrete fields, paging, changed-ID handling, read coverage and validation proposals,
+plus MEM-04/05 interaction diagrams. Review those proposals against the tasks below;
+their existence does not mark the acceptance, implementation or measurement tasks complete.
 
 **Guiding scenario:** Commander or DM reads the complete permitted surface as a compact menu,
 selects entry E by exact ID, and requests its details. Between those reads, ingestion changes E,
@@ -224,9 +229,10 @@ proposing the same action solely because it sees the original need again.
 - [ ] Test competing proposals, delayed/out-of-order publication, crashes and stale readers.
   Standalone Memory must work with no running Proactivity instance.
 
-**Status:** the region and rationale are owner-requested; the detailed contract is deferred.
+**Status:** the region and rationale are owner-requested; a detailed
+[interface proposal](specs/memory/commander-interface.md) is now available.
 See the [recorded discussion](architecture/proactivity-surface-interaction.md).
-This can be designed jointly with Commander in parallel with MEM-02.
+Review this jointly with Commander and MEM-02; the mechanisms are not yet accepted or implemented.
 
 ### 1.9 Internal extraction, lifecycle and completion evidence (MEM-06–08)
 
@@ -569,14 +575,15 @@ because the documents now live at their canonical Linkie paths.
 | Working source | **None in this branch.** Legacy runtime, contracts implementation, tests, workflows, installers and build/dependency files removed from this tree; retained in source branches/history |
 | Design material | Canonical Linkie docs plus immutable showcase snapshot/digests; package documentation at target paths; complete provisional directory inventory retained |
 | Accepted contract | MEM-01 submission v1 design complete; standalone implementation/conformance pending |
-| Other contracts | MEM-02–08 and other package interfaces carry explicit open tasks above |
+| Other contracts | MEM-02/04/05 and Commander handoff have an interface draft; remaining acceptance and engineering tasks stay open |
 | Verification claims | Documentation integrity and code-free tree only. The interrupted legacy test run establishes no Linkie runtime or performance claim |
 | Publication | Branch push authorized; no deployment, remote repository rename, release or data migration |
 
-**Next discussion:** MEM-02 menu/detail entry semantics, especially “read menu E → E changes or
-retires → fetch E,” together with the Proactivity consumer needs. Keep submission closed except
-for implementation questions or new evidence. Start MEM-05 as its own joint boundary discussion;
-it must not be smuggled into submission or postponed until after Commander is built.
+**Next discussion:** review the [interface draft](specs/memory/commander-interface.md),
+especially “read menu E → E changes or retires → fetch E” and “an action is queued when its
+memory basis changes.” The committed-memory/pre-dispatch-recheck principle is owner-selected;
+wire fields and mechanisms remain proposals. Keep submission closed except for implementation
+questions or new evidence. Review MEM-05 jointly without folding it into submission.
 
 **Next engineering preparation:** pin the performance/capability baseline and map authoritative
 state; write the superseding ownership/dependency ADR and the first bounded implementation plans.

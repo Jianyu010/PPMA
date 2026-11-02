@@ -16,6 +16,10 @@ Updated 2026-11-02. This page is mutable current guidance, not a history log.
 - The maintainer has approved concise AGENTS guidance, README navigation,
   topic-based protocols/lessons and unified history with per-change entries.
 - Submission v1 is owner-accepted under [ADR-0001](adr/0001-memory-submission-v1.md).
+  The owner also selected committed-memory decisions with a pre-dispatch recheck,
+  accepting changes after that check; see [the bounded principle](protocols/events-and-authority.md).
+  The [Memory–Commander interface draft](specs/memory/commander-interface.md) supplies
+  proposed operations, fields, diagrams and failure handling, not accepted wire defaults.
   Other contract definitions, dependency matrices, ownership transitions and
   migration mechanics remain proposals. No executable Linkie gates exist yet.
 - The directory scaffold is provisional and partly speculative. It must be checked
@@ -43,5 +47,6 @@ authentication/source binding and wire defaults are accepted, not implemented. S
 Review follow-up: distinguish reception semantics from internal processing and
 deployment concerns; preserve the simple sensitivity-mark approach pending a
 concrete need for more. The owner requests a dedicated action-status region in
-Memory retrieval. Its [Proactivity–surface interaction contract](architecture/proactivity-surface-interaction.md)
-is recorded for later discussion, not designed or implemented yet.
+Memory retrieval. The [Proactivity–surface rationale](architecture/proactivity-surface-interaction.md)
+now links to a concrete interface proposal for publication, retrieval and recovery.
+Those mechanisms remain proposals; no implementation or runtime validation has occurred.
