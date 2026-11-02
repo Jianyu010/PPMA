@@ -146,7 +146,7 @@ def validate_predicate(kind: str, value: Any) -> None:
         # A saved-state read (#1293): a GUI control's click has to survive as the owner route's
         # new value, not merely as a label that happened to render. The route is a key of
         # ``LOCAL_ROUTES`` and the path a dotted walk into its JSON, so the predicate can only
-        # ever read those two documents.
+        # ever read those three documents.
         predicate = _mapping("local", value, {"route", "path", "value"}, set())
         _choice("local", "route", predicate["route"], frozenset(LOCAL_ROUTES))
         if not isinstance(predicate["path"], str) or not DOTTED_PATH_RE.fullmatch(
