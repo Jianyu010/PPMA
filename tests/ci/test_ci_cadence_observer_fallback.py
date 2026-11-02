@@ -276,17 +276,40 @@ def test_weekly_rejects_embedded_and_other_provider_token_shapes() -> None:
     for token in (
         "linux-ghp_" + "a" * 36,
         "linux-glpat-" + "a" * 24,
+        "linux-gldt-" + "a" * 24,
+        "linux-glrt-" + "a" * 24,
+        "linux-glptt-" + "a" * 24,
+        "linux-glcbt-" + "a" * 24,
+        "linux-gloas-" + "a" * 24,
+        "linux-glsoat-" + "a" * 24,
+        "linux-xoxc-" + "a" * 24,
+        "linux-xoxd-" + "a" * 24,
+        "linux-xoxe-" + "a" * 24,
         "windows-npm_" + "a" * 24,
         "linux-hf_" + "a" * 24,
         "macos-xapp-" + "a" * 24,
         "linux-xoxa-" + "a" * 24,
-        "linux-" + "a" * 32 + "-fake",
+        "linux-" + "a" * 40 + "-fake",
     ):
         report = weekly_receipt()
         report["rows_not_proven"] = [token]
         result = fallback("weekly-checkpoint.yml", report, outcome="success")
         assert result["checkpoint"]["state"] == "BLOCKED"
         assert result["rows_not_proven"] == []
+
+
+def test_weekly_accepts_legitimate_row_ids_with_short_prefixes_and_digest() -> None:
+    # Do not mistake task/disk names, backend names or 32-hex IDs for tokens.
+    for row_id in (
+        "task_run",
+        "disk-io",
+        "linux-hf_compat",
+        "windows-npm_registry",
+        "linux-" + "a" * 32 + "-fake",
+    ):
+        report = weekly_receipt()
+        report["rows_ran"] = [row_id]
+        assert fallback("weekly-checkpoint.yml", report, outcome="success") == report
 
 
 def test_candidate_pass_rejects_mixed_acknowledged_and_non_422_refusal() -> None:
