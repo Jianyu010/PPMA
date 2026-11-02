@@ -106,16 +106,22 @@ def _receipt(gh: Any, download: Callable[[int], bytes], *, run_id: int, attempt:
 
 
 class _PostCounter:
-    """Count the ref-creating POSTs the writer makes; every other call is passed through."""
+    """Count acknowledged ref creations, not tag-object POSTs or lost replies.
+
+    An annotated tag object can be created without publishing its ref. A
+    concurrent writer may win the ref race, and a lost ref POST response is
+    not an acknowledgement even when a fresh read finds the desired tag.
+    """
 
     def __init__(self, gh: Any) -> None:
         self._gh = gh
-        self.posts = 0
+        self.acknowledged_ref_posts = 0
 
     def call(self, method: str, path: str, *args: Any) -> Any:
-        if method == "POST":
-            self.posts += 1
-        return self._gh.call(method, path, *args)
+        response = self._gh.call(method, path, *args)
+        if method == "POST" and path == "/git/refs":
+            self.acknowledged_ref_posts += 1
+        return response
 
 
 def freeze(
@@ -258,7 +264,7 @@ def freeze(
     result["candidate_sha"] = candidate
     result["release_friday"] = tier["release_friday"]
     result["manifest_sha256"] = decision.manifest_digest
-    result["created"] = writes.posts > 0 and decision.state == "PASS"
+    result["created"] = writes.acknowledged_ref_posts == 1 and decision.state == "PASS"
     result["candidate"] = {
         "state": decision.state,
         "reason": _flat(decision.reason),
