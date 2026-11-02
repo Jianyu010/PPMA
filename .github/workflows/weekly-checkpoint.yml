@@ -190,7 +190,7 @@ jobs:
                       # exempt unrelated labels merely ending in di/ta.
                       r"sk[-_](?:proj|ant|svcacct|admin)[-_][a-z0-9_-]{20,}|"
                       r"(?<![a-z0-9])sk[-_](?:live|test)[-_][a-z0-9_-]{10,}|"
-                      r"(?<!\\bdi)(?<!\\bta)sk[-_](?:live|test)[-_][a-z0-9_-]{10,}|"
+                      r"(?<!\bdi)(?<!\bta)sk[-_](?:live|test)[-_][a-z0-9_-]{10,}|"
                       r"(?<![a-z0-9])sk[-_][a-z0-9_-]{20,}|[0-9a-f]{40,})",
                       value,
                   ) is None
