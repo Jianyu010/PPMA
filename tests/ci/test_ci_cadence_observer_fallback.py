@@ -130,13 +130,46 @@ def test_candidate_pass_rejects_ambiguous_post() -> None:
     assert result["candidate"]["state"] == "BLOCKED"
 
 
-def test_candidate_pass_rejects_definitively_rejected_post() -> None:
+def test_candidate_pass_accepts_verified_same_ref_422_race() -> None:
     report = candidate_receipt()
     report.update(
         created=False,
         ref_posts_acknowledged=0,
         ref_posts_rejected_4xx=1,
         ref_posts_rejected_422=1,
+    )
+    # The writer has re-read the exact annotated tag and verified the pins.
+    assert fallback("biweekly-candidate.yml", report, outcome="success") == report
+
+
+def test_candidate_pass_accepts_bounded_acknowledged_retry() -> None:
+    report = candidate_receipt()
+    report.update(
+        ref_posts_attempted=2,
+        ref_posts_rejected_4xx=1,
+        ref_posts_rejected_422=1,
+    )
+    assert fallback("biweekly-candidate.yml", report, outcome="success") == report
+
+
+def test_candidate_pass_rejects_non_422_client_refusal() -> None:
+    report = candidate_receipt()
+    report.update(
+        created=False,
+        ref_posts_acknowledged=0,
+        ref_posts_rejected_4xx=1,
+        ref_posts_rejected_422=0,
+    )
+    result = fallback("biweekly-candidate.yml", report, outcome="success")
+    assert result["candidate"]["state"] == "BLOCKED"
+
+
+def test_candidate_pass_rejects_unbounded_ref_retries() -> None:
+    report = candidate_receipt()
+    report.update(
+        ref_posts_attempted=5,
+        ref_posts_rejected_4xx=4,
+        ref_posts_rejected_422=4,
     )
     result = fallback("biweekly-candidate.yml", report, outcome="success")
     assert result["candidate"]["state"] == "BLOCKED"
@@ -213,6 +246,29 @@ def test_weekly_invalid_row_is_replaced_not_uploaded() -> None:
     assert result["rows_not_configured"] == []
     assert result["rows_not_proven"] == []
     assert result["environment_digest"] is None
+
+
+def test_weekly_real_rotation_id_vocabulary_is_preserved() -> None:
+    report = weekly_receipt()
+    report["rows_ran"] = ["linux", "windows-openai_compat"]
+    report["rows_not_proven"] = ["macos-fake"]
+    assert fallback("weekly-checkpoint.yml", report, outcome="success") == report
+
+
+def test_weekly_rejects_unvalidated_display_text() -> None:
+    report = weekly_receipt()
+    report["rows_ran"] = ["macos (not configured)"]
+    result = fallback("weekly-checkpoint.yml", report, outcome="success")
+    assert result["checkpoint"]["state"] == "BLOCKED"
+
+
+def test_weekly_refuses_token_shaped_row_values() -> None:
+    for token in ("ghp_" + "a" * 36, "sk-" + "a" * 38, "a" * 40):
+        report = weekly_receipt()
+        report["rows_not_proven"] = [token]
+        result = fallback("weekly-checkpoint.yml", report, outcome="success")
+        assert result["checkpoint"]["state"] == "BLOCKED"
+        assert result["rows_not_proven"] == []
 
 
 def test_weekly_failed_writer_cannot_keep_a_pass() -> None:
