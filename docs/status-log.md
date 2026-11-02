@@ -7106,6 +7106,17 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   carries it) and the alarm itself are excluded; a run still going after the newest completed one
   defers the decision for a day. `tools/ci/gate-job-started` admits the new workflow, and
   `--dry-run` reports without writing.
+- 2026-10-29 — **Since the last nightly** (98 changes, in `docs/status-log.md`): Nightly E2E now
+  uses PPMA's real evidence (#1468); Weekly runs decide by D4's two-of-three rate, treat
+  model_call_refused as a lost sample not a hard veto, and screen endpoint credentials
+  (#1284,#1287). install-clean/linux-stable, linking-native-app/native-sender, and six live-row
+  cases run through install_entrypoint.py, link_entrypoint.py, and live_entrypoint.py (#1785).
+  Effects follow the answered ui.ask through answers_to/answer refs (#111); restart ends missions
+  whose deadline_at passed (#171). POST/GET /_local/deliveries publishes owner-confirmed draft PRs
+  (#1826); Claude Code and Codex missions accept live input (#279). SQLite is SCHEMA_VERSION 2,
+  refusing newer layouts with StorageSchemaError/BackupError (#157); installs default to
+  PPMA_CHANNEL=nightly with signed connectors (#1962). Blocked GUI lanes write
+  .ppma/gui-results/not-run.json (#1921).
 - 2026-10-30 — **A course-less notice that fits two courses folds onto neither (#1279 review F7)**:
   with "CS 101 Problem Set 3" and "MATH 2140 Problem Set 3" both stored for one thread, a later
   "Re: Problem Set 3" matched both after each course was stripped, and the fold took whichever row
@@ -7907,3 +7918,36 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   losing it when the wake is consumed.
 - 2026-11-02 — **Non-active physical attempts fail closed (#1287)**: The advisory run.json producer refuses probation, quarantined and retired cases with any physical attempt, including retry=0, rather than silently dropping their usage from a green report. Offline negatives cover first-attempt PASS/FAIL/BLOCKED; #2052's authenticated all-attempt ledger and real cross-run receipts remain outstanding. No performance promotion gate is enabled.
 - 2026-11-02 — **Delayed Weekly checkpoint dates remain anchored to their scheduled Tuesday (#1284)**: the trusted observer refuses scheduled runs outside the 36-hour Tuesday window, keeps manual dispatch UTC-day naming unchanged, and tests these paths offline without network access; production full-PASS and CAS evidence remain pending.
+- 2026-11-02 — **The settings walk proves the interruption pins it saves (#1293)**: alongside
+  the timezone and proactivity routes, a `local` predicate may now name `interruptions`
+  (`/_local/interruptions`) in `tests/scenarios/shapes.py`. The weekly `settings-controls` case
+  fills *Quiet hours start*/*end* and *Daily interruption limit*, clicks *Save and pin*, and then
+  requires `quiet_hours.start`/`end`, `cap` and `quiet_source: pinned` back from that route, so a
+  form that only redraws its own "saved" message fails. `gui_browser` `fill` now accepts a
+  `spinbutton` (a bounded number input is filled with text like a textbox) and still refuses
+  `slider`, `button` and every other role. A `wait: settled` follows the Eager preset because the
+  dial's own `PUT` re-renders the interruption form underneath it. The case stays `probation`
+  until #1283's owner policy and a fresh weekly run on the exact SHA; the issue stays open.
+- 2026-11-02 — **The acceptance probes are dispatchable (#2096, #1959)**: two operator lanes that
+  produce the evidence those issues still lack, and spend nothing unless a trusted operator asks
+  for it. `nightly.yml` gains `seed_failure` (`none`, `preflight`, `soak`) plus the literal
+  `seed_authorization`, both gated on `Jianyu010`/`lh913137941`: a `preflight` seed makes
+  `ci_nightly_stage.py` write the same `BLOCKED` receipt with `seeded: preflight` in its reason and
+  fail the stage, so `soak` and `live` are skipped with it; a `soak` seed fails that job before its
+  first step, so `live` is skipped with no call made. A dispatch without both the operator and the
+  literal starts an ordinary night. The new `cache-trial.yml` runs
+  `scripts/ci_cache_trial.py` on the soak runner against the soak's gateway, refuses every actor
+  but the same two, copies the runner's `PPMA_LLM_API_KEY` into the variable the script reads
+  (never into the workflow), and leaves the authorization literal and the call ceiling to the
+  script's own gates; a `plan` dispatch prints the plan and sends nothing. It runs on the soak's
+  own runner and falls back to the same documented default (`SOAK_RUNNER`), and
+  `tools/ci/gate-job-started` now admits `cache-trial.yml@refs/heads/main`, so a host that has the
+  hook installed needs it reinstalled before the lane's first dispatch is let through.
+- 2026-11-02 — **#1284 candidate-freeze delayed-run refusal**: The trusted biweekly observer now blocks scheduled Cadence runs outside the 36-hour authenticated Tuesday window rather than silently reporting SKIPPED; exact-boundary, late-release-week, late-interval-week and manual-dispatch offline cases preserve the distinction. This does not freeze a candidate, advance a pointer or authorize release.
+- 2026-11-02 — **A delivered, decision-pinned converse answer satisfies the request-response observation (#2095)**: the live scenario's `requests_answered` check accepts a feed answer only when its request ID, source app, delivered status, nonempty body and later ledger decision match the original `user.request`; unrelated, undelivered or unpinned replies still fail. The protected ambiguous-request case accepts either a visible question or conversational answer and still requires zero external-app commands. This is local observation, not trusted Weekly or release proof.
+- 2026-11-02 — **Desktop window icons (#1629)**: The startup splash, start error, and question
+  windows now set `icon: APP_ICON` so their taskbar buttons display PPMA's icon on Windows and
+  Linux instead of Electron's default icon.
+- 2026-11-02 — **The Stage-B executor installs from the same CN mirror as every other lane (#1284)**: `check`, the GUI lane and the PR scenarios all validate `uv.lock` and then map their disposable checkout to `mirrors.aliyun.com` (`scripts/ci_aliyun_lock.py`) before syncing; `e2e-evidence.yml` was the only lane on this pool that kept the lock's `pypi.org` URLs, and pypi.org answers the executor's link at a few KB/s. Run `41365321707` spent both of its 20-minute `uv sync` attempts there and died with ~34 MB of wheels (mypy, ruff, cryptography, virtualenv) still downloading, so every Stage-B receipt was `BLOCKED / locked isolated installation failed on the executor`. The workflow now runs the same mapping step (best-effort, 10-minute cap, only when a `uv` is available) before the install, and the job cap follows the step sum (282 m → 295 m). A test pins the shared script, the ordering and the boundedness.
+- 2026-11-02 — **A Stage-B receipt now declares the wall-clock ceiling its release row allows (#1284)**: the executor passed `--timeout-seconds 9000` to `scripts/ci_e2e_evidence.py` for every route, and the receipt records that ceiling as `budget.timeout_seconds`; the matrix refuses a receipt whose ceiling exceeds its row's (`release-matrix.md`: "an automated row's receipt must fit inside both"), and neither Linux row allows 9000 (2700 for `linux-synthetic-soak`, 3600 for `linux-offline-check`). The first genuinely passing receipt — run `41365321707`, reuse of a warmed wheel cache on `hp-laptop-ppma-gate-5` — was therefore refused with `evidence timeout exceeds the row bound` even after the platform vocabulary matched. A new `scripts/ci_route_budget.py` reads the tightest bound of the rows naming the route from the tested tree's `release-matrix-v2.json` (9000 stays the default for a route no row names), and the workflow resolves it in its own step before both the routed run and the `always()` block receipt. `ci_aliyun_lock.py` now stages its rewrite and renames it, so a step killed mid-write cannot hand `uv sync` a half-mapped lock.
+- 2026-11-02 — **A real E2E receipt can now prove a release-matrix row (#1284)**: the first passing Stage-B receipt from run `41334356833` recorded `runner.os` as GitHub's `Linux`, while every row in `release-matrix-v2.json` and the executor's own capability probe say `linux`, so `_receipt_status` refused it with `evidence ran on 'Linux', not linux` and no receipt from any real executor could ever have proved a row. The platform vocabulary now has one home (`ci_capability_probe.platform_name`): the receipt writer records it, `route_problem` uses it, and the matrix normalises both sides of its comparison, so receipts already published under the old spelling still prove their row. Tests pin GitHub's three spellings (`Linux`/`macOS`/`Windows`) at the writer and at the matrix, and a different platform's spelling still never proves a Linux row.
