@@ -1,0 +1,169 @@
+"""Execute both observer fallback scripts against the actual writer receipt schema.
+
+No GitHub token, socket or live model call is needed. A successful writer must not
+have its truthful receipt silently replaced by the emergency BLOCKED fallback.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+A, B = "a" * 40, "b" * 40
+DIGEST = "f" * 64
+
+
+def fallback(lane: str, report: dict[str, object], *, outcome: str) -> dict[str, object]:
+    workflow = (ROOT / ".github" / "workflows" / lane).read_text(encoding="utf-8")
+    script = textwrap.dedent(
+        workflow.split("python3 -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
+    )
+    # The inline fallback is an offline, pure receipt validator.
+    no_socket = (
+        "import socket\n"
+        "socket.socket.connect = lambda *args, **kwargs: "
+        "(_ for _ in ()).throw(AssertionError('network forbidden'))\n"
+    )
+    candidate = lane == "biweekly-candidate.yml"
+    directory = "biweekly-candidate-result" if candidate else "weekly-checkpoint-result"
+    filename = "candidate.json" if candidate else "checkpoint.json"
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp, directory, filename)
+        target.parent.mkdir(parents=True)
+        target.write_text(json.dumps(report), encoding="utf-8")
+        env = {
+            **os.environ,
+            "RUNNER_TEMP": tmp,
+            "SOURCE_RUN_ID": "91",
+            "SOURCE_ATTEMPT": "1",
+            "SOURCE_SHA": A,
+            "VERIFY_OUTCOME": outcome,
+        }
+        subprocess.run(
+            [sys.executable, "-I", "-c", no_socket + script],
+            check=True,
+            env=env,
+            timeout=15,
+        )
+        return json.loads(target.read_text(encoding="utf-8"))
+
+
+def candidate_receipt(*, state: str = "PASS") -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "mode": "create-only biweekly candidate freeze; no release authorization",
+        "source_run_id": 91,
+        "source_attempt": 1,
+        "source_sha": A,
+        "candidate_sha": B,
+        "release_friday": "2026-11-06",
+        "candidate": {
+            "state": state,
+            "reason": "exact proof" if state == "PASS" else "post-write read unavailable",
+            "ref": "biweekly-candidate-2026-11-03" if state == "PASS" else None,
+        },
+        "manifest_sha256": DIGEST if state == "PASS" else None,
+        "created": True,
+        "created_ambiguous": False,
+        "ref_posts_attempted": 1,
+        "ref_posts_acknowledged": 1,
+        "ref_posts_rejected_4xx": 0,
+        "ref_posts_rejected_422": 0,
+        "attempted_candidate_ref": "biweekly-candidate-2026-11-03",
+        "stable_release": "NOT_AUTHORIZED",
+    }
+
+
+def weekly_receipt(*, state: str = "PASS") -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "mode": "create-only Weekly rollback checkpoint; no release authorization",
+        "source_run_id": 91,
+        "source_attempt": 1,
+        "source_sha": A,
+        "proven_nightly_sha": B if state == "PASS" else None,
+        "proven_nightly_attempt": 1 if state == "PASS" else None,
+        "checkpoint": {
+            "state": state,
+            "reason": "authenticated full Weekly" if state == "PASS" else "no Weekly due",
+            "ref": "weekly-2026-10-31" if state == "PASS" else None,
+        },
+        "proof_manifest_sha256": DIGEST if state == "PASS" else None,
+        "created": state == "PASS",
+        "biweekly_candidate": "NOT_AUTHORIZED",
+        "stable_release": "NOT_AUTHORIZED",
+        "rows_ran": ["linux"],
+        "rows_blocked": [],
+        "rows_not_configured": ["macos", "windows"],
+        "rows_not_proven": [],
+    }
+
+
+def test_candidate_successful_freeze_keeps_full_audit_receipt() -> None:
+    report = candidate_receipt()
+    assert fallback("biweekly-candidate.yml", report, outcome="success") == report
+
+
+def test_candidate_post_write_failure_keeps_acknowledged_ref_identity() -> None:
+    report = candidate_receipt(state="BLOCKED")
+    assert fallback("biweekly-candidate.yml", report, outcome="failure") == report
+
+
+def test_candidate_lost_reply_is_not_misreported_as_no_attempt() -> None:
+    report = candidate_receipt(state="BLOCKED")
+    report.update(
+        created=False, created_ambiguous=True,
+        ref_posts_acknowledged=0,
+    )
+    assert fallback("biweekly-candidate.yml", report, outcome="failure") == report
+
+
+def test_candidate_definitive_422_is_not_ambiguous() -> None:
+    report = candidate_receipt(state="BLOCKED")
+    report.update(
+        created=False, ref_posts_acknowledged=0,
+        ref_posts_rejected_4xx=1, ref_posts_rejected_422=1,
+    )
+    assert fallback("biweekly-candidate.yml", report, outcome="failure") == report
+
+
+def test_candidate_malformed_audit_is_replaced_not_trusted() -> None:
+    report = candidate_receipt()
+    report["created_ambiguous"] = True
+    result = fallback("biweekly-candidate.yml", report, outcome="success")
+    assert result["candidate"]["state"] == "BLOCKED"
+    assert result["created"] is False
+
+
+def test_candidate_failed_writer_cannot_keep_a_pass() -> None:
+    result = fallback("biweekly-candidate.yml", candidate_receipt(), outcome="failure")
+    assert result["candidate"]["state"] == "BLOCKED"
+
+
+def test_weekly_full_pass_keeps_platform_accounting() -> None:
+    report = weekly_receipt()
+    assert fallback("weekly-checkpoint.yml", report, outcome="success") == report
+
+
+def test_weekly_benign_skip_keeps_platform_accounting() -> None:
+    report = weekly_receipt(state="SKIPPED")
+    assert fallback("weekly-checkpoint.yml", report, outcome="success") == report
+
+
+def test_weekly_invalid_row_is_replaced_not_uploaded() -> None:
+    report = weekly_receipt()
+    report["rows_ran"] = ["linux\nTOKEN=secret"]
+    result = fallback("weekly-checkpoint.yml", report, outcome="success")
+    assert result["checkpoint"]["state"] == "BLOCKED"
+    assert "rows_ran" not in result
+
+
+def test_weekly_failed_writer_cannot_keep_a_pass() -> None:
+    result = fallback("weekly-checkpoint.yml", weekly_receipt(), outcome="failure")
+    assert result["checkpoint"]["state"] == "BLOCKED"
