@@ -1,0 +1,129 @@
+# The bounded cold/warm prompt-cache trial (#1959 scope 3), dispatched by hand.
+#
+# A Nightly soak reports one cache-read ratio, and each of its asks carries a different payload,
+# so its log cannot separate "the prefix was reusable and the provider declined" from "there was
+# no reusable prefix at all". `scripts/ci_cache_trial.py` runs the missing comparison instead:
+# `cold`, `warm-identical` and `warm-append`, three independent trials each, against one model on
+# one gateway, with synthetic prompts and a counts-only report.
+#
+# It spends money, so nothing here runs on a schedule: an operator dispatches it, and the script
+# itself refuses to send a single call without `--authorize RUN_BOUNDED_CACHE_TRIAL` and a
+# `--max-calls` ceiling its plan fits under. A `plan` dispatch prints the call plan and spends
+# nothing, which is the way to check the shape of a run before authorizing it.
+#
+# Why this runner: the gateway is the soak's (`SOAK_LLM_BASE_URL`, 127.0.0.1:18081 by default) and
+# lives on the gate runner, so the trial runs where the soak does and falls back to the same
+# documented default (`SOAK_RUNNER`, nightly.yml's header). Like the soak, it never sets
+# `PPMA_LLM_API_KEY`: the runner carries it, and this job only copies it into the variable the
+# script reads, so no secret appears in the workflow or a log line. The tree is an API tarball at
+# `github.sha`, never a git checkout (the runners cannot reach github.com, #892/#518).
+name: Cache trial
+
+on:
+  workflow_dispatch:
+    inputs:
+      authorize:
+        description: Type RUN_BOUNDED_CACHE_TRIAL to authorize the paid run
+        type: string
+        default: ''
+      max_calls:
+        description: Ceiling on model calls; the default plan needs 21
+        type: string
+        default: '21'
+      plan:
+        description: Print the call plan and send nothing
+        type: boolean
+        default: false
+
+concurrency:
+  group: cache-trial
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    # The tree and the gateway are main's, so a dispatch from anywhere else must not reach them.
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
+    # Three trials of three shapes at a 120 s per-request timeout, plus install and the fetch.
+    timeout-minutes: 30
+    steps:
+      - name: Refuse an untrusted operator
+        env:
+          ACTOR: ${{ github.actor }}
+        run: |
+          case "$ACTOR" in
+            Jianyu010|lh913137941) ;;
+            *)
+              echo "::error::only a trusted operator may spend the trial's model calls ($ACTOR)"
+              exit 1
+              ;;
+          esac
+
+      - name: Fetch the tree (API tarball, no git)
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA"
+          tar -xzf "$RUNNER_TEMP/tree.tar.gz" -C "$GITHUB_WORKSPACE" --strip-components=1 \
+            --no-same-owner
+          rm -f "$RUNNER_TEMP/tree.tar.gz"
+
+      - name: Install (packages from uv.lock)
+        run: uv sync ${PPMA_UV_LOCK:---locked}
+
+      - name: Run the trial
+        # Dispatch inputs reach the shell through the environment, never by template substitution
+        # into the script text, and `scripts.ci_cache_trial`'s own argparse validates them.
+        env:
+          AUTHORIZE: ${{ inputs.authorize }}
+          MAX_CALLS: ${{ inputs.max_calls }}
+          PLAN: ${{ inputs.plan }}
+          GATEWAY: ${{ vars.SOAK_LLM_BASE_URL }}
+          MODEL: ${{ vars.SOAK_MODEL }}
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/cache-trial"
+          mkdir -p "$out"
+          export PPMA_CACHE_TRIAL_URL="${GATEWAY:-http://127.0.0.1:18081/v1}"
+          # The runner carries the gateway's key (#1959); copy it, never echo it.
+          export PPMA_CACHE_TRIAL_KEY="${PPMA_LLM_API_KEY:-}"
+          export PPMA_CACHE_TRIAL_MODEL="${MODEL:-}"
+          status=0
+          if [ "$PLAN" = "true" ]; then
+            uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_cache_trial --plan \
+              > "$out/summary.txt" 2>&1 || status=$?
+          else
+            uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_cache_trial \
+              --authorize "$AUTHORIZE" --max-calls "$MAX_CALLS" --out "$out/trial.json" \
+              > "$out/summary.txt" 2>&1 || status=$?
+          fi
+          cat "$out/summary.txt"
+          {
+            echo '### Cache trial (#1959)'
+            echo '```'
+            cat "$out/summary.txt"
+            echo '```'
+            echo '```json'
+            cat "$out/trial.json" 2>/dev/null || echo '{"error": "no report was written"}'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Publish the report
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: cache-trial-${{ github.run_id }}
+          path: ${{ runner.temp }}/cache-trial/
+          if-no-files-found: warn
+          retention-days: 30

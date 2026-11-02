@@ -129,6 +129,60 @@ def test_the_report_and_the_tag_see_the_stage() -> None:
     assert "$summaries/preflight/summary.md" in carries[0]["run"]
 
 
+def test_a_seeded_preflight_failure_blocks_and_says_it_was_seeded() -> None:
+    """The acceptance probe (#2096): a real run link, and a receipt that names itself seeded."""
+    document = receipt(needs(), started_at=STARTED, seeded="preflight")
+    assert document["state"] == "BLOCKED"
+    assert document["seeded"] == "preflight"
+    assert document["spent_calls"] == 0
+    assert document["skipped_reason"] == "seeded failure (preflight, acceptance probe)"
+    assert document["results"] == {"check": "success", "missions-fake": "success"}
+    assert document["artifact_digest"] != receipt(needs(), started_at=STARTED)["artifact_digest"]
+
+
+def test_a_seeded_failure_keeps_the_real_upstream_reason() -> None:
+    document = receipt(needs(check="failure"), started_at=STARTED, seeded="preflight")
+    assert document["state"] == "BLOCKED"
+    assert document["skipped_reason"] == (
+        "seeded failure (preflight, acceptance probe); check failure"
+    )
+
+
+def test_the_command_can_seed_its_own_failure(tmp_path: Path) -> None:
+    out = tmp_path / "preflight-stage.json"
+    assert main(["--needs", json.dumps(needs()), "--out", str(out)]) == 0
+    assert main(["--needs", json.dumps(needs()), "--out", str(out), "--seed-failure"]) == 1
+    written = json.loads(out.read_text(encoding="utf-8"))
+    assert written["state"] == "BLOCKED"
+    assert written["seeded"] == "preflight"
+
+
+def test_the_seed_needs_a_trusted_operator_and_the_literal() -> None:
+    """A dispatch without both cannot turn a night red on purpose (#2096)."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    inputs = next(value for key, value in workflow.items() if str(key) in ("on", "True"))[
+        "workflow_dispatch"
+    ]["inputs"]
+    assert inputs["seed_failure"]["type"] == "choice"
+    assert inputs["seed_failure"]["options"] == ["none", "preflight", "soak"]
+    assert inputs["seed_authorization"]["type"] == "string"
+    jobs = _jobs()
+    for job, chosen in (("preflight", "preflight"), ("soak", "soak")):
+        seed = jobs[job]["env"]["SEED_FAILURE"]
+        assert "${{ (github.actor == 'Jianyu010' || github.actor == 'lh913137941')" in seed, job
+        assert "inputs.seed_authorization == 'SEED_STAGE_FAILURE'" in seed, job
+        assert f"inputs.seed_failure == '{chosen}'" in seed, job
+    # The preflight seed is the stage's own verdict, so it still writes and publishes a receipt.
+    record = jobs["preflight"]["steps"][1]
+    assert "--seed-failure" in record["run"]
+    assert record["id"] == "stage"
+    # The soak seed fails before the job's first step, so no call is made and `live` is skipped.
+    first = jobs["soak"]["steps"][0]
+    assert first["if"] == "${{ env.SEED_FAILURE == 'true' }}"
+    assert "exit 1" in first["run"]
+    assert "Seeded failure" in first["name"]
+
+
 def test_the_deterministic_diagnostics_never_gate_the_night() -> None:
     """preflight reads `missions-fake`'s result, so its artifact upload cannot be the verdict."""
     missions = _jobs()["missions-fake"]
