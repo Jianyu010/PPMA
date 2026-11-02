@@ -202,8 +202,8 @@ def build_report(
     }
     held: list[matrix.Report] = []
     try:
-        rows, signoff = ci_release.collected_evidence(frozen, report_sink=held.append)
-        decision = ci_release.evidence_decision(frozen, lambda _frozen: (rows, signoff))
+        ev = ci_release.collected_evidence(frozen, report_sink=held.append)
+        decision = ci_release.evidence_decision(frozen, lambda _frozen: ev)
     except (KeyError, OSError, ValueError) as exc:
         return envelope(
             repository=repository,

@@ -245,6 +245,8 @@ class FakeGH:
             return deepcopy(self.nightly)
         if path == f"/compare/{B}...main?per_page=1":
             return {"status": "ahead"}
+        if path.startswith("/contents/docs/ops/cadence-rotation.json"):
+            raise urllib.error.HTTPError(path, 404, "Not Found", Message(), None)
         if path.startswith("/git/ref/tags/"):
             name = path.removeprefix("/git/ref/tags/")
             if name not in self.tags:

@@ -361,7 +361,11 @@ class Frozen:
     day: date
 
 
-Evidence = Callable[[Frozen], tuple[list[dict[str, Any]], dict[str, Any] | None]]
+Evidence = Callable[
+    [Frozen],
+    tuple[list[dict[str, Any]], dict[str, Any] | None]
+    | tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]]],
+]
 """The candidate's matrix rows and manual sign-off: ``ci_cadence.release_evidence``'s input."""
 
 
@@ -392,7 +396,7 @@ def _artifact_bytes(gh: GitHub, url: str) -> bytes:
 
 def collected_evidence(
     frozen: Frozen, *, report_sink: Callable[[Any], None] | None = None
-) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]]]:
     """The authenticated evidence that releases ``frozen`` (#1288, #1284).
 
     ``ci_cadence.release_evidence`` accepts only rows authenticated from the Actions API for this
@@ -406,24 +410,34 @@ def collected_evidence(
         gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
         document = Release(gh).file(MATRIX_PATH, frozen.sha)
         if document is None:
-            return [], None
-        return ci_release_evidence.collect(
+            return [], None, []
+        listed = gh.pages("/actions/artifacts?per_page=100", key="artifacts")
+        rows, signoff = ci_release_evidence.collect(
             frozen_sha=frozen.sha,
             frozen_digest=frozen.digest,
             frozen_day=frozen.day,
             manifest=json.loads(document),
-            listed=gh.pages("/actions/artifacts?per_page=100", key="artifacts"),
+            listed=listed,
             fetch=lambda url: _artifact_bytes(gh, url),
             run_metadata=lambda run_id: gh.call("GET", f"/actions/runs/{run_id}"),
             report_sink=report_sink,
         )
+        sec = ci_release_evidence.collect_secondary_receipts(
+            frozen_sha=frozen.sha,
+            listed=listed,
+            fetch=lambda url: _artifact_bytes(gh, url),
+            run_metadata=lambda run_id: gh.call("GET", f"/actions/runs/{run_id}"),
+        )
+        return rows, signoff, sec
     except (KeyError, OSError, ValueError, urllib.error.URLError):
-        return [], None
+        return [], None, []
 
 
-def evidence_decision(frozen: Frozen, evidence: Evidence) -> ci_cadence.Decision:
+def evidence_decision(frozen: Frozen, evidence: Any) -> ci_cadence.Decision:
     """The release-evidence verdict for ``frozen``, for ``prepare`` and for ``publish``."""
-    rows, signoff = evidence(frozen)
+    res = evidence(frozen)
+    rows, signoff = res[0], res[1]
+    secondary = res[2] if len(res) > 2 else None
     return ci_cadence.release_evidence(
         frozen=ci_cadence.Decision(
             "PASS", f"frozen as {frozen.ref}", frozen.sha, CANDIDATE_REF, frozen.digest
@@ -433,6 +447,7 @@ def evidence_decision(frozen: Frozen, evidence: Evidence) -> ci_cadence.Decision
         required_rows=rows,
         manual_signoff=signoff,
         policy_approved=RELEASE_POLICY,
+        secondary_receipts=secondary,
     )
 
 

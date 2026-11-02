@@ -35,6 +35,7 @@ from typing import Any
 from scripts import ci_release_matrix as matrix
 
 RECEIPT_PREFIX = "e2e-evidence-"
+SECONDARY_PREFIX = "secondary-evidence-"
 SIGNOFF_PREFIX = "manual-signoff-"
 SIGNOFF_SCHEMA = "ppma-manual-signoff-v1"
 MAX_ARTIFACTS = 400
@@ -117,7 +118,11 @@ def _name_matches(name: str, sha: str) -> bool:
 
 
 def _trusted_producer(
-    artifact: Mapping[str, Any], *, is_receipt: bool, run_metadata: RunMetadata | None
+    artifact: Mapping[str, Any],
+    *,
+    is_receipt: bool,
+    run_metadata: RunMetadata | None,
+    allow_failure: bool = False,
 ) -> bool:
     """An artifact digest is evidence only from an authenticated trusted-main workflow run."""
     source = artifact.get("workflow_run")
@@ -142,7 +147,10 @@ def _trusted_producer(
         or source.get("head_branch") != "main"
         or run.get("head_sha") != source.get("head_sha")
         or run.get("status") != "completed"
-        or run.get("conclusion") != "success"
+        or (
+            run.get("conclusion") != "success"
+            and not (allow_failure and run.get("conclusion") in ("failure", "timed_out"))
+        )
         or repository.get("full_name") != TRUSTED_REPOSITORY
         or head_repository.get("full_name") != TRUSTED_REPOSITORY
         or repository.get("id") != source.get("repository_id")
@@ -332,3 +340,50 @@ def _signoff_binding(
         "manifest_sha256": frozen_digest,
         "result": result,
     }
+
+
+def collect_secondary_receipts(
+    *,
+    frozen_sha: str,
+    listed: Sequence[Mapping[str, Any]],
+    fetch: Download,
+    run_metadata: RunMetadata | None = None,
+) -> list[dict[str, Any]]:
+    """Collect authenticated secondary-row receipts bound to frozen_sha (#2102)."""
+    if not matrix.SHA.fullmatch(frozen_sha):
+        return []
+    prefix = f"{SECONDARY_PREFIX}{frozen_sha}-"
+    results: list[dict[str, Any]] = []
+    for artifact in listed:
+        name = artifact.get("name")
+        if not isinstance(name, str) or not name.startswith(prefix):
+            continue
+        url = artifact.get("archive_download_url")
+        claimed = artifact.get("digest")
+        if not isinstance(url, str) or artifact.get("expired") is True:
+            continue
+        if not _trusted_producer(
+            artifact, is_receipt=True, run_metadata=run_metadata, allow_failure=True
+        ):
+            continue
+        try:
+            payload = fetch(url)
+        except (urllib.error.URLError, OSError, TimeoutError):
+            continue
+        if len(payload) > MAX_DOWNLOAD_BYTES or not verify_digest(payload, claimed):
+            continue
+        docs = documents(payload, yaml_suffix=False)
+        for doc in docs:
+            if doc.get("sha") == frozen_sha:
+                results.append(doc)
+    latest_by_row: dict[str, dict[str, Any]] = {}
+    for doc in results:
+        key = str(doc.get("id") or doc.get("platform") or "unknown")
+        if key not in latest_by_row:
+            latest_by_row[key] = doc
+        else:
+            prev_ts = str(latest_by_row[key].get("completed_at") or "")
+            curr_ts = str(doc.get("completed_at") or "")
+            if curr_ts >= prev_ts:
+                latest_by_row[key] = doc
+    return list(latest_by_row.values())

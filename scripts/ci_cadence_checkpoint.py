@@ -15,17 +15,23 @@ A release-week Tuesday runs the biweekly lane instead of Weekly
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
 import os
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from scripts.ci_cadence import SHA, weekly
+from scripts.ci_cadence import (
+    SHA,
+    STANDARD_SECONDARY_PLATFORMS,
+    validate_rotation_config,
+    weekly,
+)
 from scripts.ci_cadence_actions import nightly_from_actions
 from scripts.ci_cadence_audit import download_artifact
 from scripts.ci_cadence_refs import create_weekly_checkpoint
@@ -108,6 +114,100 @@ class _PostCounter:
         return self._gh.call(method, path, *args)
 
 
+def _artifact_bytes(gh: Any, url: str) -> bytes:
+    import urllib.parse
+    import urllib.request
+
+    class _NoTokenBesides(urllib.request.HTTPRedirectHandler):
+        def redirect_request(
+            self,
+            req: urllib.request.Request,
+            fp: Any,
+            code: int,
+            msg: str,
+            headers: Any,
+            newurl: str,
+        ) -> urllib.request.Request | None:
+            moved = super().redirect_request(req, fp, code, msg, headers, newurl)
+            if moved is not None and urllib.parse.urlsplit(newurl).hostname != "api.github.com":
+                moved.remove_header("Authorization")
+            return moved
+
+    req = urllib.request.Request(url)
+    req.add_header("Authorization", f"Bearer {gh.token}")
+    req.add_header("Accept", "application/vnd.github+json")
+    with urllib.request.build_opener(_NoTokenBesides).open(req, timeout=60) as resp:
+        return bytes(resp.read())
+
+
+def _row_accounting(
+    gh: Any,
+    candidate: str | None,
+    secondary_evidence: Sequence[Mapping[str, Any]] | None,
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    cfg_text: str | None = None
+    if candidate and SHA.fullmatch(candidate):
+        try:
+            remote_cfg = gh.call(
+                "GET",
+                f"/contents/docs/ops/cadence-rotation.json?ref={candidate}",
+            )
+            if isinstance(remote_cfg, dict) and "content" in remote_cfg:
+                import base64
+
+                cfg_text = base64.b64decode(remote_cfg["content"]).decode("utf-8")
+        except Exception:
+            pass
+
+    if cfg_text is None:
+        rotation_file = Path("docs/ops/cadence-rotation.json")
+        if rotation_file.is_file():
+            with contextlib.suppress(Exception):
+                cfg_text = rotation_file.read_text(encoding="utf-8")
+
+    rows_ran: list[str] = ["linux"]
+    rows_blocked: list[str] = []
+    rows_not_configured: list[str] = list(STANDARD_SECONDARY_PLATFORMS)
+    rows_not_proven: list[str] = []
+
+    if cfg_text:
+        try:
+            cfg = json.loads(cfg_text)
+            val = validate_rotation_config(cfg)
+            configured_platforms = {r["platform"] for r in val["rows"]}
+            rows_not_configured = [
+                p for p in STANDARD_SECONDARY_PLATFORMS if p not in configured_platforms
+            ]
+            for r in val["rows"]:
+                if r.get("primary"):
+                    continue
+                if not r.get("runner"):
+                    rows_blocked.append(r["id"])
+                    rows_not_proven.append(r["id"])
+                else:
+                    rows_not_proven.append(r["id"])
+        except Exception:
+            pass
+
+    if secondary_evidence is not None:
+        for item in secondary_evidence:
+            if candidate and item.get("sha") and item.get("sha") != candidate:
+                continue
+            row_id = str(item.get("id") or item.get("platform") or "unknown")
+            if item.get("result") == "PASS":
+                if row_id not in rows_ran:
+                    rows_ran.append(row_id)
+                if row_id in rows_not_proven:
+                    rows_not_proven.remove(row_id)
+            else:
+                if row_id not in rows_not_proven:
+                    rows_not_proven.append(row_id)
+                if item.get("result") == "BLOCKED" and row_id not in rows_blocked:
+                    rows_blocked.append(row_id)
+
+    return rows_ran, rows_blocked, rows_not_configured, rows_not_proven
+
+
 def advance(
     gh: Any,
     download: Callable[[int], bytes],
@@ -117,6 +217,7 @@ def advance(
     attempt: int,
     sha: str,
     policy_approved: bool = False,
+    secondary_evidence: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Verify one completed Weekly run and create at most one checkpoint tag."""
     result: dict[str, Any] = {
@@ -133,6 +234,16 @@ def advance(
         "biweekly_candidate": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
     }
+    try:
+        rows_ran, rows_blocked, rows_not_configured, rows_not_proven = _row_accounting(
+            gh, sha, secondary_evidence
+        )
+        result["rows_ran"] = rows_ran
+        result["rows_blocked"] = rows_blocked
+        result["rows_not_configured"] = rows_not_configured
+        result["rows_not_proven"] = rows_not_proven
+    except Exception:
+        pass
 
     def block(reason: str, *, state: str = "BLOCKED") -> dict[str, Any]:
         # Every reason is bounded here so the receipt always fits its upload shape.
@@ -283,6 +394,27 @@ def advance(
         "reason": _flat(checkpoint.reason),
         "ref": proof.planned_ref,
     }
+    try:
+        sec_ev = secondary_evidence
+        if sec_ev is None and candidate:
+            from scripts import ci_release_evidence
+
+            listed = gh.pages("/actions/artifacts?per_page=100", key="artifacts")
+            sec_ev = ci_release_evidence.collect_secondary_receipts(
+                frozen_sha=candidate,
+                listed=listed,
+                fetch=lambda url: _artifact_bytes(gh, url),
+                run_metadata=lambda run_id: gh.call("GET", f"/actions/runs/{run_id}"),
+            )
+        rows_ran, rows_blocked, rows_not_configured, rows_not_proven = _row_accounting(
+            gh, candidate, sec_ev
+        )
+        result["rows_ran"] = rows_ran
+        result["rows_blocked"] = rows_blocked
+        result["rows_not_configured"] = rows_not_configured
+        result["rows_not_proven"] = rows_not_proven
+    except Exception:
+        pass
     return result
 
 
@@ -292,23 +424,34 @@ def summary(report: Mapping[str, Any]) -> str:
     skipped = checkpoint["state"] == "SKIPPED"
     ref = checkpoint["ref"] or ("none due" if skipped else "BLOCKED")
     proven = "none due" if skipped else "BLOCKED"
-    return "\n".join(
-        [
-            "## Weekly rollback checkpoint (#1284; create-only)",
-            "",
-            "A checkpoint is a rollback point, never a release or candidate authorization.",
-            "",
-            f"- State: {checkpoint['state']}",
-            f"- Planned ref: {ref}",
-            f"- Proven Nightly SHA: {report['proven_nightly_sha'] or proven}",
-            f"- Source run / attempt: {report['source_run_id']} / {report['source_attempt']}",
-            f"- Tag created by this run: {'yes' if report['created'] else 'no'}",
-            f"- Reason: {_flat(checkpoint['reason'])}",
-            "",
-            "Biweekly candidate / stable release: NOT_AUTHORIZED.",
-            "",
-        ]
+    rows_ran = ", ".join(report.get("rows_ran", ["linux"]))
+    rows_blocked = ", ".join(report.get("rows_blocked", [])) or "none"
+    rows_not_configured = (
+        ", ".join(report.get("rows_not_configured", ["macos", "windows"])) or "none"
     )
+    rows_not_proven = ", ".join(report.get("rows_not_proven", [])) or "none"
+    lines = [
+        "## Weekly rollback checkpoint (#1284; create-only)",
+        "",
+        "A checkpoint is a rollback point, never a release or candidate authorization.",
+        "",
+        f"- State: {checkpoint['state']}",
+        f"- Planned ref: {ref}",
+        f"- Proven Nightly SHA: {report['proven_nightly_sha'] or proven}",
+        f"- Source run / attempt: {report['source_run_id']} / {report['source_attempt']}",
+        f"- Tag created by this run: {'yes' if report['created'] else 'no'}",
+        f"- Reason: {_flat(checkpoint['reason'])}",
+        "",
+        "### Platform rows",
+        f"- Rows that ran: {rows_ran}",
+        f"- Rows blocked: {rows_blocked}",
+        f"- Rows not configured: {rows_not_configured}",
+        f"- Rows not proven: {rows_not_proven}",
+        "",
+        "Biweekly candidate / stable release: NOT_AUTHORIZED.",
+        "",
+    ]
+    return "\n".join(lines)
 
 
 def main() -> int:

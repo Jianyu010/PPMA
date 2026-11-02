@@ -1,0 +1,16 @@
+{
+  "schema": "ppma-cadence-rotation-v1",
+  "min_frequency_per_week": 2,
+  "rows": [
+    {
+      "id": "linux",
+      "platform": "linux",
+      "backend": "openai-compat",
+      "runner": [
+        "self-hosted",
+        "ppma-gate"
+      ],
+      "primary": true
+    }
+  ]
+}

@@ -13,6 +13,7 @@ WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 # list cannot drift into "some lane forgot to say who it was".
 EXPECTED = {
     "nightly.yml/scenarios-live",
+    "nightly.yml/secondary-run",
     "cadence-evidence.yml/weekly",
     "cadence-evidence.yml/weekly_fake",
     "gui-report.yml/report",
