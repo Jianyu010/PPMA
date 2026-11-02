@@ -7428,6 +7428,16 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   The nightly lane stays unwired until the #1286 migration lands, so this PR activates no cadence
   gate and no paid run.
 - 2026-10-30 — **Missions execution smoke test**: PPMA produced this note through a mission.
+- 2026-10-30 — **Since the last nightly** (139 changes, in `docs/status-log.md`): Optional local
+  models (#773) now have an install/attach/delete/restart flow behind POST
+  /_local/routing/local/install, POST /_local/routing/local/install/{job_id}/attach, PUT
+  /_local/routing/local, GET /_local/routing/local/candidates, DELETE /_local/routing/local/model
+  and POST /_local/routing/local/start; routing is one enabled switch, off delegates to the legacy
+  chain, and GET /_local/routing/diagnostics reports it. The old dial and shadow comparison are
+  deleted; saved shadow.enabled is forced off. The local-model ADR is
+  docs/adr/0052-optional-local-model-task-routing.md. #1767’s Stage A audit now gives all 55 rows
+  verdicts, with menu-v2 app arrays and ID12 expansion fixed. #1279 keeps one entry per mail
+  assignment; #2027 adds workflow-health.yml; #1287’s stable prefetch names failing stages.
 - 2026-10-31 — **The live moved-reminder Friday assertion is anchored before the second request and accepts both Friday readings (#2154)**: `test_a_moved_reminder_follows_the_commitment` formerly computed the expected date after inference and settle loops, which could cross local midnight. It now reads PPMA's timezone before the conversation, captures the speaking day immediately before the move request, and accepts today or next Friday only when that request is made on a Friday. The original Saturday reminder is not accepted as a move. The previous 2026-10-30 Weekly run (41021263989) failed on the old Friday assertion. This change has not yet been validated by a fresh physical `make live` run; remote PR CI and latest-HEAD OpenCode must re-evaluate it before normal Gate Queue merge.
 - 2026-10-31 — **What is now true (#2155)**: The read-only Weekly proof observer no longer fails red when it validly observes a FAIL/BLOCKED source lane: `ci_weekly_proof.main()` returns zero after publishing a valid FAIL/BLOCKED observation, so the verdict lives in `proof.json` rather than duplicating the source failure into a `Workflow failed outside a PR` issue. The verify step has no `continue-on-error`: unexpected verifier crashes and caught API, listing or ZIP-parse failures still fail the job, while the fallback replaces any untrusted receipt with BLOCKED for audit without masking the red verifier job. The private observer-error marker is removed before publishing the receipt; a valid negative source verdict remains a completed observation.
 - 2026-10-31 — **A mission artifact is found by its file name, not only its workspace path
@@ -7951,3 +7961,64 @@ night they are folded into one summary in AGENTS.md §2 and moved here
 - 2026-11-02 — **The Stage-B executor installs from the same CN mirror as every other lane (#1284)**: `check`, the GUI lane and the PR scenarios all validate `uv.lock` and then map their disposable checkout to `mirrors.aliyun.com` (`scripts/ci_aliyun_lock.py`) before syncing; `e2e-evidence.yml` was the only lane on this pool that kept the lock's `pypi.org` URLs, and pypi.org answers the executor's link at a few KB/s. Run `41365321707` spent both of its 20-minute `uv sync` attempts there and died with ~34 MB of wheels (mypy, ruff, cryptography, virtualenv) still downloading, so every Stage-B receipt was `BLOCKED / locked isolated installation failed on the executor`. The workflow now runs the same mapping step (best-effort, 10-minute cap, only when a `uv` is available) before the install, and the job cap follows the step sum (282 m → 295 m). A test pins the shared script, the ordering and the boundedness.
 - 2026-11-02 — **A Stage-B receipt now declares the wall-clock ceiling its release row allows (#1284)**: the executor passed `--timeout-seconds 9000` to `scripts/ci_e2e_evidence.py` for every route, and the receipt records that ceiling as `budget.timeout_seconds`; the matrix refuses a receipt whose ceiling exceeds its row's (`release-matrix.md`: "an automated row's receipt must fit inside both"), and neither Linux row allows 9000 (2700 for `linux-synthetic-soak`, 3600 for `linux-offline-check`). The first genuinely passing receipt — run `41365321707`, reuse of a warmed wheel cache on `hp-laptop-ppma-gate-5` — was therefore refused with `evidence timeout exceeds the row bound` even after the platform vocabulary matched. A new `scripts/ci_route_budget.py` reads the tightest bound of the rows naming the route from the tested tree's `release-matrix-v2.json` (9000 stays the default for a route no row names), and the workflow resolves it in its own step before both the routed run and the `always()` block receipt. `ci_aliyun_lock.py` now stages its rewrite and renames it, so a step killed mid-write cannot hand `uv sync` a half-mapped lock.
 - 2026-11-02 — **A real E2E receipt can now prove a release-matrix row (#1284)**: the first passing Stage-B receipt from run `41334356833` recorded `runner.os` as GitHub's `Linux`, while every row in `release-matrix-v2.json` and the executor's own capability probe say `linux`, so `_receipt_status` refused it with `evidence ran on 'Linux', not linux` and no receipt from any real executor could ever have proved a row. The platform vocabulary now has one home (`ci_capability_probe.platform_name`): the receipt writer records it, `route_problem` uses it, and the matrix normalises both sides of its comparison, so receipts already published under the old spelling still prove their row. Tests pin GitHub's three spellings (`Linux`/`macOS`/`Windows`) at the writer and at the matrix, and a different platform's spelling still never proves a Linux row.
+- 2026-11-02 — **Weekly and candidate observer receipts preserve audited fields (#1284)**:
+  trusted fallback validators now accept the writers' bounded platform rows and ref-POST audit
+  counters without replacing valid PASS or post-write BLOCKED receipts; malformed receipts still
+  fail closed. Offline tests execute both embedded workflow validators; release gates stay unchanged.
+- 2026-11-02 — **A System-1 ask that names no deadline now carries its bound, so the gate
+  cannot queue past it (#154)**: `PooledAgent` stamps a System-1 ask that names no deadline with
+  the wall bound it already had — its own `AskBudget.max_seconds`, else the deployment's
+  `ask_seconds` (#564, the same value the call policy applies) — and keeps a deadline the Core
+  set. The pool therefore refuses a slot that arrives too late for a gate ask as well as for the
+  exit check, with `BudgetExhaustedError` and nothing sent, and the Ingestor records the miss by
+  rule instead of holding the event behind a busy System-1 lane. System 2 is untouched: open work
+  has no deadline to miss, so its queue waits exactly as it did before.
+  `tests/hyper_agent/adapters/agents/test_pool.py` covers the stamped bound, a task's own budget,
+  a Core deadline and the unbounded System-2 wait; the new
+  `tests/core/ingestor/test_gate_under_flood.py` floods System 2 and shows the gate still
+  answers, then saturates the System-1 lane and shows the gate refused inside its bound. No
+  rate limit and no change to retries, per-attempt timeouts or money budgets.
+- 2026-11-02 — **ADR-0033 Amendment 3 accepted by the owner (#447)**: the reduced-context retry
+  is now an accepted activation of decision 9's later Core feature rather than a proposal. The
+  amendment's text is unchanged; its header, the ADR's `Amended:` line and the closing note record
+  the acceptance (owner, 2026-11-02). The fail-closed behaviour it requires wherever the reduction
+  is not proven stays as shipped, and the offline matrix
+  (`tests/core/ingestor/test_reduction.py`, `tests/core/commander/test_reduction.py`,
+  `tests/core/test_asking.py`) remains the evidence for it. No code or behaviour changes with this
+  entry.
+- 2026-11-02 — **Biweekly candidate freeze receipt distinguishes an acknowledged ref create (#1284)**:
+  an annotated tag-object POST, same-candidate ref race or lost ref POST response can no longer
+  claim `created: true`; exact-ref re-read still permits idempotent PASS without authorizing a
+  release. An unacknowledged ref POST now reports `created_ambiguous: true` rather than
+  claiming the run did not create the tag. Strict zero-network race/lost-reply tests cover
+  both paths.
+- 2026-11-02 — **OpenCode F2 must-fix / F3 suggestion follow-up (#2265)**:
+  preserve acknowledged ref creation even when post-write verification BLOCKS;
+  preserve unknown provenance on lost replies even when the final verdict is not PASS;
+  classify a definitive HTTP 422 ref rejection separately from a lost reply.
+  The redacted summary now records attempted/acknowledged/rejected ref POST counts.
+  Added strict zero-socket tests for post-write read loss, lost-reply plus read
+  loss, and 422 plus read loss; no policy, candidate SHA or release gate changed.
+- 2026-11-02 — **Cadence environment fingerprinting and drift guarding (#2098)**: Nightly preflight now fingerprints runner OS, kernel, Python, uv version, lockfile SHA-256, browser Chromium revision, connectors versions, and runner labels into authenticated `env.json` and compares against pinned `docs/ops/cadence-environment.json`; environment drift marks `env_sensitive: true` cases `NOT_COMPARABLE` with reason `environment_drift` while keeping pure cases comparable; baseline keys include the environment digest for environment-sensitive cases; weekly checkpoints record the environment digest and block with `BLOCKED (environment)` on drift.
+- 2026-11-02 — **Weekly/candidate observer receipts now distinguish verified same-SHA races from malformed audit (#1284)**: the Weekly fallback validates actual rotation row IDs and rejects token-shaped row values, while the biweekly fallback preserves an idempotent exact-ref-verified HTTP 422 candidate PASS without falsely claiming this run created the tag. Strict offline tests cover 422, non-422 rejection, bounded retries and unsafe row values; production Tuesday freeze, rollback alias CAS and stable release remain separately gated.
+- 2026-11-02 — **Cadence secondary platform rotation (#2102)**: Cadence runs now rotate secondary platform rows deterministically by date across a 14-day cycle from `docs/ops/cadence-rotation.json`; `BLOCKED (no runner)` and `NOT_CONFIGURED` are distinct and never green; secondary failures comment on the nightly issue and block corresponding biweekly rows without changing the Linux nightly tag rule; weekly checkpoints name rows that ran, rows blocked and rows not configured.
+- 2026-11-02 — **Candidate freeze v1 audit remains backward compatible (#1284)**: The create-only biweekly observer retains `ref_posts_rejected_422` alongside the broader `ref_posts_rejected_4xx` while preserving `schema_version: 1`; strict zero-network tests distinguish 422, other definitive 4xx and ambiguous 408/429. This changes provenance only, not release authorization or stable-tag policy.
+- 2026-11-02 — **The advisory regression publisher now refuses hidden physical attempts (#1287)**: Direct `run.json` publication rejects unaccounted retry markers, physical attempts on probation/quarantined/retired cases, and unknown case statuses before staging any artifact. Strict offline negatives cover those bypasses while retaining unexecuted probation rows. This is a fail-closed consumer hardening only: it does not implement #2052's authenticated all-attempt ledger, publish trusted `regression-metrics-*` artifacts, prove a real three-repeat cohort or authorize a release performance gate.
+- 2026-11-02 — **Nightly selective re-runs retain exact-job GUI and app proof (#1293, #1708)**: the E2E board now looks up an earlier attempt's artifact only when the run ID, head SHA, artifact naming, successful job and artifact creation within that job's start/finish window agree. Generic test counts still never borrow an earlier attempt. Nightly #580's fake-browser EN/ZH zero-call receipt can be recognized as synthetic observation, while owner-disabled Live app remains NOT_RUN and not real-app PASS.
+- 2026-11-02 — **Nightly preflight token safety (#2098, #1287)**: the candidate-tree
+  fetch supplies GitHub authorization through curl's stdin configuration, not its process argv.
+  An offline workflow assertion guards the preflight step; remote make check and OpenCode review
+  remain required, and real runner environment pins are not yet independently verified.
+- 2026-11-02 — **Metric producer cleanup warnings cannot mask published evidence (#1287)**: A failed private `run.json` staging unlink no longer changes a successful atomic publish into a false BLOCKED result when stderr is closed or broken; the original link failure remains primary. Four offline negative cases cover both stderr failures and both write outcomes. This does not establish a physical ledger, publish `regression-metrics-*` artifacts, or authorize a performance release gate.
+- 2026-11-02 — **The night can shadow a case again (#2095)**: the checked-in reservoir left the
+  shadow pool empty — every live nightly case was an anchor or inside a nightly floor — so no run
+  could ever report `selection missed <case>`. `backends-same-answer/url-key-request` is promoted
+  to `tier: nightly` on the pinned openai-compat row (the catalogue plan,
+  `docs/plans/2026-10-26-scenario-catalogue.md` §3.7), keeping the `anchor` it already carried, so
+  the scenario keeps its place in the night. The new
+  `backends-same-answer/url-key-second-question` is the scenario's sampleable member: two requests
+  on one row, two decisions, no `anchor`. On `844367e5` the selector now reports
+  `4 selected, 1 shadow`, with the second question in the shadow set. The nightly live reserve is
+  `120/300` calls and `44/45` minutes, so the next nightly live case has to come with a budget
+  change rather than only a case.
+- 2026-11-02 — **Weekly fake fingerprint compatibility (#2098, #1284)**: The existing #2268 branch now handles proven Nightly candidate trees without `scripts/ci_env_fingerprint.py` or the pinned environment manifest by recording `digest=unverified` and `drift=true` instead of crashing the workflow; strict zero-network negative cases cover both missing-file directions. This is a proposed fix pending exact-HEAD CI, OpenCode and Gate Queue, not physical environment acceptance or release authorization.
