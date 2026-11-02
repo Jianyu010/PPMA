@@ -14,9 +14,11 @@
   or clearing the task's locks rewrites the task record a stale owner control or decision request
   is fenced against; and the attempt record carries the condition the review settles the execution
   in, so the task, its binding and the attempt cannot read `failed`/`failed`/`stopped` and make
-  consistency hold the task the settlement just settled. A pair the completion step refuses — a
-  task the owner already paused — is left exactly as it was found: the pause is the owner's to
-  settle, and a pause of an execution a status line already proved stopped is itself a verified
-  stop, so that step releases the dead execution's lock instead of leaving the resource held by a
-  task that is not running. The parity table drives the settlement entry point over the same
-  committed state as the owner and protocol entries.
+  consistency hold the task the settlement just settled. A pair the completion step refuses is
+  not advanced — the owner's pause stands and a terminal lifecycle stays terminal — but the
+  reviewed dispatch still proves the execution ended, so the execution column, the binding and the
+  lock follow that proof the way a status line that proves the end is recorded, and only the
+  lifecycle is left to its owner. A pause of an execution a status line already proved stopped is
+  itself a verified stop, so that step releases the dead execution's lock instead of leaving the
+  resource held by a task that is not running. The parity table drives the settlement entry point
+  over the same committed state as the owner and protocol entries.

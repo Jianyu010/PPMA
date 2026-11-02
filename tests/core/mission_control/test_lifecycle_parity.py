@@ -496,6 +496,7 @@ class SettlementRow:
     execution: ExecutionCondition
     watching: bool
     expected_lifecycle: TaskLifecycle
+    expected_execution: ExecutionCondition = ExecutionCondition.STOPPED
     outcome: DispatchOutcome = DispatchOutcome.COMPLETED
 
 
@@ -529,11 +530,19 @@ SETTLEMENT_ROWS: tuple[SettlementRow, ...] = (
         TaskLifecycle.PAUSED,
     ),
     SettlementRow(
+        "a reviewed result records the end a paused task's pair never proved",
+        TaskLifecycle.PAUSED,
+        ExecutionCondition.UNKNOWN,
+        False,
+        TaskLifecycle.PAUSED,
+    ),
+    SettlementRow(
         "a reviewed failure settles task, binding and attempt as failed",
         TaskLifecycle.RUNNING,
         ExecutionCondition.RUNNING,
         False,
         TaskLifecycle.FAILED,
+        ExecutionCondition.FAILED,
         DispatchOutcome.FAILED,
     ),
 )
@@ -618,12 +627,11 @@ async def test_a_reviewed_execution_settles_through_the_one_authority(row: Settl
         assert accepted.accepted is True
         step = accepted
     assert row.expected_lifecycle is step.lifecycle
-    assert step.execution is not None
 
     task = await _settle_reviewed(Harness(), row)
     assert task is not None, "the reviewed result settled the task"
     assert task["lifecycle"] == row.expected_lifecycle.value
-    assert task["execution"] == step.execution.value
+    assert task["execution"] == row.expected_execution.value
 
 
 @pytest.mark.anyio
@@ -655,4 +663,29 @@ async def test_the_reviewed_settlement_releases_the_ended_executions_lock() -> N
     task = await _settle_reviewed(harness, SETTLEMENT_ROWS[2])
     assert task is not None
     assert task["resource_locks"] == []
+    assert await harness.absent(LOCK_KEY)
+
+
+@pytest.mark.anyio
+async def test_a_refused_completion_records_the_proof_without_moving_the_task() -> None:
+    """A pair the step refuses still records the end the reviewed dispatch proves (#1519 F7).
+
+    The lifecycle is the owner's — the pause stands — but the execution column, the binding and
+    the attempt are one fact. Recording the attempt alone leaves consistency reading
+    ``binding.status=unknown`` against ``attempt.condition=stopped`` and holding the very task the
+    settlement just looked at; a status line that proves the end records itself the same way.
+    """
+    from ppma.core.mission_control import keys as mission_keys
+
+    harness = Harness()
+    task = await _settle_reviewed(harness, SETTLEMENT_ROWS[4])
+    assert task is not None
+    assert task["lifecycle"] == TaskLifecycle.PAUSED.value, "the pause is not the settlement's"
+    assert task["execution"] == ExecutionCondition.STOPPED.value
+    binding = task["binding"]
+    assert isinstance(binding, dict)
+    assert binding["status"] == ExecutionCondition.STOPPED.value
+    attempt = await harness.stored(mission_keys.attempt_key(ATTEMPT_ID))
+    assert attempt["condition"] == ExecutionCondition.STOPPED.value
+    assert task["resource_locks"] == [], "the reviewed proof ended the execution it locked"
     assert await harness.absent(LOCK_KEY)
