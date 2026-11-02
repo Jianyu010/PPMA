@@ -657,6 +657,33 @@ def test_l13_execution_completion_is_not_acceptance() -> None:
         assert step.retire_routes is False
 
 
+def test_l13_a_completion_already_recorded_changes_nothing() -> None:
+    """A repeated completion report moves nothing, as a repeated control does not (#1519)."""
+    step = next_step(
+        TaskLifecycle.WAITING, ExecutionCondition.STOPPED, LifecycleAction.EXECUTION_COMPLETED
+    )
+    assert (step.accepted, step.changed) == (True, False)
+    assert step.lifecycle is TaskLifecycle.WAITING
+    assert step.execution is ExecutionCondition.STOPPED
+    assert step.reason
+
+
+def test_l13_a_completed_execution_releases_its_locks() -> None:
+    """The step settles the execution as ended, so its lock goes now, not at acceptance.
+
+    A watch that keeps the task keeps it as a review cycle, not as a second owner of a resource
+    whose execution is already over (§13.2, #1519).
+    """
+    for lifecycle, execution in (
+        (TaskLifecycle.RUNNING, ExecutionCondition.RUNNING),
+        (TaskLifecycle.WAITING, ExecutionCondition.WAITING),
+        (TaskLifecycle.WAITING, ExecutionCondition.STOPPED),
+        (TaskLifecycle.PAUSING, ExecutionCondition.RUNNING),
+    ):
+        step = next_step(lifecycle, execution, LifecycleAction.EXECUTION_COMPLETED)
+        assert step.release_locks is True, (lifecycle, execution)
+
+
 @pytest.mark.parametrize(
     ("lifecycle", "execution"),
     [

@@ -341,8 +341,16 @@ def _execution_completed(
             TaskLifecycle.WAITING,
             ExecutionCondition.STOPPED,
             "execution completed, awaiting acceptance",
-            changed=True,
+            # A result that arrives after the pair already reads ``waiting``/``stopped`` — the
+            # status path proved the end first — reports nothing new (§13.2, #1519).
+            changed=(
+                lifecycle is not TaskLifecycle.WAITING
+                or execution is not ExecutionCondition.STOPPED
+            ),
             retain_pending=True,
+            # The step records the execution as ended, so the lock it held may go: waiting for
+            # an acceptance nobody may ever send would block the resource forever.
+            release_locks=True,
         )
     if lifecycle is TaskLifecycle.PAUSING:
         return _step(

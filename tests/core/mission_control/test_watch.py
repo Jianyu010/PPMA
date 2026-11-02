@@ -267,8 +267,8 @@ async def test_continuing_watch_receipt_reports_the_committed_revision() -> None
     )
     task = await harness.task(
         watch=watch,
-        lifecycle=wire.TaskLifecycle.WAITING,
-        execution=wire.ExecutionCondition.STOPPED,
+        lifecycle=wire.TaskLifecycle.RUNNING,
+        execution=wire.ExecutionCondition.RUNNING,
         binding=wire.ExecutionBinding(
             dispatch_id=DISPATCH_ID,
             attempt_id=ATTEMPT_ID,
@@ -311,6 +311,87 @@ async def test_continuing_watch_receipt_reports_the_committed_revision() -> None
     assert updated.lifecycle is wire.TaskLifecycle.WAITING
     assert updated.task_revision == task.task_revision + 1
     assert settled.receipt.task_revision == updated.task_revision
+
+
+@pytest.mark.anyio
+async def test_a_reviewed_cycle_that_moves_nothing_keeps_the_revision() -> None:
+    """A pair that already reads waiting/stopped is not advanced again by its review (#1519)."""
+    from dataclasses import asdict
+
+    from ppma.common import mission_protocol as wire
+    from ppma.core import records
+    from ppma.core.mission_control.models import MissionReceipt, MissionTask
+    from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+    from ppma.core.mission_control.settlement import settle_result
+    from ppma_contracts.ids import new_ulid
+    from tests.core.facade.test_mission_messages import (
+        AT,
+        ATTEMPT_ID,
+        DISPATCH_ID,
+        SPACE,
+        TASK_ID,
+        Harness,
+    )
+    from tests.core.workers import helpers
+
+    harness = Harness()
+    watch = WatchSpec.model_validate(
+        {
+            "owner_entry": "situation",
+            "until": NOW + timedelta(days=8),
+            "review_at": NOW + timedelta(days=2),
+            "matcher": {"clauses": [{"app": "notes", "event_type": "notes.page_saved"}]},
+        }
+    )
+    # A status line already proved this execution ended, so the review reports nothing new.
+    task = await harness.task(
+        watch=watch,
+        lifecycle=wire.TaskLifecycle.WAITING,
+        execution=wire.ExecutionCondition.STOPPED,
+        binding=wire.ExecutionBinding(
+            dispatch_id=DISPATCH_ID,
+            attempt_id=ATTEMPT_ID,
+            status=wire.ExecutionCondition.STOPPED,
+            status_sequence=1,
+            start_revision=0,
+        ),
+        source_dispatch_id=DISPATCH_ID,
+    )
+    message_id = new_ulid()
+    receipt = MissionReceipt(
+        sender_key="task:" + TASK_ID,
+        message_id=message_id,
+        payload_type="dispatch.result",
+        body_hash="0" * 64,
+        receipt=wire.SubmitReceipt(message_id=message_id, status=wire.SubmitStatus.RECORDED),
+        recorded_at=AT,
+    )
+    await harness.seed(
+        task, await harness.attempt(condition=wire.ExecutionCondition.STOPPED), receipt
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(
+                MissionWrite(
+                    "staged_mission_results/" + ATTEMPT_ID,
+                    {"result": asdict(helpers.result(DISPATCH_ID)), "reviewed": False},
+                ),
+                MissionWrite(records.dispatch_key(DISPATCH_ID), {"status": "completed"}),
+            )
+        ),
+        trigger="test.seed",
+    )
+
+    commit = await settle_result(harness.state, SPACE, task, ATTEMPT_ID, message_id, now=NOW)
+
+    assert commit is not None
+    updated = next(record for record in commit.records if isinstance(record, MissionTask))
+    settled = next(record for record in commit.records if isinstance(record, MissionReceipt))
+    assert updated.lifecycle is wire.TaskLifecycle.WAITING
+    assert updated.execution is wire.ExecutionCondition.STOPPED
+    assert updated.task_revision == task.task_revision
+    assert settled.receipt.task_revision == task.task_revision
 
 
 @pytest.mark.anyio

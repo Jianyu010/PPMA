@@ -5,6 +5,7 @@ from datetime import datetime
 from ppma.common import mission_protocol as wire
 from ppma.core.mission_control import keys
 from ppma.core.mission_control.backlog import return_backlog
+from ppma.core.mission_control.lifecycle import LifecycleAction, next_step
 from ppma.core.mission_control.models import (
     MissionAttempt,
     MissionReceipt,
@@ -59,41 +60,49 @@ async def settle_result(
     if (
         task.binding is not None
         and task.binding.attempt_id == attempt_id
-        and (
-            task.owner_epoch == attempt.owner_epoch
-            and task.lifecycle in (wire.TaskLifecycle.RUNNING, wire.TaskLifecycle.WAITING)
-        )
+        and task.owner_epoch == attempt.owner_epoch
     ):
+        # A reviewed dispatch is terminal, so this execution has ended. Which pair that leaves is
+        # the one lifecycle authority's question, not a second table here (#1519): the completion
+        # step records the ended execution (and settles a committed pause), and a cycle that does
+        # not keep the task then accepts the reviewed deliverable or failure.
+        step = next_step(
+            task.lifecycle,
+            wire.ExecutionCondition.STOPPED,
+            LifecycleAction.EXECUTION_COMPLETED,
+        )
         continuing = task.watch is not None and task.watch.until > now
-        lifecycle = (
-            wire.TaskLifecycle.WAITING
-            if continuing
-            else wire.TaskLifecycle.COMPLETED
-            if result.outcome.value == "completed"
-            else wire.TaskLifecycle.FAILED
-        )
-        terminalized = not continuing
-        task_advanced = True
-        changed.append(
-            task.model_copy(
-                update={
-                    "lifecycle": lifecycle,
-                    "execution": wire.ExecutionCondition.STOPPED,
-                    "task_revision": task.task_revision + 1,
-                    "binding": task.binding.model_copy(
-                        update={"status": wire.ExecutionCondition.STOPPED}
-                    ),
-                    "checkpoint_ref": key,
-                    "resource_locks": (),
-                    "updated_at": now,
-                }
+        if step.accepted and not continuing:
+            acceptance = (
+                LifecycleAction.DELIVERABLE_ACCEPTED
+                if result.outcome.value == "completed"
+                else LifecycleAction.FAILURE_ACCEPTED
             )
-        )
-        deletes = tuple(
-            record.key
-            for record in await state.list(space, prefix=keys.LOCKS_PREFIX)
-            if record.value.get("task_id") == task.task_id
-        )
+            accepted = next_step(step.lifecycle, step.execution, acceptance)
+            if accepted.accepted:
+                step = accepted
+        if step.accepted:
+            terminalized = step.retire_routes
+            task_advanced = step.changed
+            changed.append(
+                task.model_copy(
+                    update={
+                        "lifecycle": step.lifecycle,
+                        "execution": step.execution,
+                        "task_revision": task.task_revision + int(step.changed),
+                        "binding": task.binding.model_copy(update={"status": step.execution}),
+                        "checkpoint_ref": key,
+                        "resource_locks": () if step.release_locks else task.resource_locks,
+                        "updated_at": now,
+                    }
+                )
+            )
+            if step.release_locks:
+                deletes = tuple(
+                    record.key
+                    for record in await state.list(space, prefix=keys.LOCKS_PREFIX)
+                    if record.value.get("task_id") == task.task_id
+                )
     extra = [
         MissionWrite(key, {**staged.value, "reviewed": True}),
         MissionWrite(

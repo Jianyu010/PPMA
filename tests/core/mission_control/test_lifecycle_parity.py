@@ -481,3 +481,130 @@ async def test_a_status_proving_the_end_settles_a_terminal_tasks_execution() -> 
     assert task["execution"] == ExecutionCondition.STOPPED.value
     assert not await harness.absent(LOCK_KEY), "a status never releases a lock"
     assert await harness.state.version(SPACE) == before + 1
+
+
+# ------------------------------------------------ the reviewed execution's settlement
+
+
+@dataclass(frozen=True)
+class SettlementRow:
+    """One reviewed terminal execution: the pair it settles, and the pair it must leave."""
+
+    name: str
+    lifecycle: TaskLifecycle
+    execution: ExecutionCondition
+    watching: bool
+    expected_lifecycle: TaskLifecycle
+
+
+SETTLEMENT_ROWS: tuple[SettlementRow, ...] = (
+    SettlementRow(
+        "a reviewed cycle completes a running task",
+        TaskLifecycle.RUNNING,
+        ExecutionCondition.RUNNING,
+        False,
+        TaskLifecycle.COMPLETED,
+    ),
+    SettlementRow(
+        "a reviewed result settles a committed pause instead of being dropped",
+        TaskLifecycle.PAUSING,
+        ExecutionCondition.RUNNING,
+        False,
+        TaskLifecycle.COMPLETED,
+    ),
+    SettlementRow(
+        "a reviewed cycle that keeps the watch reports waiting",
+        TaskLifecycle.WAITING,
+        ExecutionCondition.WAITING,
+        True,
+        TaskLifecycle.WAITING,
+    ),
+)
+
+
+async def _settle_reviewed(harness: Harness, row: SettlementRow) -> dict[str, object] | None:
+    """Seed one reviewed terminal execution and let the settlement decide the pair."""
+    from dataclasses import asdict
+    from datetime import timedelta
+
+    from ppma.core import records
+    from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+    from ppma.core.mission_control.settlement import settle_result
+    from ppma.core.mission_control.watch import WatchSpec
+    from tests.core.workers import helpers
+
+    watch = (
+        WatchSpec.model_validate(
+            {
+                "owner_entry": "situation",
+                "until": AT + timedelta(days=8),
+                "review_at": AT + timedelta(days=2),
+                "matcher": {"clauses": [{"app": "notes", "event_type": "notes.page_saved"}]},
+            }
+        )
+        if row.watching
+        else None
+    )
+    task = await harness.task(
+        lifecycle=row.lifecycle,
+        execution=row.execution,
+        binding=_binding(status=row.execution),
+        watch=watch,
+        source_dispatch_id=DISPATCH_ID,
+    )
+    await harness.seed(
+        task, await harness.attempt(condition=ExecutionCondition.RUNNING), _lock(TASK_ID)
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(
+                MissionWrite(
+                    "staged_mission_results/" + ATTEMPT_ID,
+                    {"result": asdict(helpers.result(DISPATCH_ID)), "reviewed": False},
+                ),
+                MissionWrite(records.dispatch_key(DISPATCH_ID), {"status": "completed"}),
+            )
+        ),
+        trigger="test.seed",
+    )
+
+    commit = await settle_result(harness.state, SPACE, task, ATTEMPT_ID, None, now=AT)
+    assert commit is not None
+    await harness.committer.commit_mission(SPACE, commit, trigger="test.settle")
+    return await harness.stored(keys.task_key(TASK_ID))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("row", SETTLEMENT_ROWS, ids=[row.name for row in SETTLEMENT_ROWS])
+async def test_a_reviewed_execution_settles_through_the_one_authority(row: SettlementRow) -> None:
+    """The review path no longer writes its own transition table (#1519).
+
+    The expected pair is what ``next_step`` answers for the reviewed, ended execution: the
+    completion step, then the acceptance of a deliverable the review calls completed.
+    """
+    from ppma.core.mission_control.lifecycle import LifecycleAction, next_step
+
+    completion = next_step(row.lifecycle, row.execution, LifecycleAction.EXECUTION_COMPLETED)
+    acceptance = next_step(
+        completion.lifecycle, completion.execution, LifecycleAction.DELIVERABLE_ACCEPTED
+    )
+    assert completion.accepted is True
+    assert row.expected_lifecycle is (
+        completion.lifecycle if row.watching else acceptance.lifecycle
+    )
+
+    task = await _settle_reviewed(Harness(), row)
+    assert task is not None, "the reviewed result settled the task"
+    assert task["lifecycle"] == row.expected_lifecycle.value
+    assert task["execution"] == ExecutionCondition.STOPPED.value
+
+
+@pytest.mark.anyio
+async def test_the_reviewed_settlement_releases_the_ended_executions_lock() -> None:
+    """The pair moves, so its lock goes with it — on every settlement row, watching or not."""
+    harness = Harness()
+    task = await _settle_reviewed(harness, SETTLEMENT_ROWS[2])
+    assert task is not None
+    assert task["resource_locks"] == []
+    assert await harness.absent(LOCK_KEY)
