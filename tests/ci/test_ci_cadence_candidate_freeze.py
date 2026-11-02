@@ -260,6 +260,43 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
         assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
 
+    def test_same_candidate_ref_race_is_idempotent_not_created_by_this_run(self) -> None:
+        class SameCandidateRace(FakeGH):
+            def call(self, method: str, path: str, body: Any = None) -> Any:
+                if (method, path) == ("POST", "/git/refs"):
+                    assert isinstance(body, dict)
+                    self.posts.append((path, deepcopy(body)))
+                    name = body["ref"].removeprefix("refs/tags/")
+                    # Another observer published the identical annotated tag
+                    # after our tag-object POST but before our ref POST.
+                    self.tags[name]["ref"] = body["sha"]
+                    raise urllib.error.HTTPError(
+                        path, 422, "Reference already exists", Message(), None
+                    )
+                return super().call(method, path, body)
+
+        self.gh = SameCandidateRace()
+        result = self.assess()
+        assert result["candidate"]["state"] == "PASS", result
+        assert result["created"] is False
+        assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
+        assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
+
+    def test_lost_ref_reply_is_idempotent_not_acknowledged_creation(self) -> None:
+        class LostRefReply(FakeGH):
+            def call(self, method: str, path: str, body: Any = None) -> Any:
+                if (method, path) == ("POST", "/git/refs"):
+                    super().call(method, path, body)
+                    raise urllib.error.URLError("ref was created but reply was lost")
+                return super().call(method, path, body)
+
+        self.gh = LostRefReply()
+        result = self.assess()
+        assert result["candidate"]["state"] == "PASS", result
+        assert result["created"] is False
+        assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
+        assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
+
     def test_a_weekly_tuesday_freezes_nothing(self) -> None:
         # 2026-10-27 is an interval week: the lane ran the Weekly tier.
         self.gh.run["created_at"] = "2026-10-27T15:00:00Z"
