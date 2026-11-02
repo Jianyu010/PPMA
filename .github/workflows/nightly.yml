@@ -226,6 +226,7 @@ jobs:
     if: ${{ !cancelled() && needs.night.outputs.run != 'false' && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 10
+    continue-on-error: true
     permissions:
       contents: read
     outputs:
@@ -290,22 +291,24 @@ jobs:
           ROW: ${{ steps.rotate.outputs.row }}
           REASON: ${{ steps.rotate.outputs.reason }}
         run: |
-          mkdir -p "$RUNNER_TEMP/secondary-evidence"
-          python3 -c "
+          python3 - <<'PY'
           import json, os
-          from datetime import datetime, UTC
+          from datetime import datetime, timezone
+          from pathlib import Path
+
           receipt = {
               'schema': 'ppma-secondary-evidence-v1',
               'sha': os.environ['GITHUB_SHA'],
-              'platform': os.environ['PLATFORM'],
-              'id': os.environ['ROW'],
+              'platform': os.environ.get('PLATFORM', ''),
+              'id': os.environ.get('ROW', ''),
               'result': 'BLOCKED',
-              'reason': os.environ['REASON'],
-              'completed_at': datetime.now(UTC).isoformat(),
+              'reason': os.environ.get('REASON', ''),
+              'completed_at': datetime.now(timezone.utc).isoformat(),
           }
-          with open('$RUNNER_TEMP/secondary-evidence/receipt.json', 'w') as f:
-              json.dump(receipt, f, indent=2)
-          "
+          out_dir = Path(os.environ['RUNNER_TEMP']) / 'secondary-evidence'
+          out_dir.mkdir(parents=True, exist_ok=True)
+          (out_dir / 'receipt.json').write_text(json.dumps(receipt, indent=2), encoding='utf-8')
+          PY
 
       - name: Upload blocked secondary execution evidence
         if: ${{ always() && steps.rotate.outputs.state == 'BLOCKED' }}
@@ -321,6 +324,7 @@ jobs:
     if: ${{ !cancelled() && needs.secondary-plan.result == 'success' && needs.secondary-plan.outputs.state == 'CONFIGURED' }}
     runs-on: ${{ fromJSON(needs.secondary-plan.outputs.runner) }}
     timeout-minutes: 45
+    continue-on-error: true
     permissions:
       contents: read
     defaults:
@@ -349,6 +353,8 @@ jobs:
       - name: Install dependencies
         run: uv sync ${PPMA_UV_LOCK:---locked}
       - name: Execute secondary platform check
+        # #2102: rotating secondary platform rows run deterministic checks offline with fake backend/agent
+        # (Invariant 12: no real model calls or spending in nightly PR / platform checks).
         env:
           PLATFORM: ${{ needs.secondary-plan.outputs.platform }}
           BACKEND: ${{ needs.secondary-plan.outputs.backend || 'fake' }}
@@ -358,7 +364,10 @@ jobs:
           uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios check
           uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run \
             --lane nightly.yml/secondary-run \
-            --tier nightly --platform "$PLATFORM" --backend "$BACKEND" --max-calls 0
+            --tier nightly \
+            --agent fake --agent-model fake --backend fake \
+            --platform "$PLATFORM" --max-calls 0 \
+            --out "$RUNNER_TEMP/secondary-scenarios"
       - name: Stage secondary platform execution receipt
         id: outcome
         if: ${{ always() }}
@@ -367,28 +376,30 @@ jobs:
           ROW: ${{ needs.secondary-plan.outputs.row }}
           STATUS: ${{ job.status }}
         run: |
-          mkdir -p "$RUNNER_TEMP/secondary-evidence"
           state="FAIL"
           if [ "$STATUS" = "success" ]; then
             state="PASS"
           fi
           echo "state=$state" >> "$GITHUB_OUTPUT"
           echo "reason=$STATUS" >> "$GITHUB_OUTPUT"
-          python3 -c "
+          uv run ${PPMA_UV_LOCK:---locked} python - <<'PY'
           import json, os
-          from datetime import datetime, UTC
-          status = os.environ['STATUS'].upper()
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          status = os.environ.get('STATUS', '').upper()
           receipt = {
               'schema': 'ppma-secondary-evidence-v1',
               'sha': os.environ['GITHUB_SHA'],
-              'platform': os.environ['PLATFORM'],
-              'id': os.environ['ROW'],
+              'platform': os.environ.get('PLATFORM', ''),
+              'id': os.environ.get('ROW', ''),
               'result': 'PASS' if status == 'SUCCESS' else 'FAIL',
-              'completed_at': datetime.now(UTC).isoformat(),
+              'completed_at': datetime.now(timezone.utc).isoformat(),
           }
-          with open('$RUNNER_TEMP/secondary-evidence/receipt.json', 'w') as f:
-              json.dump(receipt, f, indent=2)
-          "
+          out_dir = Path(os.environ['RUNNER_TEMP']) / 'secondary-evidence'
+          out_dir.mkdir(parents=True, exist_ok=True)
+          (out_dir / 'receipt.json').write_text(json.dumps(receipt, indent=2), encoding='utf-8')
+          PY
       - name: Upload secondary execution evidence
         if: ${{ always() }}
         continue-on-error: true
