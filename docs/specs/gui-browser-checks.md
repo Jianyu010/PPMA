@@ -249,9 +249,10 @@ Settings menu, General, Privacy, Backup and export, Apps and model pages, each
 asserted by its exact bilingual accessible name). The settings walk also opens
 Import, Proactivity, Timezone, Language and About, and reads their value
 controls: the category `combobox` is changed by `select`, the language `radio` is
-set by `check`, and the proactivity dial, the quiet-hour `textbox`es and the
-interruption `spinbutton` are written and then read back from
-`/_local/interruptions`, while the export/backup buttons are asserted by name. Both are
+set by `check`; the proactivity dial is read back from `/_local/proactivity`, the
+quiet-hour `textbox`es and the interruption `spinbutton` are written and then read
+back from `/_local/interruptions`, and the export/backup buttons are asserted by
+name. Both are
 already `implementation: automated` in their manifests (§"Scenario-worker adapter"
 above); what is still pending is their **probation** status, which only #1283's
 owner policy lifts. The scenario runner has now executed both `gui` cases on the
