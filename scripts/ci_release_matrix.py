@@ -23,9 +23,12 @@ from pathlib import Path
 from typing import Any, TypeGuard
 
 try:  # imported by the tests as ``scripts.ci_release_matrix``
-    from scripts.ci_capability_probe import session_problem
+    from scripts.ci_capability_probe import platform_name, session_problem
 except ImportError:  # ``python3 scripts/ci_release_matrix.py``: scripts/ is then sys.path[0]
-    from ci_capability_probe import session_problem  # type: ignore[import-not-found,no-redef]
+    from ci_capability_probe import (  # type: ignore[import-not-found,no-redef]
+        platform_name,
+        session_problem,
+    )
 
 SCHEMA = "ppma-release-matrix-v1"
 REPORT_SCHEMA = "ppma-release-matrix-report-v1"
@@ -378,7 +381,9 @@ def _receipt_status(row: Row, receipt: Mapping[str, Any], sha: str) -> RowResult
     runner = receipt.get("runner")
     if not isinstance(runner, Mapping):
         return result("BLOCKED", "evidence has no runner identity")
-    if runner.get("os") != row.platform:
+    # ``runner.os`` is GitHub's spelling (``Linux``) and the row's is the manifest's (``linux``);
+    # normalising here keeps the receipt a real executor already published usable (#1284).
+    if platform_name(str(runner.get("os") or "")) != platform_name(row.platform):
         return result("BLOCKED", f"evidence ran on {runner.get('os')!r}, not {row.platform}")
     if runner.get("environment") != "self-hosted":
         # #988 already refuses this, and a rerun is never evidence from a hosted shim.

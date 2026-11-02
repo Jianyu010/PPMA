@@ -38,6 +38,18 @@ X11_SOCKET_DIR = "/tmp/.X11-unix"
 X_DISPLAY = re.compile(r"(?:unix)?:(\d{1,3})(?:\.\d{1,2})?\Z")
 
 
+def platform_name(runner_os: str) -> str:
+    """A platform in the one vocabulary this probe, the manifest and the matrix share.
+
+    GitHub spells ``runner.os`` as ``Linux``/``macOS``/``Windows``; a row in
+    ``docs/specs/release-matrix-v2.json`` and the probe beside it say ``linux``/``macos``/
+    ``windows``. Evidence that kept GitHub's spelling could never match a row (#1284: the first
+    passing receipt said ``Linux`` and ``_receipt_status`` refused it), so both the writer and the
+    comparison normalise through here — including receipts published before that.
+    """
+    return runner_os.strip().casefold()
+
+
 @dataclass(frozen=True)
 class Machine:
     """What a probe could confirm about the machine it ran on; unproven stays headless."""

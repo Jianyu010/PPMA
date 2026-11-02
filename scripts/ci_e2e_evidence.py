@@ -153,12 +153,11 @@ def gateway_problem(base_url: str, *, api_key: str | None, probe: bool = True) -
 
 
 def platform_name(runner_os: str) -> str:
-    """GitHub's ``runner.os`` in the vocabulary the release matrix compares exactly.
+    """A platform in the vocabulary the matrix rows and the capability probe both use.
 
-    GitHub spells the runner's platform ``Linux``/``macOS``/``Windows``; the matrix manifest and
-    the executor's own capability probe spell it ``linux``/``macos``/``windows``. A receipt that
-    kept the raw value was refused by ``_receipt_status`` with ``'Linux' is not 'linux'``, so no
-    real receipt could ever prove a row (#1288).
+    Same rule as ``scripts/ci_capability_probe.platform_name``, kept local on purpose: the
+    executor's bootstrap fetches this one file on its own, and the block receipt below must still
+    be written when the source tree (and so the probe beside it) never arrived.
     """
     return runner_os.strip().casefold()
 
