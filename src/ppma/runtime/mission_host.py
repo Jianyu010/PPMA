@@ -16,6 +16,7 @@ from ppma.core import records
 from ppma.core.core import Core, Handled
 from ppma.core.mission_control import keys
 from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
+from ppma.core.mission_control.locks import ENDED_EXECUTION_VALUES
 from ppma.core.mission_control.models import (
     MissionAttempt,
     MissionControl,
@@ -686,7 +687,7 @@ class MissionHost:
                 if (
                     task_record is None
                     or task_record.value.get("lifecycle") not in ("completed", "failed", "revoked")
-                    or task_record.value.get("execution") != "stopped"
+                    or task_record.value.get("execution") not in ENDED_EXECUTION_VALUES
                 ):
                     continue
                 workspace_id = str(

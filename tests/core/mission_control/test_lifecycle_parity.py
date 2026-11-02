@@ -535,6 +535,7 @@ SETTLEMENT_ROWS: tuple[SettlementRow, ...] = (
         ExecutionCondition.UNKNOWN,
         False,
         TaskLifecycle.PAUSED,
+        ExecutionCondition.UNKNOWN,
     ),
     SettlementRow(
         "a reviewed failure settles task, binding and attempt as failed",
@@ -667,13 +668,15 @@ async def test_the_reviewed_settlement_releases_the_ended_executions_lock() -> N
 
 
 @pytest.mark.anyio
-async def test_a_refused_completion_records_the_proof_without_moving_the_task() -> None:
-    """A pair the step refuses still records the end the reviewed dispatch proves (#1519 F7).
+async def test_a_refused_completion_archives_the_review_and_leaves_the_pair_alone() -> None:
+    """A pair the step refuses is the owner's, so nothing about it moves (#1519 F7).
 
-    The lifecycle is the owner's — the pause stands — but the execution column, the binding and
-    the attempt are one fact. Recording the attempt alone leaves consistency reading
-    ``binding.status=unknown`` against ``attempt.condition=stopped`` and holding the very task the
-    settlement just looked at; a status line that proves the end records itself the same way.
+    The reviewed dispatch is terminal and its review is archived, but the task keeps the pair its
+    owner left it in and the attempt keeps the condition its own status line last recorded.
+    Mirroring the end onto the task would rewrite the record the owner's next control was planned
+    against — the resume that follows a pause would meet ``task revision changed`` — and recording
+    the attempt alone leaves consistency reading ``binding.status=unknown`` against
+    ``attempt.condition=stopped``, holding the very task the settlement just looked at.
     """
     from ppma.core.mission_control import keys as mission_keys
 
@@ -681,11 +684,14 @@ async def test_a_refused_completion_records_the_proof_without_moving_the_task() 
     task = await _settle_reviewed(harness, SETTLEMENT_ROWS[4])
     assert task is not None
     assert task["lifecycle"] == TaskLifecycle.PAUSED.value, "the pause is not the settlement's"
-    assert task["execution"] == ExecutionCondition.STOPPED.value
+    assert task["execution"] == ExecutionCondition.UNKNOWN.value
     binding = task["binding"]
     assert isinstance(binding, dict)
-    assert binding["status"] == ExecutionCondition.STOPPED.value
+    assert binding["status"] == ExecutionCondition.UNKNOWN.value
+    assert task["task_revision"] == 0, "the fence the owner's next control is planned against"
+    assert task.get("checkpoint_ref") is None
     attempt = await harness.stored(mission_keys.attempt_key(ATTEMPT_ID))
-    assert attempt["condition"] == ExecutionCondition.STOPPED.value
-    assert task["resource_locks"] == [], "the reviewed proof ended the execution it locked"
-    assert await harness.absent(LOCK_KEY)
+    assert attempt["condition"] == ExecutionCondition.RUNNING.value, "no disagreement is created"
+    assert not await harness.absent(LOCK_KEY), "the lock is the owner's to release"
+    staged = await harness.stored("staged_mission_results/" + ATTEMPT_ID)
+    assert staged["reviewed"] is True, "the review is archived, not re-applied"

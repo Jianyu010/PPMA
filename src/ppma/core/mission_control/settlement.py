@@ -50,9 +50,9 @@ async def settle_result(
     deletes: tuple[str, ...] = ()
     terminalized = False
     task_advanced = False
-    # The reviewed dispatch is terminal, so this execution ended with the condition the review
-    # settles it in: ``stopped`` for a deliverable, ``failed`` for a failure. The task, its
-    # binding and the attempt record all carry it, or consistency reports the settlement's own
+    # The reviewed dispatch is terminal, so the execution it settles ends in the condition the
+    # review settles it in: ``stopped`` for a deliverable, ``failed`` for a failure. The task, its
+    # binding and the attempt record then all carry it, or consistency reports the settlement's own
     # task as a binding/attempt disagreement (#1519 F2).
     ended = wire.ExecutionCondition.STOPPED
     if (
@@ -62,9 +62,7 @@ async def settle_result(
     ):
         # Which pair that leaves is the one lifecycle authority's question, not a second table
         # here (#1519): the completion step records the ended execution — and settles a committed
-        # pause — and a cycle that does not keep the task then accepts the reviewed outcome. A
-        # pair the step refuses is the owner's to settle: ``paused`` means the pause was already
-        # answered, and the reviewed result must not complete a task the owner is holding.
+        # pause — and a cycle that does not keep the task then accepts the reviewed outcome.
         step = next_step(task.lifecycle, task.execution, LifecycleAction.EXECUTION_COMPLETED)
         continuing = task.watch is not None and task.watch.until > now
         if step.accepted and not continuing and execution_ended(step.execution):
@@ -76,55 +74,53 @@ async def settle_result(
             accepted = next_step(step.lifecycle, step.execution, acceptance)
             if accepted.accepted:
                 step = accepted
-        if step.accepted and step.execution is not None and execution_ended(step.execution):
-            ended = step.execution
-        # A pair the step refuses is not advanced — ``paused`` is the owner's, and a terminal
-        # lifecycle stays terminal — but the reviewed dispatch is terminal all the same, so the
-        # proof of the ended execution is recorded on the execution column and the binding, the
-        # way a status line that proves the end records itself. Writing the attempt alone would
-        # leave consistency reading a binding/attempt disagreement on the task the settlement just
-        # looked at, and the lock records would go on fencing a resource nobody holds any more
-        # (#1519 F7).
-        lifecycle = step.lifecycle if step.accepted else task.lifecycle
-        execution = step.execution if step.accepted else ended
-        releases = step.release_locks if step.accepted else execution_ended(execution)
-        terminalized = step.accepted and step.retire_routes
-        # The revision is the fence owner controls and decision requests are checked against, so
-        # it follows every change the settlement commits — recording the checkpoint and clearing
-        # the task's locks are both changes — and not only a moved pair (#1519 F4, F5).
-        released = releases and bool(task.resource_locks)
-        task_advanced = (
-            (step.changed if step.accepted else False) or task.checkpoint_ref != key or released
-        )
-        changed.append(
-            task.model_copy(
-                update={
-                    "lifecycle": lifecycle,
-                    "execution": execution,
-                    "task_revision": task.task_revision + int(task_advanced),
-                    "binding": task.binding.model_copy(update={"status": execution}),
-                    "checkpoint_ref": key,
-                    "resource_locks": () if releases else task.resource_locks,
-                    "updated_at": now,
-                }
+        # A pair the step refuses is the owner's to settle — ``paused`` means the pause was already
+        # answered, and the reviewed result must not complete a task the owner is holding — so
+        # nothing about it moves. Mirroring the end onto the task would rewrite the record the
+        # owner's next control is planned against, below their revision fence, and turn the resume
+        # that follows a pause into ``task revision changed``; writing the attempt alone leaves
+        # consistency reading a binding/attempt disagreement and holding the task the settlement
+        # just looked at. Only the review is archived, by ``extra`` below (#1519 F7).
+        if step.accepted:
+            if step.execution is not None and execution_ended(step.execution):
+                ended = step.execution
+            releases = step.release_locks
+            terminalized = step.retire_routes
+            # The revision is the fence owner controls and decision requests are checked against,
+            # so it follows every change the settlement commits — recording the checkpoint and
+            # clearing the task's locks are both changes — and not only a moved pair (#1519 F4,
+            # F5).
+            released = releases and bool(task.resource_locks)
+            task_advanced = step.changed or task.checkpoint_ref != key or released
+            changed.append(
+                task.model_copy(
+                    update={
+                        "lifecycle": step.lifecycle,
+                        "execution": ended,
+                        "task_revision": task.task_revision + int(task_advanced),
+                        "binding": task.binding.model_copy(update={"status": ended}),
+                        "checkpoint_ref": key,
+                        "resource_locks": () if releases else task.resource_locks,
+                        "updated_at": now,
+                    }
+                )
             )
-        )
-        if releases:
-            deletes = tuple(
-                record.key
-                for record in await state.list(space, prefix=keys.LOCKS_PREFIX)
-                if record.value.get("task_id") == task.task_id
+            changed.insert(
+                0,
+                attempt.model_copy(
+                    update={
+                        "condition": ended,
+                        "stop_confirmed_at": now,
+                        "ended_at": now,
+                    }
+                ),
             )
-    changed.insert(
-        0,
-        attempt.model_copy(
-            update={
-                "condition": ended,
-                "stop_confirmed_at": now,
-                "ended_at": now,
-            }
-        ),
-    )
+            if releases:
+                deletes = tuple(
+                    record.key
+                    for record in await state.list(space, prefix=keys.LOCKS_PREFIX)
+                    if record.value.get("task_id") == task.task_id
+                )
     extra = [
         MissionWrite(key, {**staged.value, "reviewed": True}),
         MissionWrite(

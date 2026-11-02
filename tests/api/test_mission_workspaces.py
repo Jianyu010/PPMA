@@ -130,6 +130,24 @@ async def test_a_dispatch_failed_by_a_restart_loses_its_workspace(tmp_path: Path
 
 
 @pytest.mark.anyio
+async def test_a_start_clears_a_failed_missions_leftover_workspace(tmp_path: Path) -> None:
+    """A reviewed failure ended the execution too, so its leftover workspace is not in flight.
+
+    The start keeps a workspace whose task may still be running. A task that settled as
+    ``failed`` — the lifecycle authority's execution condition for a reviewed failure — is as
+    finished as one that settled as ``stopped``.
+    """
+    data = tmp_path / "data"
+    dispatch_id, record = await _run_to_end(data, FAILED_MISSION)
+    assert record["status"] == "failed"
+    leftover = data / "sandbox" / dispatch_id
+    leftover.mkdir(mode=0o700)
+    async with serving(data, NoModel(), legacy_missions=True) as app:
+        await _settled(app)
+    assert not leftover.exists()
+
+
+@pytest.mark.anyio
 async def test_a_start_clears_leftover_workspaces_and_keeps_in_flight_ones(
     tmp_path: Path,
 ) -> None:

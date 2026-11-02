@@ -17,6 +17,7 @@ from ppma.common.mission_protocol import ExecutionCondition, ObservedResource
 from ppma.core.mission_control import keys
 
 __all__ = [
+    "ENDED_EXECUTION_VALUES",
     "LockConflict",
     "LockDecision",
     "LockHolder",
@@ -154,3 +155,9 @@ def release_allowed(execution: ExecutionCondition | None) -> bool:
     for the process that may still hold it.
     """
     return execution_ended(execution)
+
+
+ENDED_EXECUTION_VALUES: tuple[str, ...] = tuple(
+    condition.value for condition in ExecutionCondition if execution_ended(condition)
+)
+"""The ended conditions as a committed record spells them, for readers holding raw values."""
