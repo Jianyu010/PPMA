@@ -1,0 +1,319 @@
+{
+  "captured_on": "2026-11-02",
+  "source": "/Users/jianyulong/Desktop/Linkie",
+  "baseline_commit": "064dca110677708de19ce113b95e8ff54818c286",
+  "files": [
+    {
+      "path": "AGENTS.md",
+      "sha256": "dcafa3bdd26d13edb0c166164cfa67b227eb4b0ef0c4fd114328db04fdf47be8"
+    },
+    {
+      "path": "connector/docs/README.md",
+      "sha256": "f7faa0f37b348e6ddda0f672f77994a135f6b7979cf87d2534b54c0cc0218599"
+    },
+    {
+      "path": "connector/providers/anki/docs/README.md",
+      "sha256": "3d7cd73e5d1b582061b8d6c784a45dcb2d6380954079f8c8bd1492e0105752a7"
+    },
+    {
+      "path": "connector/providers/code/docs/README.md",
+      "sha256": "3d7cd73e5d1b582061b8d6c784a45dcb2d6380954079f8c8bd1492e0105752a7"
+    },
+    {
+      "path": "connector/providers/eventkit/docs/README.md",
+      "sha256": "3d7cd73e5d1b582061b8d6c784a45dcb2d6380954079f8c8bd1492e0105752a7"
+    },
+    {
+      "path": "connector/providers/feishu/docs/README.md",
+      "sha256": "3d7cd73e5d1b582061b8d6c784a45dcb2d6380954079f8c8bd1492e0105752a7"
+    },
+    {
+      "path": "connector/providers/gcal/docs/README.md",
+      "sha256": "3d7cd73e5d1b582061b8d6c784a45dcb2d6380954079f8c8bd1492e0105752a7"
+    },
+    {
+      "path": "connector/providers/gmail/docs/README.md",
+      "sha256": "3d7cd73e5d1b582061b8d6c784a45dcb2d6380954079f8c8bd1492e0105752a7"
+    },
+    {
+      "path": "connector/providers/obsidian/docs/README.md",
+      "sha256": "3d7cd73e5d1b582061b8d6c784a45dcb2d6380954079f8c8bd1492e0105752a7"
+    },
+    {
+      "path": "connector/providers/outlook/docs/README.md",
+      "sha256": "3d7cd73e5d1b582061b8d6c784a45dcb2d6380954079f8c8bd1492e0105752a7"
+    },
+    {
+      "path": "connector/sdk/docs/README.md",
+      "sha256": "745cc78e4a9506b9fb38f37069b578550af2193dae6a2d32dfe5d02419203bcb"
+    },
+    {
+      "path": "dashboard/docs/README.md",
+      "sha256": "f7faa0f37b348e6ddda0f672f77994a135f6b7979cf87d2534b54c0cc0218599"
+    },
+    {
+      "path": "desktop/docs/README.md",
+      "sha256": "f7faa0f37b348e6ddda0f672f77994a135f6b7979cf87d2534b54c0cc0218599"
+    },
+    {
+      "path": "docs/README.md",
+      "sha256": "9c2c96920a5015bf680f18cf4dfc90f9150d1c2f5a0c1163691a35a4af97dd05"
+    },
+    {
+      "path": "docs/UPDATES.md",
+      "sha256": "ed359ea5ef93ce3374682c3dd1bb9946d3530c6f8f9402b29d83405d148992a8"
+    },
+    {
+      "path": "docs/adr/0001-memory-submission-v1.md",
+      "sha256": "40cb13fdcd8ad199cbb7e20217b34cfdc8308d73da9f8e9ee1c57945d937f86d"
+    },
+    {
+      "path": "docs/adr/README.md",
+      "sha256": "081d51f554e94769cfaf25549a9fb75f04c656a1d1d392fb760a65b5cd1be881"
+    },
+    {
+      "path": "docs/architecture/README.md",
+      "sha256": "3a51fbc358c3c552d12f841856271c9231a4c8cf7ab0482121b0f766ebdfdb10"
+    },
+    {
+      "path": "docs/architecture/memory-submission-design.md",
+      "sha256": "ea1856f8aee5a7c219f8dc8cfb4637e2244b6ae0c2202c406efa1c42f268e65f"
+    },
+    {
+      "path": "docs/architecture/ppma-boundary-review.md",
+      "sha256": "10c3304a9eedc8f5c0bb519a973d4538de6fd0ce436a224c7baaaf253637cedd"
+    },
+    {
+      "path": "docs/architecture/proactivity-surface-interaction.md",
+      "sha256": "883204dd006f91b038190c6411c2d094fa56d15e1419dce8af1dc765742f4f8f"
+    },
+    {
+      "path": "docs/archive/README.md",
+      "sha256": "c9f4400f8edd3045e713eaefc8fe76f58f4e134833aede4fca900e7f3eab9948"
+    },
+    {
+      "path": "docs/archive/documentation-navigation-2026-10-31.zip",
+      "sha256": "f54e5c9d0a712589a32a591327d6e8e0c134cd4da4371cbd7255deacd9d27487"
+    },
+    {
+      "path": "docs/current-status.md",
+      "sha256": "6898271c6c545520261361fa3d8298a1e0c0050148fd5e8556e25843fc163b43"
+    },
+    {
+      "path": "docs/lessons/README.md",
+      "sha256": "84403f057998c2cdab00c455470a093128f65c7e15c6d76c772a7e6166e36669"
+    },
+    {
+      "path": "docs/lessons/contract-design-through-dialogue.md",
+      "sha256": "6b46a92e9b773fced943f0b88a3ddb1fa84e26c42afd36bc03e78626bac92d3b"
+    },
+    {
+      "path": "docs/lessons/directory-depth-and-cohesion.md",
+      "sha256": "e30224c1c265a64cf23735e958d7e7c2ea96e3caec1527e6bc9ec8ea258c1fb3"
+    },
+    {
+      "path": "docs/lessons/import-checks-and-boundaries.md",
+      "sha256": "6ab909bcebd99390549354619d761e9aa49384a2a03fcf6320fa8034bd5048a6"
+    },
+    {
+      "path": "docs/lessons/packages-and-processes.md",
+      "sha256": "bf7cb8418e33e90987e56f27cbf2fdbad2778a2818583543c53227434c21dc7a"
+    },
+    {
+      "path": "docs/procedures/README.md",
+      "sha256": "0d3a31f091c508f895eea06aa2b913c3d5399956561c0da70be9c52b135592b1"
+    },
+    {
+      "path": "docs/procedures/change-control.md",
+      "sha256": "6458d12a0a36c516cc2465323c6a401d35de428c2ee5de5d4ccf88b0a8b7d0e4"
+    },
+    {
+      "path": "docs/procedures/documentation-maintenance.md",
+      "sha256": "1a68ef72e70b0125078c21081f7343cf217d9da602d9c24ab9f15c1f531e5c07"
+    },
+    {
+      "path": "docs/procedures/verification.md",
+      "sha256": "fa004aaa3b916429cfd360390c76bc479d43b73cba65786e672e5d758f1474f8"
+    },
+    {
+      "path": "docs/procedures/working-baseline.md",
+      "sha256": "938fbe41d8fdfebbe41ec3183501704d98d7a3d48335157f9b1f2ac75430ab5b"
+    },
+    {
+      "path": "docs/protocols/README.md",
+      "sha256": "ad3f3cf76c005a4ee93e99ddfef1bc8bc846c45de566173954198453a6f6085c"
+    },
+    {
+      "path": "docs/protocols/code-placement.md",
+      "sha256": "89b966dfef7e6e65d6f897b4577b38dcac8e9300ab294794e14c8ac6f1a418ea"
+    },
+    {
+      "path": "docs/protocols/code-quality.md",
+      "sha256": "2302b305ff2f1e6350506e7a6e4ed95e58c2fd6228a3982bdfa58f195a082514"
+    },
+    {
+      "path": "docs/protocols/data-ownership.md",
+      "sha256": "8eba4c7de35f774f033269a0da3007117cb5d263d9062b9a23ab47b3b01700c5"
+    },
+    {
+      "path": "docs/protocols/events-and-authority.md",
+      "sha256": "a23314694fab14d590e914ebcc4376ed48e1c43375e2d4dd18e7babf8683ac00"
+    },
+    {
+      "path": "docs/protocols/internal-boundaries.md",
+      "sha256": "a737ddde41998f904145dbe93527abb67c3c0fe7a559dfbe07e4c2414d2ba7f0"
+    },
+    {
+      "path": "docs/protocols/memory-service.md",
+      "sha256": "e178e4af689381f6698b59a15f002e5f56a92ac17e1f9835cadc42c915f2335e"
+    },
+    {
+      "path": "docs/protocols/package-dependencies.md",
+      "sha256": "c4445c8138bb058bf29ac64b006a001f8c00ec5c8fff8780c53fd0eb6c8d1bc3"
+    },
+    {
+      "path": "docs/protocols/packages-and-processes.md",
+      "sha256": "3096f9a5730aa34e98a3913517729822fbcda8619bf82a2df90fc6073488cfa2"
+    },
+    {
+      "path": "docs/specs/README.md",
+      "sha256": "0743570a29e3c9f84acf750265cd0a294bea05570cb47b4c877a1ed8f90185fa"
+    },
+    {
+      "path": "docs/specs/memory/README.md",
+      "sha256": "584fd09bbf20dd35061628656f6c1aeed9cdefd13a1b18680a3c914a095cb15e"
+    },
+    {
+      "path": "docs/specs/memory/observation-submission.md",
+      "sha256": "eeaef37260c4f6fc92cf98a7dfc0c1275b477e50a37c4e2a14727f74caa637b3"
+    },
+    {
+      "path": "docs/updates/2026-11-01-memory-field-provenance.md",
+      "sha256": "3d9096fc8b0899d9ee5ac6c50f1ee0784212b6d194989dac8039062c3cc6d5c8"
+    },
+    {
+      "path": "docs/updates/2026-11-01-memory-observation-time-pair.md",
+      "sha256": "956f667faed92f19461caae23d086acf8b0af99cd1a0b8e3bd6b286e7010ca92"
+    },
+    {
+      "path": "docs/updates/2026-11-01-memory-submission-s1.md",
+      "sha256": "22c8bf233449b6f81b53854a45d0676f6aebfc7383801f4529b825c19e7347e4"
+    },
+    {
+      "path": "docs/updates/2026-11-01-memory-submit-identity-rationale.md",
+      "sha256": "9d180e1b9ff8e288e9f85a3a1d7c7d8c647f817ecbd7ff0e390ef0fa859bb731"
+    },
+    {
+      "path": "docs/updates/2026-11-02-contract-design-skill.md",
+      "sha256": "15294a676ce11be28802f12ed49d9ea69ec452b1896a86675cd9cfe955edf2b3"
+    },
+    {
+      "path": "docs/updates/2026-11-02-memory-multipart-attachments.md",
+      "sha256": "315f4a8368c6e37544cf646e4f1672a8079dfd524fbb92706e021bd9082a1d35"
+    },
+    {
+      "path": "docs/updates/2026-11-02-memory-submission-v1-accepted.md",
+      "sha256": "2a3c97c8bbe6bb9414ea84beed735734b2356d0846b0498320469673ffec56fc"
+    },
+    {
+      "path": "docs/updates/2026-11-02-memory-version-format-acceptance.md",
+      "sha256": "3f41cb82b5ad343cc5030fdcfd71493f131f135eff7a8558ec4bea28eb9a418f"
+    },
+    {
+      "path": "docs/updates/2026-11-02-review-scope-action-surface.md",
+      "sha256": "c3707e5dc74692980175e868dfefbaf6e4aa8df2b956e618f238f97b02f7a1fb"
+    },
+    {
+      "path": "docs/updates/2026-11-02-submission-acceptance-navigation.md",
+      "sha256": "536ae4ebf100792d13ff38616376ca5bbdc88c67957406ed3f9493d8dd499e73"
+    },
+    {
+      "path": "docs/updates/README.md",
+      "sha256": "b05cd891350b13c378637594fccc88be3f3931280ca6310bd0a88b556d6cf111"
+    },
+    {
+      "path": "exports/design-boundaries-and-contracts/SKILL.md",
+      "sha256": "800c2f89e69903c4fbd393748919c9d946d96180024d504450d79ec03799a832"
+    },
+    {
+      "path": "exports/design-boundaries-and-contracts/agents/openai.yaml",
+      "sha256": "05773b70efd0072bfd28eb6f9cd518fc19fda670fc2a597cc0c5fa2bfa7f20b3"
+    },
+    {
+      "path": "exports/design-boundaries-and-contracts/references/decision-worksheet.md",
+      "sha256": "7c84d7917eb73182f043dab96cf984b6d50887f2551579fc4d35951b84f3bc75"
+    },
+    {
+      "path": "exports/design-boundaries-and-contracts/references/evaluation-cases.md",
+      "sha256": "39a0d55c795e209760b01d15b2eef5cf18a95d5e093102f1c2b86708a31972fa"
+    },
+    {
+      "path": "exports/design-boundaries-and-contracts/references/review-and-acceptance.md",
+      "sha256": "174fd51700268556abeb0fe3064406d293219bf04c711f218a99f6e151f107d4"
+    },
+    {
+      "path": "exports/design-boundaries-and-contracts/references/validation.md",
+      "sha256": "f21c6f918f3160c0fd2e0cf205fa953486a28810c5fa70c789e6071df961d50f"
+    },
+    {
+      "path": "exports/design-boundaries-and-contracts/references/worked-session.md",
+      "sha256": "58501d07216577551bbd46908346d05b0472d3ccf685a9ec4ed37c93a8d2ae30"
+    },
+    {
+      "path": "hyperagent/docs/README.md",
+      "sha256": "f7faa0f37b348e6ddda0f672f77994a135f6b7979cf87d2534b54c0cc0218599"
+    },
+    {
+      "path": "ppma/backend/docs/README.md",
+      "sha256": "745cc78e4a9506b9fb38f37069b578550af2193dae6a2d32dfe5d02419203bcb"
+    },
+    {
+      "path": "ppma/memory/docs/README.md",
+      "sha256": "745cc78e4a9506b9fb38f37069b578550af2193dae6a2d32dfe5d02419203bcb"
+    },
+    {
+      "path": "ppma/missions/docs/README.md",
+      "sha256": "745cc78e4a9506b9fb38f37069b578550af2193dae6a2d32dfe5d02419203bcb"
+    },
+    {
+      "path": "ppma/proactivity/docs/README.md",
+      "sha256": "745cc78e4a9506b9fb38f37069b578550af2193dae6a2d32dfe5d02419203bcb"
+    }
+  ],
+  "excluded_files": [
+    ".DS_Store",
+    ".github/.DS_Store",
+    "connector/.DS_Store",
+    "connector/backend/.DS_Store",
+    "connector/providers/eventkit/docs/README 2.md",
+    "connector/providers/feishu/docs/README 2.md",
+    "connector/providers/outlook/docs/README 2.md",
+    "contracts/.DS_Store",
+    "dashboard/.DS_Store",
+    "deployment/.DS_Store",
+    "desktop/.DS_Store",
+    "desktop/docs/README 2.md",
+    "desktop/frontend/.DS_Store",
+    "desktop/tests/.DS_Store",
+    "docs/.DS_Store",
+    "docs/architecture/.DS_Store",
+    "docs/lessons/.DS_Store",
+    "docs/protocols/.DS_Store",
+    "docs/specs/.DS_Store",
+    "examples/.DS_Store",
+    "exports/design-boundaries-and-contracts.zip",
+    "hyperagent/.DS_Store",
+    "hyperagent/backend/.DS_Store",
+    "ppma/.DS_Store",
+    "ppma/backend/.DS_Store",
+    "ppma/memory/.DS_Store",
+    "ppma/missions/.DS_Store",
+    "ppma/proactivity/.DS_Store",
+    "ppma/proactivity/backend/.DS_Store",
+    "ppma/proactivity/backend/acts/.DS_Store",
+    "ppma/proactivity/backend/engine/.DS_Store",
+    "scripts/.DS_Store",
+    "tests/.DS_Store",
+    "tools/.DS_Store"
+  ]
+}

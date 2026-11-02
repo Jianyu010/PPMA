@@ -1,4 +1,9 @@
-# PPMA Architecture
+# Linkie Architecture — current PPMA implementation
+
+The product is named **Linkie** from 2026-11-02. This document continues to describe the
+existing implementation and its accepted boundaries. `ppma` technical identifiers remain
+unchanged. The [transition roadmap](docs/linkie-roadmap.md) describes the proposed modular
+refactor; its target layout is not a description of code that already runs.
 
 **PPMA — Persistent Proactive Management Agent.** This file is the map: the whole system at component
 level (§2), then each component (§3), memory, surface, action, boundaries, invariants and the code map.

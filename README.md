@@ -1,4 +1,16 @@
-# PPMA — Persistent Proactive Management Agent
+# Linkie
+
+**Linkie is the new product name for PPMA**, the Persistent Proactive Management Agent.
+The rename starts on 2026-11-02. Existing `ppma` packages, commands, configuration,
+data paths and app contracts remain compatible during the transition.
+
+**Start the transition here: [Linkie refactor roadmap](docs/linkie-roadmap.md).**
+It records the current baseline, intended package structure, migration phases, open decisions
+and the evidence required to complete each phase. The [documentation index](docs/README.md)
+separates the running architecture from the preserved Linkie design.
+
+The repository URL, installer names and older product screenshots still use PPMA.
+The refactor is being prepared on `codex/linkie-transition`; it is not yet implemented.
 
 ![The PPMA app's main page](docs/images/ppma-app-main.webp)
 

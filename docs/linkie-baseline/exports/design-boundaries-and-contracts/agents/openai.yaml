@@ -1,0 +1,4 @@
+interface:
+  display_name: "Design Boundaries and Contracts"
+  short_description: "Work through architecture and API decisions rigorously"
+  default_prompt: "Use $design-boundaries-and-contracts to work through this architecture or API decision with me, challenge assumptions, and record the agreed contract."

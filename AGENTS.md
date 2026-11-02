@@ -1,18 +1,22 @@
-# AGENTS.md — PPMA
+# AGENTS.md — Linkie
 
 Canonical guide for every agent (Claude Code, Codex, opencode, …) and human working in this repo.
 `CLAUDE.md` is a symlink to this file. Keep this file short and current; put depth in `docs/`.
 
 ## 1. What this repo is
 
-**PPMA — Persistent Proactive Management Agent.** An agent that manages open-ended projects
+**Linkie (formerly PPMA — Persistent Proactive Management Agent).** An agent that manages open-ended projects
 (a semester, a course, a thesis, a lab) persistently and proactively. It is built memory-first: its
 first-class citizen is a project's *living state* (memory, materials, status), not a goal. Anything
 that happens is an **event**; PPMA propagates it through state and acts proactively by sending
 **commands** to apps. Goal-driven agents are bounded, sandboxed tools PPMA launches; their outputs
 are proposals until PPMA's Epistemic Core accepts them. Memory is the means; management is the job.
 
-Naming: older docs say "Persistent Proactive Memory Architecture" (arch doc, Wavefront deck) or
+Naming: the product was renamed **Linkie** on 2026-11-02. Existing `ppma` technical identifiers
+remain compatible; PPMA also names the proposed backend/memory/proactivity/missions family.
+Read [the transition roadmap](docs/linkie-roadmap.md) for refactor work. Imported Linkie proposals
+do not supersede the current invariants or authorize implementation; accepted boundary changes
+still require ADRs. Older docs say "Persistent Proactive Memory Architecture" (arch doc, Wavefront deck) or
 "Proactive Project Manager Agent" (v13 deck). Same project; renamed 2026-10-08. Don't flag it.
 
 This repo contains PPMA itself (`src/ppma`) and the **north contract** that apps build against. Apps live in
