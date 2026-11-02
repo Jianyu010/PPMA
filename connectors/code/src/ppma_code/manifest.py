@@ -389,6 +389,24 @@ MANIFEST = AppManifest(
             holding=ToolHolding.RELEASE,
             any_of=[["work"], ["repo", "number"]],
         ),
+        _tool(
+            "open_issue",
+            "Open a new issue on GitHub with the linked account's token.",
+            {
+                "repo": _GH_REPO,
+                "title": {"type": "string", "minLength": 1, "maxLength": 1024},
+                "body": {"type": "string", "maxLength": 65536},
+                "labels": {
+                    "type": "array",
+                    "items": _S,
+                    "description": "Optional labels to apply to the created issue.",
+                },
+            },
+            ["repo", "title", "body"],
+            ToolEffect.EXTERNAL,
+            threshold=0.85,
+            reversible=False,
+        ),
     ),
 )
 
