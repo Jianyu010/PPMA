@@ -1,8 +1,11 @@
 id: url-key-request
 title: OpenAI-compatible URL and key configuration answers a request
-tier: weekly
+tier: nightly
 status: probation
 anchor: true  # #2095: the nightly's protected core never drops this case
+# Promoted to the nightly on the pinned row by the catalogue plan (docs/plans/
+# 2026-10-26-scenario-catalogue.md §3.7); the anchor above is what keeps its place in the
+# night now that the tier can reach it.
 implementation: automated
 differs_by: route
 platforms: [linux, macos, windows]

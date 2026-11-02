@@ -18,6 +18,7 @@ from tests.scenarios.schema import (
     Scenario,
     ValidationProblem,
     case_hash,
+    fake_only,
     load_impact,
     load_reservoir,
 )
@@ -371,6 +372,35 @@ def test_checked_in_mapping_covers_every_scenario_and_most_anchors() -> None:
     ]
     anchored = {scenario.id for scenario, case in reachable if case.anchor}
     assert {scenario.id for scenario, _ in reachable} <= anchored
+
+
+def test_the_checked_in_night_has_something_to_shadow() -> None:
+    """The shadow sample only fires on a case that is neither protected nor sampled (#2095).
+
+    Reachability alone is not enough: every case of a nightly-floor scenario and every anchor
+    is protected, so a reservoir with only those leaves the 10% shadow pool empty and no night
+    can produce a ``selection missed`` finding. The pool member also has to belong to a
+    scenario that keeps its place in the night through an anchor of its own.
+    """
+    entries = load_reservoir(SCENARIO_ROOT)
+    rows = ci_scenario_select.applicable_rows(
+        entries, tier="nightly", platform="linux", backend="openai-compat", gui=False
+    )
+    protected = {
+        f"{scenario.id}/{case.id}"
+        for scenario, case, _ in rows
+        if case.anchor or scenario.floor == "nightly" or fake_only(case)
+    }
+    pool = sorted(
+        f"{scenario.id}/{case.id}"
+        for scenario, case, _ in rows
+        if f"{scenario.id}/{case.id}" not in protected
+        and not fake_only(case)
+        and ci_scenario_select._executable(case)
+    )
+    assert pool, "no live nightly case can be shadowed: the shadow sample can never fire"
+    anchored = {scenario.id for scenario, case, _ in rows if case.anchor}
+    assert {identity.partition("/")[0] for identity in pool} <= anchored
 
 
 def test_anchor_is_selection_metadata_and_never_changes_case_hash() -> None:
