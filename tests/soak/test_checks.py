@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from tests.soak.checks import run_checks
+from tests.soak.checks import requests_answered, run_checks
 from tests.soak.driver import Observation
 
 
@@ -156,6 +156,87 @@ def test_a_user_request_needs_a_command_to_its_app() -> None:
     assert "requests_answered" in _failed(seen), "a command to another app is no answer"
     seen.ledger += [_command(14, "c3", target="diet"), _outcome(15, "c3")]
     assert _failed(seen) == {}
+
+
+def test_exact_delivered_conversation_answer_completes_a_request_without_a_command() -> None:
+    seen = _healthy()
+    seen.ledger += [
+        _event(10, "r1", "user.request", text="Saturday?"),
+        {**_decision(11, "r1"), "decision_id": "reply-decision"},
+    ]
+    reply = {
+        "kind": "answer",
+        "app": "diet",
+        "request_id": "r1",
+        "decision_id": "reply-decision",
+        "status": "delivered",
+        "body": "Please clarify what Saturday involves.",
+    }
+    seen.feed = [reply]
+    assert _failed(seen) == {}
+
+    edits: tuple[dict[str, object], ...] = (
+        {"status": "pending"},
+        {"request_id": "other"},
+        {"app": "mail"},
+        {"app": ""},
+        {"request_id": ""},
+        {"decision_id": "missing"},
+        {"decision_id": ""},
+        {"decision_id": ["not-a-decision"]},
+        {"kind": "request"},
+        {"body": ""},
+    )
+    for edit in edits:
+        seen.feed = [{**reply, **edit}]
+        assert "requests_answered" in _failed(seen), edit
+    seen.feed = [reply]
+    seen.ledger[-1]["cursor"] = 9  # a decision before the request is not a reply
+    assert "requests_answered" in _failed(seen)
+
+
+def test_missing_request_or_app_identity_cannot_match_an_undirected_feed_reply() -> None:
+    for invalid_identity in (
+        {"message_id": None},
+        {"message_id": ""},
+        {"source_app": None},
+        {"source_app": " "},
+    ):
+        seen = _healthy()
+        seen.ledger += [
+            {**_event(10, "r1", "user.request"), **invalid_identity},
+            {**_decision(11, "r1"), "decision_id": "reply-decision"},
+        ]
+        seen.feed = [
+            {
+                "kind": "answer",
+                "status": "delivered",
+                "body": "Clarify Saturday?",
+                "decision_id": "reply-decision",
+                "request_id": invalid_identity.get("message_id", "r1"),
+                "app": invalid_identity.get("source_app", "diet"),
+            }
+        ]
+        assert not requests_answered(seen).ok, invalid_identity
+
+
+def test_empty_decision_ids_do_not_pin_conversation_replies() -> None:
+    seen = _healthy()
+    seen.ledger += [
+        _event(10, "r1", "user.request"),
+        {**_decision(11, "r1"), "decision_id": ""},
+    ]
+    seen.feed = [
+        {
+            "kind": "answer",
+            "status": "delivered",
+            "app": "diet",
+            "request_id": "r1",
+            "decision_id": "",
+            "body": "Clarify Saturday?",
+        }
+    ]
+    assert "requests_answered" in _failed(seen)
 
 
 def test_a_dead_end_fails_group_c() -> None:

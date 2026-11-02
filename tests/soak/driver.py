@@ -81,6 +81,8 @@ class Observation:
     """Wall seconds per phase."""
     ask_wall_seconds: list[float] = field(default_factory=list)
     """Completed physical model asks' wall seconds; no prompts or model text are retained."""
+    feed: list[dict[str, Any]] = field(default_factory=list)
+    """Delivered replies to a user.request, when the observer recorded them (#2095)."""
 
 
 def multipart(files: tuple[tuple[str, str, bytes], ...]) -> tuple[bytes, str]:

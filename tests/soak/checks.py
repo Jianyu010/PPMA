@@ -249,23 +249,62 @@ def driver_problems(seen: Observation) -> Check:
 
 
 def requests_answered(seen: Observation) -> Check:
-    """(b) Every ``user.request`` got a command: one its own decision issued, or any command to
-    the asking app recorded after it (the Commander may answer on a later wake)."""
+    """(b) A request got an app command or its own delivered conversational answer.
+
+    The inbox's conversation path writes a ``feed.answer`` instead of an app command
+    (ADR-0040). Credit it only with the exact request ID, source app, delivered
+    status and a later ledger decision pin. Unrelated or merely queued feed text
+    is never evidence of an answer (#2095).
+    """
     decided = ledger.decided(seen.ledger)
     commands = _kind(seen, "command")
+    reply_decisions = {
+        entry.get("decision_id"): entry
+        for entry in _kind(seen, "decision")
+        if isinstance(entry.get("decision_id"), str) and entry["decision_id"].strip()
+    }
     missing = []
     for entry in ledger.app_events(seen.ledger):
         if entry.get("type") != "user.request":
             continue
-        own = decided.get(str(entry.get("message_id")), [])
+        request_id, source_app = entry.get("message_id"), entry.get("source_app")
+        if (
+            not isinstance(request_id, str)
+            or not request_id.strip()
+            or not isinstance(source_app, str)
+            or not source_app.strip()
+        ):
+            missing.append("user.request has missing request ID or source app identity")
+            continue
+        own = decided.get(request_id, [])
         later = [
             command
             for command in commands
-            if command.get("target") == entry.get("source_app")
+            if command.get("target") == source_app
             and int(command.get("cursor") or 0) > int(entry.get("cursor") or 0)
         ]
-        if not later and not any(decision.get("command_ids") for decision in own):
-            missing.append(f"user.request {entry.get('message_id')} got no command")
+        reply = any(
+            item.get("kind") == "answer"
+            and item.get("status") == "delivered"
+            and isinstance(item.get("request_id"), str)
+            and item["request_id"] == request_id
+            and isinstance(item.get("app"), str)
+            and item["app"] == source_app
+            and isinstance(item.get("body"), str)
+            and bool(item["body"].strip())
+            and isinstance(item.get("decision_id"), str)
+            and bool(item["decision_id"].strip())
+            and isinstance(reply_decisions.get(item.get("decision_id")), dict)
+            and isinstance(reply_decisions[item["decision_id"]].get("cursor"), int)
+            and isinstance(entry.get("cursor"), int)
+            and reply_decisions[item["decision_id"]]["cursor"] > entry["cursor"]
+            for item in seen.feed
+            if isinstance(item, dict)
+        )
+        if not later and not any(decision.get("command_ids") for decision in own) and not reply:
+            missing.append(
+                f"user.request {entry.get('message_id')} got no command or delivered answer"
+            )
     return _check("requests_answered", "no_response", missing)
 
 
