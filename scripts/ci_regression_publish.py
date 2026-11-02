@@ -75,9 +75,10 @@ def stage_records(
             attempts = case.get("attempts")
             if status != "active":
                 # extract() excludes non-active cases from the baseline. A
-                # physical attempt there still consumes tokens and money, so
+                # physical attempt there still consumes tokens and money. An
+                # absent attempts field cannot prove zero physical spend, so
                 # do not publish a green subset without #2052's full ledger.
-                if attempts is not None and (not isinstance(attempts, list) or attempts):
+                if not isinstance(attempts, list) or attempts:
                     raise MetricsError(
                         "non-active physical attempts require authenticated all-attempt usage"
                     )
