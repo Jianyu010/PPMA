@@ -77,7 +77,7 @@ def test_the_lane_fetches_the_tree_without_git() -> None:
 
 
 def test_the_fallback_runner_is_the_soaks_documented_one() -> None:
-    """The gateway and the key are on the gate runner; an unset variable must land there (#2258 F1)."""
+    """The gateway and key are on the gate runner, so an unset variable lands there (#2258 F1)."""
     nightly = yaml.safe_load(
         (Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nightly.yml").read_text(
             encoding="utf-8"
