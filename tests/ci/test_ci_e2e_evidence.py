@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import signal
+import sys
 import urllib.error
 import urllib.request
 from email.message import Message
@@ -673,8 +674,10 @@ def test_real_probe_platform_dispatch_agrees_with_receipt(
     from scripts import ci_capability_probe as probe_module
 
     # Exercise inspect() and its actual platform-specific probe; an unavailable
-    # desktop can be headless, but the OS vocabulary must remain correct.
-    monkeypatch.setattr(probe_module.sys, "platform", runtime_platform)
+    # desktop can be headless, but the OS vocabulary must remain correct. Patch the one
+    # ``sys`` the probe itself reads — ``probe_module.sys`` is an implementation detail mypy
+    # refuses to traverse (`attr-defined`), and the probe's branch is chosen from this value.
+    monkeypatch.setattr(sys, "platform", runtime_platform)
     observed = probe_module.capability()
     assert observed["platform"] == expected
 
