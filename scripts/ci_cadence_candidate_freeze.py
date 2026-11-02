@@ -119,6 +119,8 @@ class _PostCounter:
         self.acknowledged_ref_posts = 0
         self.ref_posts_attempted = 0
         self.ref_posts_rejected_4xx = 0
+        # Preserve the version-1 422-only audit field for existing readers.
+        self.ref_posts_rejected_422 = 0
 
     def call(self, method: str, path: str, *args: Any) -> Any:
         is_ref_post = method == "POST" and path == "/git/refs"
@@ -131,6 +133,8 @@ class _PostCounter:
             # rate-limit replies (408/429) remain ambiguous for audit safety.
             if is_ref_post and 400 <= exc.code < 500 and exc.code not in (408, 429):
                 self.ref_posts_rejected_4xx += 1
+                if exc.code == 422:
+                    self.ref_posts_rejected_422 += 1
             raise
         if is_ref_post:
             self.acknowledged_ref_posts += 1
@@ -168,6 +172,7 @@ def freeze(
         "ref_posts_attempted": 0,
         "ref_posts_acknowledged": 0,
         "ref_posts_rejected_4xx": 0,
+        "ref_posts_rejected_422": 0,
         "stable_release": "NOT_AUTHORIZED",
     }
 
@@ -277,6 +282,7 @@ def freeze(
             result["release_friday"] = tier["release_friday"]
         result["ref_posts_acknowledged"] = writes.acknowledged_ref_posts
         result["ref_posts_rejected_4xx"] = writes.ref_posts_rejected_4xx
+        result["ref_posts_rejected_422"] = writes.ref_posts_rejected_422
         result["created"] = writes.acknowledged_ref_posts > 0
         result["created_ambiguous"] = (
             writes.ref_posts_attempted
