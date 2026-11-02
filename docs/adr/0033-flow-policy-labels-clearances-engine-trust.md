@@ -2,7 +2,9 @@
 
 - Status: Accepted (owner, 2026-10-17)
 - Amended: 2026-10-17 (Amendment 1, accepted by the owner, #428: `ui.*` back to the event's app);
-  2026-10-18 (Amendment 2, accepted by the owner, #609: `ui.*` to the PPMA app's own inbox)
+  2026-10-18 (Amendment 2, accepted by the owner, #609: `ui.*` to the PPMA app's own inbox);
+  2026-11-02 (Amendment 3, accepted by the owner, #447: one retry of a refused ask over the
+  permitted view, with the withheld entries named in the basis)
 - Date: 2026-10-17
 - Issues: #178 (green light for real personal data), #137 phase 3 (flow policy), #159 (engine
   trust levels), #164 (missions outside PPMA's process)
@@ -208,7 +210,7 @@ is user-pinned state (decision 4) and a default pin is not the owner's choice. A
 exempting every `ui.*`, for Amendment 1's reason, and keeping the framing as is, because the
 live check shows cross-app questions going to whichever app the last event came from.
 
-## Amendment 3 (Proposed 2026-10-22, #447)
+## Amendment 3 (Accepted 2026-11-02, owner, #447)
 
 **Context.** Decision 6 says the Core does not retry with less context in v0, and decision 9
 leaves "retrying an engine-refused ask with less context" as a later Core feature. Meanwhile
@@ -284,7 +286,7 @@ failure (a malformed answer or a timeout has nothing to do with what the engine 
 retry would pay for the same failure), and dropping attachments or history to fit (those are not
 the Core's to drop).
 
-*(Owner acceptance pending: this amendment records an activation of decision 9's later Core
-feature; the implementation ships with it and keeps today's fail-closed behaviour wherever the
-reduction is not proven, so acceptance is a question of whether the permitted view is the right
-reduction, not of whether refusals still hold.)*
+*Accepted by the owner on 2026-11-02 (#447). This amendment records an activation of decision 9's
+later Core feature; the implementation ships with it and keeps today's fail-closed behaviour
+wherever the reduction is not proven, so acceptance is a question of whether the permitted view is
+the right reduction, not of whether refusals still hold.*
