@@ -171,10 +171,16 @@ jobs:
                   report["ref_posts_rejected_4xx"],
                   report["ref_posts_rejected_422"],
               )
-              if any(type(n) is not int or n < 0 or n > 1 for n in counters):
+              # Bound even future retrying writers; the current create-only
+              # writer issues one ref POST at most.
+              if any(type(n) is not int or n < 0 or n > 4 for n in counters):
                   return False
               attempted, acknowledged, rejected, rejected_422 = counters
-              if acknowledged + rejected > attempted or rejected_422 > rejected:
+              if (
+                  acknowledged > 1
+                  or acknowledged + rejected > attempted
+                  or rejected_422 > rejected
+              ):
                   return False
               if report["created"] != (acknowledged > 0):
                   return False
@@ -190,16 +196,19 @@ jobs:
                   return False
               if candidate["state"] != "PASS" and candidate["ref"] is not None:
                   return False
-              # PASS requires a verified ref and manifest. An idempotent existing-ref
-              # PASS may have zero POSTs; an attempted POST must be acknowledged
-              # for this exact ref, never ambiguous or definitively rejected.
+              # The writer re-reads the exact annotated ref after POST, so an
+              # HTTP 422 race can still be an idempotent same-SHA PASS. This
+              # receipt does not claim the current run created that ref.
+              # Ambiguous-only and non-422 rejection remain fail-closed.
               if candidate["state"] == "PASS" and (
                   candidate["ref"] is None
                   or report["candidate_sha"] is None
                   or report["manifest_sha256"] is None
                   or (attempted > 0 and (
-                      acknowledged != 1
-                      or report["attempted_candidate_ref"] != candidate["ref"]
+                      report["attempted_candidate_ref"] != candidate["ref"]
+                      or report["created_ambiguous"]
+                      or (acknowledged == 0 and rejected_422 == 0)
+                      or (acknowledged == 0 and rejected != rejected_422)
                   ))
               ):
                   return False
