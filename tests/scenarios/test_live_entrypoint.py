@@ -432,6 +432,7 @@ def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
         "clear-command",
         "ambiguous-request",
         "url-key-request",
+        "url-key-second-question",
         "url-key-wording",
         "receiver-only",
         "sender-only",
