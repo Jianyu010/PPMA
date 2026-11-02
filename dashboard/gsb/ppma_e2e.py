@@ -66,10 +66,7 @@ def _artifact(run, prefix):
     else:
         pattern = re.compile(rf"live-app-e2e-{run['id']}-(\d+)\Z")
         jobs = _stage_jobs(run.get("jobs") or [], "live_app")
-    if len(jobs) != 1 or jobs[0].get("conclusion") != "success":
-        return None
-    started, completed = jobs[0].get("started_at"), jobs[0].get("completed_at")
-    if attempt > 1 and (not started or not completed or started > completed):
+    if not jobs:
         return None
     matches = []
     for artifact in run.get("artifacts") or []:
@@ -80,9 +77,30 @@ def _artifact(run, prefix):
         evidence_attempt = int(found.group(1))
         if not 1 <= evidence_attempt <= attempt:
             continue
-        if attempt > 1 and not (started <= (artifact.get("created_at") or "") <= completed):
+        eligible = []
+        for job in jobs:
+            # Old-attempt evidence is reusable only from a successful, untouched
+            # job. A current-attempt live-app failure can still upload a valid
+            # FAIL/BLOCKED classifier receipt; it must not lose that detail.
+            if (evidence_attempt < attempt or prefix == "gui-report") and job.get("conclusion") != "success":
+                continue
+            started, completed = job.get("started_at"), job.get("completed_at")
+            created = artifact.get("created_at")
+            if started and completed and created and started <= created <= completed:
+                eligible.append(job)
+            elif (attempt == 1 and len(jobs) == 1 and job.get("conclusion") == "success"
+                  and not started and not completed and not created):
+                # Legacy current-attempt API fixtures without timestamp metadata.
+                eligible.append(job)
+        if len(eligible) > 1 and prefix == "live-app-e2e":
+            # A reusable-workflow parent may overlap its leaf report job.
+            # Prefer the unique report producer, never an arbitrary sibling.
+            leaves = [j for j in eligible if (j.get("name") or "").lower().endswith("/ report")]
+            if len(leaves) == 1:
+                eligible = leaves
+        if len(eligible) != 1:
             continue
-        matches.append((evidence_attempt, artifact))
+        matches.append((evidence_attempt, {**artifact, "evidence_job_conclusion": eligible[0].get("conclusion")}))
     if not matches:
         return None
     latest = max(number for number, _ in matches)
@@ -121,6 +139,10 @@ def read_real_app_report(gh, cfg, run):
             not SHA.fullmatch(str(doc.get("tested_sha") or ""))):
         return None
     status = doc.get("status")
+    # A failing classifier may still explain FAIL/BLOCKED/NOT_RUN, but cannot
+    # confer PASS on a workflow whose evidence-producing job did not succeed.
+    if status == "PASS" and artifact.get("evidence_job_conclusion") != "success":
+        return None
     count = doc.get("executed")
     passed = doc.get("passed")
     failed = doc.get("failed")
