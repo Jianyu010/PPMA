@@ -118,6 +118,12 @@ def test_the_install_maps_the_lock_to_the_mirror_the_other_lanes_use() -> None:
     assert mirror["continue-on-error"] is True
     assert mirror["timeout-minutes"] <= 10
     assert "steps.uv.outcome == 'success' || steps.uv_fetch.outcome == 'success'" in mirror["if"]
+    # A failed mapping is named in the block receipt: an unmapped lock times out just like a
+    # broken wheel, and the operator must be able to tell which one happened.
+    block = next(
+        step for step in job["steps"] if step["name"] == "Record a bootstrap, source or install block"
+    )
+    assert "steps.mirror.outcome" in block["run"]
 
 
 def test_the_run_is_bounded_by_the_ceiling_its_row_allows() -> None:

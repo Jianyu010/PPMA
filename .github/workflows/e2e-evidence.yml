@@ -341,7 +341,13 @@ jobs:
           elif [ '${{ steps.uv.outcome }}' != success ] && [ '${{ steps.uv_fetch.outcome }}' != success ]; then
             reason='uv bootstrap failed on the executor'
           elif [ '${{ steps.install.outcome }}' != success ]; then
-            reason='locked isolated installation failed on the executor'
+            # An unmapped lock reads pypi.org at a few KB/s and times out exactly like a broken
+            # wheel; the two must not arrive as the same sentence (#1284 review F2).
+            if [ '${{ steps.mirror.outcome }}' != success ]; then
+              reason='locked isolated installation failed after the CN lock mapping failed'
+            else
+              reason='locked isolated installation failed on the executor'
+            fi
           elif [ '${{ steps.contract_tags.outcome }}' != success ]; then
             reason='the contract baseline tags could not be resolved without git'
           elif [ '${{ steps.oasdiff.outcome }}' != success ]; then
