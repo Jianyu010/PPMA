@@ -48,9 +48,17 @@ def test_a_route_no_row_names_keeps_the_coordinator_default(tmp_path: Path) -> N
 
 
 def test_a_bound_that_is_not_a_positive_integer_is_refused(tmp_path: Path) -> None:
-    for seconds in (0, -1, "2700", 2700.0, None):
+    # ``True`` is an ``int`` subclass in Python, so ``isinstance`` alone would let a JSON ``true``
+    # through as a one-second ceiling (review F4).
+    for seconds in (0, -1, True, "2700", 2700.0, None):
         with pytest.raises(SystemExit):
             route_ceiling(_manifest(tmp_path, [_row("synthetic-soak", seconds)]), "synthetic-soak")
+
+
+def test_a_row_that_names_the_route_without_a_bound_is_refused(tmp_path: Path) -> None:
+    row = {"id": "row", "evidence": {"kind": "e2e-receipt", "route": "synthetic-soak"}}
+    with pytest.raises(SystemExit):
+        route_ceiling(_manifest(tmp_path, [row]), "synthetic-soak")
 
 
 def test_a_manifest_the_matrix_would_refuse_is_never_read_as_a_bound(tmp_path: Path) -> None:

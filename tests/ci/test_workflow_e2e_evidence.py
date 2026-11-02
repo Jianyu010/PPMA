@@ -135,7 +135,13 @@ def test_the_run_is_bounded_by_the_ceiling_its_row_allows() -> None:
     # The bound must be resolved before the blocks that record it: the routed run and the
     # always() receipt both write ``budget.timeout_seconds``.
     assert ids.index("budget") < ids.index("evidence")
+    # Resolved as soon as the tested tree exists (review F3): a step behind a prerequisite that
+    # failed — the install, the contract tags, oasdiff — would leave the block receipt on the
+    # 9000 default, which every Linux row refuses.
+    assert ids.index("budget") < ids.index("install")
+    assert ids.index("budget") < ids.index("contract_tags")
     bound = job["steps"][ids.index("budget")]
+    assert bound["if"] == "${{ steps.source.outcome == 'success' }}"
     assert "scripts/ci_route_budget.py" in bound["run"]
     assert "release-matrix-v2.json" in bound["run"]
     assert 'echo "EVIDENCE_TIMEOUT_SECONDS=$seconds" >> "$GITHUB_ENV"' in bound["run"]

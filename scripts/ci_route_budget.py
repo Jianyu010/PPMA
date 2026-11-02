@@ -21,7 +21,7 @@ def route_ceiling(manifest: Path, route: str) -> int:
     """The tightest ``timeout_seconds`` of every row that names ``route`` as its evidence."""
     rows = json.loads(manifest.read_text(encoding="utf-8"))["rows"]
     bounds = [
-        row["timeout_seconds"]
+        row.get("timeout_seconds")
         for row in rows
         if isinstance(row, dict)
         and isinstance(row.get("evidence"), dict)
@@ -29,7 +29,10 @@ def route_ceiling(manifest: Path, route: str) -> int:
     ]
     if not bounds:
         return DEFAULT_SECONDS
-    if not all(isinstance(bound, int) and bound > 0 for bound in bounds):
+    # ``type(...) is int`` rather than ``isinstance``: a JSON ``true`` is an int subclass, and a
+    # stray boolean would otherwise become a one-second ceiling (review F4). A row that names the
+    # route but omits the key lands in the same refusal instead of a KeyError.
+    if not all(type(bound) is int and bound > 0 for bound in bounds):
         raise SystemExit(f"the manifest's bound for route {route!r} is not a positive integer")
     return int(min(bounds))
 

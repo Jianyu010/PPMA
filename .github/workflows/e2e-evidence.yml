@@ -112,6 +112,24 @@ jobs:
           rm -f "$RUN_ROOT/tree.tar.gz"
           cmp "$BOOTSTRAP" "$SOURCE/scripts/ci_e2e_evidence.py"
 
+      # The receipt records the ceiling the coordinator enforced, and the matrix refuses one that
+      # exceeds its row's ("an automated row's receipt must fit inside both", release-matrix.md).
+      # A flat 9000 fit no Linux row — 2700 for synthetic-soak, 3600 for offline-check — so no
+      # receipt from a real executor could prove either (#1284, run 41365321707's PASS was refused
+      # with "evidence timeout exceeds the row bound"). The bound comes from the manifest in the
+      # tested tree, the same contract the matrix judges against, and is resolved as soon as that
+      # tree exists: the always() block receipt must carry it even when the install never ran
+      # (review F3 — a step behind a failed prerequisite would leave the 9000 default behind).
+      - name: Resolve the wall-clock ceiling this route's row allows
+        id: budget
+        if: ${{ steps.source.outcome == 'success' }}
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          seconds=$(python3 "$SOURCE/scripts/ci_route_budget.py" \
+            --manifest "$SOURCE/docs/specs/release-matrix-v2.json" --route "$ROUTE_INPUT")
+          echo "EVIDENCE_TIMEOUT_SECONDS=$seconds" >> "$GITHUB_ENV"
+
       # Every other self-hosted lane (check, soak, live) just calls `uv`, so the pool carries it
       # and using it costs no network at all (#1284, run 41192329529: setup-uv's `latest` lookup
       # sat on raw.githubusercontent.com for five minutes and then died with `fetch failed`).
@@ -281,22 +299,6 @@ jobs:
           tar -xzf "$RUN_ROOT/oasdiff.tar.gz" -C "$RUN_ROOT/oasdiff"
           chmod +x "$RUN_ROOT/oasdiff/oasdiff"
           echo "$RUN_ROOT/oasdiff" >> "$GITHUB_PATH"
-
-      # The receipt records the ceiling the coordinator enforced, and the matrix refuses one that
-      # exceeds its row's ("an automated row's receipt must fit inside both", release-matrix.md).
-      # A flat 9000 fit no Linux row — 2700 for synthetic-soak, 3600 for offline-check — so no
-      # receipt from a real executor could prove either (#1284, run 41365321707's PASS was refused
-      # with "evidence timeout exceeds the row bound"). The bound comes from the manifest in the
-      # tested tree, the same contract the matrix judges against.
-      - name: Resolve the wall-clock ceiling this route's row allows
-        id: budget
-        if: ${{ steps.install.outcome == 'success' }}
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          seconds=$(python3 "$SOURCE/scripts/ci_route_budget.py" \
-            --manifest "$SOURCE/docs/specs/release-matrix-v2.json" --route "$ROUTE_INPUT")
-          echo "EVIDENCE_TIMEOUT_SECONDS=$seconds" >> "$GITHUB_ENV"
 
       - name: Route the bounded evidence run
         id: evidence
