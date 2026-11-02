@@ -104,10 +104,17 @@ def test_windows_window_and_tray_use_the_colour_icon() -> None:
     main = MAIN.read_text(encoding="utf-8")
     # The window's taskbar icon would otherwise be electron.exe's own, and a template image is
     # recoloured only by macOS: on Windows the tray would show a black mark.
-    assert "icon: APP_ICON" in main
+    assert main.count("icon: APP_ICON") == 4
     assert 'APP_ICON ?? path.join(__dirname, "trayTemplate.png")' in main
     # An app directory an older installer filled has no icon.png (#1611 F1).
     assert "fs.existsSync(COLOUR_ICON) ? COLOUR_ICON : undefined" in main
+
+
+def test_splash_start_error_and_question_windows_use_colour_icon() -> None:
+    main = MAIN.read_text(encoding="utf-8")
+    for fn in ("showStartup", "showStartError", "showAsk"):
+        fn_body = main.split(f"function {fn}")[1].split("function ")[0]
+        assert "icon: APP_ICON" in fn_body, f"{fn} must specify icon: APP_ICON"
 
 
 def test_windows_installer_still_installs_a_ref_without_the_ico() -> None:

@@ -323,6 +323,7 @@ function showStartup() {
     frame: false,
     resizable: false,
     show: false,
+    icon: APP_ICON,
     backgroundColor: "#171914",
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -391,6 +392,7 @@ function showStartError(started) {
     height: 260,
     resizable: false,
     title: t("PPMA couldn't start"),
+    icon: APP_ICON,
     backgroundColor: "#f6f3ec",
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -990,6 +992,7 @@ function showAsk(question, signal, deliver = null, activity = null) {
       minHeight: 300,
       title: question.title,
       show: false,
+      icon: APP_ICON,
       backgroundColor: "#f6f3ec",
       webPreferences: {
         preload: path.join(__dirname, "askpreload.js"),
