@@ -1,1 +1,0 @@
-- 2026-11-02 — **Delayed Weekly checkpoint dates remain anchored to their scheduled Tuesday (#1284)**: the trusted observer refuses scheduled runs outside the 36-hour Tuesday window, keeps manual dispatch UTC-day naming unchanged, and tests these paths offline without network access; production full-PASS and CAS evidence remain pending.
