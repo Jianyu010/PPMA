@@ -618,6 +618,7 @@ async def test_a_reviewed_execution_settles_through_the_one_authority(row: Settl
         assert accepted.accepted is True
         step = accepted
     assert row.expected_lifecycle is step.lifecycle
+    assert step.execution is not None
 
     task = await _settle_reviewed(Harness(), row)
     assert task is not None, "the reviewed result settled the task"
