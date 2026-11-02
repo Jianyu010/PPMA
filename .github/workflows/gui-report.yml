@@ -364,6 +364,7 @@ jobs:
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
           # but working link needs more room than that per request.
           UV_HTTP_TIMEOUT: "120"
+          RUNNER_LABELS: '["ppma-ci-cn-check", "self-hosted"]'
         shell: bash
         run: |
           set -euo pipefail
@@ -407,6 +408,7 @@ jobs:
           # out after four retries at ~31 s each and failed the whole sync (run 40803266790); a slow
           # but working link needs more room than that per request.
           UV_HTTP_TIMEOUT: "120"
+          RUNNER_LABELS: '["ppma-ci-cn-check", "self-hosted"]'
         run: |
           set -euo pipefail
           # Like the validator, the receipt verifier is plain locked Python: with no receipt at

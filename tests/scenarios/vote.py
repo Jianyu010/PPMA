@@ -479,18 +479,6 @@ def vote_case(
             "hard_invariant",
             triage_required=True,
         )
-    if getattr(case, "env_sensitive", False) and env_drift:
-        return result(
-            case.id,
-            "NOT_COMPARABLE",
-            False,
-            0,
-            expected,
-            0,
-            False,
-            "environment_drift",
-            triage_required=False,
-        )
     if case.quarantine_until is not None and type(case.quarantine_until) is not date:
         return result(
             case.id, "BLOCKED", False, 0, expected, expected, False, "invalid_quarantine_date"
@@ -555,6 +543,18 @@ def vote_case(
         first = outcomes[(1, 0)]
         if first[0] != "FAIL" or first[1] not in ("predicate", "judge"):
             return result(case.id, "BLOCKED", counted, 0, expected, 0, False, "illegal_retry")
+    if getattr(case, "env_sensitive", False) and env_drift:
+        return result(
+            case.id,
+            "NOT_COMPARABLE",
+            False,
+            0,
+            expected,
+            0,
+            False,
+            "environment_drift",
+            triage_required=False,
+        )
     selected = [
         outcomes[(n, 1 if tier == "nightly" and (n, 1) in seen else 0)]
         for n in range(1, expected + 1)

@@ -574,18 +574,28 @@ jobs:
         timeout-minutes: 2
         continue-on-error: true
         env:
-          RUNNER_LABELS: ${{ vars.SOAK_RUNNER || '["self-hosted", "ppma-gate"]' }}
+          RUNNER_LABELS: '["ppma-gate", "self-hosted"]'
         run: |
           tree_dir="$RUNNER_TEMP/preflight/tree"
           script="$tree_dir/scripts/ci_env_fingerprint.py"
           manifest="$tree_dir/docs/ops/cadence-environment.json"
           if [ -f "$script" ] && [ -f "$manifest" ]; then
-            env -u PYTHONPATH -u PYTHONSAFEPATH \
-              python3 "$script" check \
-                --pinned "$manifest" \
-                --root "$tree_dir" \
-                --out "$RUNNER_TEMP/preflight/env.json" \
-                --github-output "$GITHUB_OUTPUT" || true
+            cd "$tree_dir"
+            if command -v uv >/dev/null 2>&1; then
+              env -u PYTHONPATH -u PYTHONSAFEPATH \
+                uv run --locked python scripts/ci_env_fingerprint.py check \
+                  --pinned docs/ops/cadence-environment.json \
+                  --root "$tree_dir" \
+                  --out "$RUNNER_TEMP/preflight/env.json" \
+                  --github-output "$GITHUB_OUTPUT" || true
+            else
+              env -u PYTHONPATH -u PYTHONSAFEPATH \
+                python3 "$script" check \
+                  --pinned "$manifest" \
+                  --root "$tree_dir" \
+                  --out "$RUNNER_TEMP/preflight/env.json" \
+                  --github-output "$GITHUB_OUTPUT" || true
+            fi
           fi
 
       - name: Publish the stage receipt

@@ -431,7 +431,8 @@ jobs:
           fi
           env_args=()
           if [ -f "scripts/ci_env_fingerprint.py" ] && [ -f "docs/ops/cadence-environment.json" ]; then
-            RUNNER_LABELS='["ppma-gate", "self-hosted"]' \
+            env -u PYTHONPATH -u PYTHONSAFEPATH \
+              RUNNER_LABELS='["ppma-gate", "self-hosted"]' \
               uv run ${PPMA_UV_LOCK:---locked} python scripts/ci_env_fingerprint.py check \
                 --pinned docs/ops/cadence-environment.json \
                 --out "$RUNNER_TEMP/env.json" \
@@ -445,6 +446,8 @@ jobs:
               if [ "$env_drift" = "true" ] || [ -z "$env_digest" ] || [ "$env_digest" = "unverified" ]; then
                 env_args+=(--environment-drift)
               fi
+            else
+              env_args=(--environment-digest unverified --environment-drift)
             fi
           fi
           env -u PYTHONPATH -u PYTHONSAFEPATH uv run ${PPMA_UV_LOCK:---locked} python -m tests.scenarios run --tier "$CADENCE_TIER" \
@@ -770,6 +773,8 @@ jobs:
       - name: Fingerprint cadence environment
         id: env
         shell: bash
+        env:
+          RUNNER_LABELS: '["ppma-gate", "self-hosted"]'
         run: |
           set -euo pipefail
           env_drift=false
