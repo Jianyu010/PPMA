@@ -655,3 +655,25 @@ def test_nightly_preflight_tarball_fetch_hides_token_from_argv() -> None:
     assert "--config -" in script
     assert "printf 'header = " in script
     assert '-H "Authorization: Bearer $GH_TOKEN"' not in script
+
+
+def test_get_browser_version_no_candidate_returns_none(monkeypatch: Any) -> None:
+    """When no browser exists and none requested, return chromium_version None (#2098 F38)."""
+    from scripts.ci_env_fingerprint import get_browser_version
+
+    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+    monkeypatch.delenv("PPMA_GUI_CHROMIUM", raising=False)
+    monkeypatch.setenv("PATH", "/nonexistent")
+
+    info = get_browser_version()
+    assert info == {"chromium_version": None}
+
+
+def test_get_browser_version_explicit_missing_returns_unverified(
+    monkeypatch: Any,
+) -> None:
+    """When an explicit browser is requested but fails, return UNVERIFIED."""
+    from scripts.ci_env_fingerprint import UNVERIFIED, get_browser_version
+
+    info = get_browser_version(browser_path="/nonexistent/chrome")
+    assert info == {"chromium_version": UNVERIFIED}

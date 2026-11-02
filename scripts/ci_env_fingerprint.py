@@ -71,20 +71,26 @@ def sanitize_value(val: Any) -> Any:
 
 def get_uv_version() -> str:
     """Read uv version via command line."""
-    try:
-        res = subprocess.run(
-            ["uv", "--version"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            raw = res.stdout.strip().splitlines()[0]
-            match = re.search(r"uv\s+(\d+\.\d+\.\d+)", raw)
-            return match.group(0) if match else raw
-    except (OSError, subprocess.SubprocessError):
-        pass
+    candidates = [
+        "uv",
+        str(Path.home() / ".local" / "bin" / "uv"),
+        str(Path.home() / ".cargo" / "bin" / "uv"),
+    ]
+    for candidate in candidates:
+        try:
+            res = subprocess.run(
+                [candidate, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                raw = res.stdout.strip().splitlines()[0]
+                match = re.search(r"uv\s+(\d+\.\d+\.\d+)", raw)
+                return match.group(0) if match else raw
+        except (OSError, subprocess.SubprocessError):
+            continue
     return UNVERIFIED
 
 
@@ -99,8 +105,8 @@ def get_lockfile_sha256(root: Path) -> str:
         return UNVERIFIED
 
 
-def get_browser_version(browser_path: str | Path | None = None) -> dict[str, str]:
-    """Detect browser/Chromium revision normalized to numeric version (#2098 F3, F11, F23)."""
+def get_browser_version(browser_path: str | Path | None = None) -> dict[str, str | None]:
+    """Detect browser/Chromium revision normalized to numeric version (#2098 F3, F11, F23, F38)."""
     candidates: list[str | Path] = []
     if browser_path:
         candidates.append(browser_path)
@@ -155,7 +161,11 @@ def get_browser_version(browser_path: str | Path | None = None) -> dict[str, str
         except (OSError, subprocess.SubprocessError):
             continue
 
-    return {"chromium_version": UNVERIFIED}
+    # Environments without a browser (like the cadence runner on ppma-gate) report None (#2098 F38).
+    # If a specific browser was explicitly requested, report UNVERIFIED.
+    if browser_path or os.environ.get("PPMA_GUI_CHROMIUM"):
+        return {"chromium_version": UNVERIFIED}
+    return {"chromium_version": None}
 
 
 def get_connector_versions(root: Path) -> dict[str, str]:

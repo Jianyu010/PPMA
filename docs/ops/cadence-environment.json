@@ -3,20 +3,20 @@
   "os": {
     "machine": "x86_64",
     "name": "linux",
-    "release": "6.11.0-26-generic",
-    "version": "#26-Ubuntu SMP PREEMPT_DYNAMIC"
+    "release": "7.0.0-38-generic",
+    "version": "#38-Ubuntu SMP PREEMPT_DYNAMIC"
   },
-  "kernel": "6.11.0-26-generic",
+  "kernel": "7.0.0-38-generic",
   "python": {
     "implementation": "CPython",
-    "version": "3.12.3"
+    "version": "3.14.4"
   },
   "uv": {
-    "version": "uv 0.5.21"
+    "version": "uv 0.12.17"
   },
   "lockfile_sha256": "ef30e3a57d8334470fe2590df895ce94eae8c78d18f6ad06db629792fbea01cb",
   "browser": {
-    "chromium_version": "143.0.7499.4"
+    "chromium_version": null
   },
   "connectors": {
     "anki": "0.1.0",

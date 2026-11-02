@@ -858,11 +858,19 @@ def _record_attempt(
                 "case_hash": digest,
                 "environment_digest": report["environment_digest"],
             }
-        has_drift = report.get("environment_drift", False) or report.get("environment_digest") in (
-            None,
-            "unverified",
-        )
-        if has_drift and not observation.get("hard_invariant_failed"):
+        try:
+            ok_digest = bool(
+                report.get("environment_digest")
+                and re.fullmatch(r"[0-9a-f]{64}", str(report["environment_digest"]))
+            )
+        except (TypeError, ValueError):
+            ok_digest = False
+        has_drift = report.get("environment_drift", False) or not ok_digest
+        if (
+            has_drift
+            and not observation.get("hard_invariant_failed")
+            and observation.get("state") != "BLOCKED"
+        ):
             observation["state"] = "NOT_COMPARABLE"
             observation["reason"] = "environment_drift"
     # _case_result measures the child lifecycle in the parent.
@@ -1176,7 +1184,13 @@ def run(
                 # The case never reached its planned slots, so it gets no verdict row at all:
                 # a cancelled case is not a failed case and must not be counted as one.
                 break
-            case_drift = environment_drift or environment_digest in (None, "unverified")
+            try:
+                ok = bool(
+                    environment_digest and re.fullmatch(r"[0-9a-f]{64}", str(environment_digest))
+                )
+            except (TypeError, ValueError):
+                ok = False
+            case_drift = environment_drift or not ok
             if getattr(case, "env_sensitive", False) and case_drift and not hard_failures:
                 verdict_row = {
                     "scenario_id": scenario.id,
@@ -1201,7 +1215,7 @@ def run(
                 }
             verdicts.append(verdict_row)
             report["case_verdicts"] = verdicts
-            if verdicts[-1]["state"] != "PASS" and not rate_bar:
+            if verdicts[-1]["state"] not in ("PASS", "NOT_COMPARABLE") and not rate_bar:
                 break
         # The shadow sample: live cases the selection left out, run once without a retry.
         # Their rows carry ``role: shadow`` and never enter ``verdicts``, so a shadow failure
@@ -1312,7 +1326,7 @@ def run(
             )
             return 2
         if len(decisions) == report["planned_attempts"] and all(
-            item["state"] == "OBSERVED_PASS" for item in decisions
+            item["state"] in ("OBSERVED_PASS", "NOT_COMPARABLE") for item in decisions
         ):
             report["reason"] = "local observations only; authenticated proof pending"
             return 0

@@ -185,6 +185,7 @@ jobs:
               if checkpoint["state"] == "PASS" and (
                   checkpoint["ref"] is None
                   or digest is None
+                  or report.get("environment_digest") is None
                   or report["proven_nightly_sha"] is None
                   or report["proven_nightly_attempt"] is None
               ):
