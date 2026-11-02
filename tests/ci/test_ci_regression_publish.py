@@ -374,6 +374,97 @@ def test_passing_sibling_without_active_case_cannot_disappear() -> None:
         assert not (tmp / "publish").exists()
 
 
+@pytest.mark.parametrize("status", ["probation", "quarantined", "retired"])
+def test_non_active_physical_attempt_is_not_silently_excluded(status: str) -> None:
+    """A green active case cannot hide a paid attempt in a non-active sibling."""
+    with tempfile.TemporaryDirectory() as root:
+        tmp = Path(root)
+        report = example_run()
+        report["scenarios"][0]["cases"].append(
+            {
+                "id": "not-eligible",
+                "status": status,
+                "verdict": "FAIL",
+                "attempts": [
+                    {
+                        "repeat": 1,
+                        "verdict": "FAIL",
+                        "metrics": {
+                            "model_calls": 2,
+                            "input_tokens": 150,
+                            "output_tokens": 40,
+                            "cost_usd": 0.01,
+                        },
+                    }
+                ],
+            }
+        )
+        output = tmp / "publish"
+        with pytest.raises(MetricsError, match="non-active physical attempts"):
+            stage_records(
+                _write(tmp, report),
+                output,
+                expected_sha=SHA,
+                actions_run_id=42,
+                attempt=2,
+            )
+        assert not output.exists()
+
+
+@pytest.mark.parametrize("retry", [1, -1, True, "0"])
+def test_direct_publisher_refuses_unaccounted_retry_marker(retry: Any) -> None:
+    """Direct run.json callers cannot bypass the producer's retry refusal."""
+    with tempfile.TemporaryDirectory() as root:
+        tmp = Path(root)
+        report = example_run()
+        report["scenarios"][0]["cases"][0]["attempts"][0]["retry"] = retry
+        output = tmp / "publish"
+        with pytest.raises(MetricsError, match="physical retry"):
+            stage_records(
+                _write(tmp, report),
+                output,
+                expected_sha=SHA,
+                actions_run_id=42,
+                attempt=2,
+            )
+        assert not output.exists()
+
+
+def test_non_active_case_without_physical_attempts_stays_excluded() -> None:
+    """A documented, unexecuted probation case has no hidden spend."""
+    with tempfile.TemporaryDirectory() as root:
+        tmp = Path(root)
+        report = example_run()
+        report["scenarios"][0]["cases"].append(
+            {"id": "not-yet-run", "status": "probation", "verdict": "BLOCKED", "attempts": []}
+        )
+        ready = stage_records(
+            _write(tmp, report),
+            tmp / "publish",
+            expected_sha=SHA,
+            actions_run_id=42,
+            attempt=2,
+        )
+        assert ready["record_count"] == 1
+
+
+def test_unknown_case_status_never_silently_disappears() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        tmp = Path(root)
+        report = example_run()
+        report["scenarios"][0]["cases"].append(
+            {"id": "unclassified", "status": "unknown", "verdict": "PASS"}
+        )
+        with pytest.raises(MetricsError, match="unknown case status"):
+            stage_records(
+                _write(tmp, report),
+                tmp / "publish",
+                expected_sha=SHA,
+                actions_run_id=42,
+                attempt=2,
+            )
+
+
 def test_io_failure_reports_errno_without_private_path(tmp_path: Path, capsys: Any) -> None:
     """Expose ENOSPC while never leaking private paths into Nightly logs."""
     source = _write(tmp_path, example_run())
