@@ -450,6 +450,47 @@ def test_successful_atomic_publish_leaves_only_a_complete_final_file() -> None:
         assert not list(directory.glob(".run.json.*.tmp"))
 
 
+@pytest.mark.parametrize("stderr_error", [BrokenPipeError, ValueError])
+@pytest.mark.parametrize("link_fails", [False, True])
+def test_cleanup_warning_on_unwritable_stderr_preserves_write_result(
+    monkeypatch: pytest.MonkeyPatch,
+    stderr_error: type[Exception],
+    link_fails: bool,
+) -> None:
+    """A broken warning stream cannot turn READY into BLOCKED or mask a link error."""
+    with tempfile.TemporaryDirectory() as root:
+        out = Path(root) / "run.json"
+        real_unlink = Path.unlink
+
+        def fail_staging_unlink(path: Path, *args: Any, **kwargs: Any) -> None:
+            if path.name.startswith(".run.json.") and path.name.endswith(".tmp"):
+                raise PermissionError("injected cleanup failure")
+            real_unlink(path, *args, **kwargs)
+
+        def fail_link(_source: Path, _destination: Path) -> None:
+            raise OSError("injected link failure")
+
+        class UnwritableStderr:
+            def write(self, _text: str) -> int:
+                raise stderr_error("injected warning stream failure")
+
+        # Restore sys.stderr before pytest or TemporaryDirectory cleanup uses it.
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "unlink", fail_staging_unlink)
+            patch.setattr(sys, "stderr", UnwritableStderr())
+            if link_fails:
+                patch.setattr(os, "link", fail_link)
+                with pytest.raises(MetricsError, match="could not be written"):
+                    write_run({"complete": True}, out)
+            else:
+                write_run({"complete": True}, out)
+
+        if link_fails:
+            assert not out.exists()
+        else:
+            assert json.loads(out.read_text()) == {"complete": True}
+
+
 def test_cleanup_failure_after_publish_keeps_ready(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
