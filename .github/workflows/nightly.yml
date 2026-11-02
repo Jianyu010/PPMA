@@ -509,6 +509,8 @@ jobs:
         && inputs.seed_failure == 'preflight' }}
     outputs:
       summary: ${{ steps.stage.outputs.summary }}
+      env_drift: ${{ steps.env.outputs.drift }}
+      env_digest: ${{ steps.env.outputs.digest }}
     steps:
       - name: Fetch main's stage script (contents API, not git)
         timeout-minutes: 2
@@ -548,6 +550,55 @@ jobs:
       # #2096 F2: the job's result is the stage verdict, nothing else. This job gates `soak`,
       # `live` and `tag`, so an artifact-service hiccup must not block a night whose deterministic
       # stages all passed — the same rule every other upload here follows (#900).
+      # #2098: fingerprint runner, browser and toolchain environment
+      - name: Fetch tree for preflight environment fingerprint
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf "$RUNNER_TEMP/preflight/tree"
+          mkdir -p "$RUNNER_TEMP/preflight/tree"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | \
+            curl -sSfL --config - --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors \
+            -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/preflight/tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" || true
+          if [ -f "$RUNNER_TEMP/preflight/tree.tar.gz" ]; then
+            tar -xzf "$RUNNER_TEMP/preflight/tree.tar.gz" -C "$RUNNER_TEMP/preflight/tree" --strip-components=1 \
+              --no-same-owner || true
+            rm -f "$RUNNER_TEMP/preflight/tree.tar.gz"
+          fi
+
+      - name: Fingerprint runner and toolchain environment
+        id: env
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          RUNNER_LABELS: '["ppma-gate", "self-hosted"]'
+        run: |
+          tree_dir="$RUNNER_TEMP/preflight/tree"
+          script="$tree_dir/scripts/ci_env_fingerprint.py"
+          manifest="$tree_dir/docs/ops/cadence-environment.json"
+          if [ -f "$script" ] && [ -f "$manifest" ]; then
+            cd "$tree_dir"
+            if command -v uv >/dev/null 2>&1; then
+              env -u PYTHONPATH -u PYTHONSAFEPATH \
+                uv run ${PPMA_UV_LOCK:---locked} python scripts/ci_env_fingerprint.py check \
+                  --pinned docs/ops/cadence-environment.json \
+                  --root "$tree_dir" \
+                  --out "$RUNNER_TEMP/preflight/env.json" \
+                  --github-output "$GITHUB_OUTPUT" || true
+            else
+              env -u PYTHONPATH -u PYTHONSAFEPATH \
+                python3 "$script" check \
+                  --pinned "$manifest" \
+                  --root "$tree_dir" \
+                  --out "$RUNNER_TEMP/preflight/env.json" \
+                  --github-output "$GITHUB_OUTPUT" || true
+            fi
+          fi
+
       - name: Publish the stage receipt
         if: ${{ always() }}
         continue-on-error: true
@@ -557,6 +608,7 @@ jobs:
           path: |
             ${{ runner.temp }}/preflight/preflight-stage.json
             ${{ runner.temp }}/preflight/summary.md
+            ${{ runner.temp }}/preflight/env.json
           if-no-files-found: warn
           retention-days: 30
 
@@ -1298,6 +1350,7 @@ jobs:
           # reserve 72 calls with their retry, and the runner refuses the set before any call
           # when a wider selection does not fit.
           SCENARIO_MAX_CALLS: ${{ vars.SCENARIO_MAX_CALLS || '120' }}
+          RUNNER_LABELS: ${{ vars.SOAK_RUNNER || '["self-hosted", "ppma-gate"]' }}
         run: |
           set -euo pipefail
           # The soak's model: SOAK_MODEL, else PPMA's default (a gateway model, openai only).
@@ -1319,12 +1372,37 @@ jobs:
             *) echo "::error::BLOCKED: unsupported pinned nightly agent"; exit 2 ;;
           esac
           last_green=$(cat "$RUNNER_TEMP/scenarios/last-green-sha.txt" 2>/dev/null || true)
+          # Fingerprint on the actual execution runner (#2098 F21, F22)
+          env_drift=false
+          env_digest=""
+          if [ -f "scripts/ci_env_fingerprint.py" ] && [ -f "docs/ops/cadence-environment.json" ]; then
+            env -u PYTHONPATH -u PYTHONSAFEPATH \
+              uv run ${PPMA_UV_LOCK:---locked} python -m scripts.ci_env_fingerprint check \
+                --pinned docs/ops/cadence-environment.json \
+                --root "$GITHUB_WORKSPACE" \
+                --out "$RUNNER_TEMP/scenarios/env.json" \
+                --github-output "$RUNNER_TEMP/scenarios/env.out" || env_drift=true
+            env_digest=$(python3 -c "
+            import json
+            data = json.load(open('$RUNNER_TEMP/scenarios/env.json'))
+            print(data.get('environment_digest', 'unverified'))
+            " 2>/dev/null || echo "unverified")
+          else
+            env_digest="${{ needs.preflight.outputs.env_digest }}"
+            env_drift="${{ needs.preflight.outputs.env_drift }}"
+          fi
           # The receipt names this lane, not only its tier: the Nightly's own nightly-tier
           # selection is a different lane from the Weekly's and the GUI rehearsal's (#2215).
           args=(--tier nightly --impact --backend "$BACKEND" --platform linux
                 --lane nightly.yml/scenarios-live
                 --agent "$PPMA_LIVE_AGENT" --agent-model "$SOAK_MODEL"
                 --max-calls "$SCENARIO_MAX_CALLS" --out "$RUNNER_TEMP/scenarios/run")
+          if [ -n "$env_digest" ]; then
+            args+=(--environment-digest "$env_digest")
+          fi
+          if [ "$env_drift" = "true" ] || [ -z "$env_digest" ] || [ "$env_digest" = "unverified" ]; then
+            args+=(--environment-drift)
+          fi
           if [ -f "$RUNNER_TEMP/scenarios/changed-paths.txt" ]; then
             args+=(--changed-paths-file "$RUNNER_TEMP/scenarios/changed-paths.txt")
           fi

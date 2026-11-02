@@ -42,7 +42,7 @@ jobs:
           chmod 700 "$RUNNER_TEMP/weekly-checkpoint"
           for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py \
                       ci_cadence_week.py ci_cadence_refs.py ci_weekly_proof.py \
-                      ci_cadence_checkpoint.py; do
+                      ci_cadence_checkpoint.py ci_env_fingerprint.py; do
             # The bearer token must never appear in curl's argv or logs.
             printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
               curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
@@ -99,8 +99,9 @@ jobs:
           fields = {
               "schema_version", "mode", "source_run_id", "source_attempt", "source_sha",
               "proven_nightly_sha", "proven_nightly_attempt", "checkpoint",
-              "proof_manifest_sha256", "created",
+              "proof_manifest_sha256", "environment_digest", "created",
               "biweekly_candidate", "stable_release",
+              "rows_ran", "rows_blocked", "rows_not_configured", "rows_not_proven",
           }
 
           def valid_ref(value):
@@ -159,6 +160,21 @@ jobs:
                   not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
               ):
                   return False
+              env_digest = report["environment_digest"]
+              if env_digest is not None and (
+                  not isinstance(env_digest, str)
+                  or re.fullmatch(r"[0-9a-f]{64}", env_digest) is None
+              ):
+                  return False
+              for row_field in (
+                  "rows_ran",
+                  "rows_blocked",
+                  "rows_not_configured",
+                  "rows_not_proven",
+              ):
+                  val = report.get(row_field)
+                  if not isinstance(val, list) or any(not isinstance(x, str) for x in val):
+                      return False
               if report["created"] and (
                   checkpoint["state"] != "PASS"
                   or os.environ.get("VERIFY_OUTCOME") != "success"
@@ -169,6 +185,7 @@ jobs:
               if checkpoint["state"] == "PASS" and (
                   checkpoint["ref"] is None
                   or digest is None
+                  or report.get("environment_digest") is None
                   or report["proven_nightly_sha"] is None
                   or report["proven_nightly_attempt"] is None
               ):
@@ -211,9 +228,14 @@ jobs:
                       "ref": None,
                   },
                   "proof_manifest_sha256": None,
+                  "environment_digest": None,
                   "created": False,
                   "biweekly_candidate": "NOT_AUTHORIZED",
                   "stable_release": "NOT_AUTHORIZED",
+                  "rows_ran": [],
+                  "rows_blocked": [],
+                  "rows_not_configured": [],
+                  "rows_not_proven": [],
               }
               target.parent.mkdir(parents=True, exist_ok=True)
               # If replacement fails, never upload the invalid original.

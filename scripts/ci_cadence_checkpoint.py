@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts.ci_cadence import (
+    DIGEST,
     SHA,
     STANDARD_SECONDARY_PLATFORMS,
     validate_rotation_config,
@@ -230,6 +231,7 @@ def advance(
         "proven_nightly_attempt": None,
         "checkpoint": {"state": "BLOCKED", "reason": "evidence unavailable", "ref": None},
         "proof_manifest_sha256": None,
+        "environment_digest": None,
         "created": False,
         "biweekly_candidate": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
@@ -338,6 +340,42 @@ def advance(
     night = nightly_from_actions(gh, run_id=nightly_run_id, sha=candidate, attempt=nightly_attempt)
     if night.state != "PASS" or night.sha != candidate:
         return block(f"proven Nightly is not verifiable ({night.state}: {_flat(night.reason)})")
+    # Environment verification (#2098 F5)
+    env_digest = report.get("environment_digest")
+    env_drift = report.get("environment_drift", False)
+    if not isinstance(env_digest, str) or not DIGEST.fullmatch(env_digest) or env_drift:
+        return block("BLOCKED (environment)")
+    result["environment_digest"] = env_digest
+
+    expected_env_digest: str | None = None
+    try:
+        from scripts.ci_env_fingerprint import environment_digest
+
+        pinned_bytes: bytes | None = None
+        try:
+            pinned_resp = gh.call(
+                "GET", f"/contents/docs/ops/cadence-environment.json?ref={candidate}"
+            )
+            if isinstance(pinned_resp, dict) and "content" in pinned_resp:
+                import base64
+
+                pinned_bytes = base64.b64decode(pinned_resp["content"])
+        except Exception:
+            pass
+        if pinned_bytes is None:
+            local_pinned = Path("docs/ops/cadence-environment.json")
+            if local_pinned.is_file():
+                pinned_bytes = local_pinned.read_bytes()
+        if pinned_bytes:
+            expected_env_digest = environment_digest(json.loads(pinned_bytes.decode("utf-8")))
+    except Exception:
+        pass
+
+    if not isinstance(expected_env_digest, str) or not DIGEST.fullmatch(expected_env_digest):
+        return block("BLOCKED (environment)")
+    if env_digest != expected_env_digest:
+        return block("BLOCKED (environment)")
+
     manifest = _manifest(
         source_run_id=run_id,
         source_attempt=attempt,
@@ -359,10 +397,13 @@ def advance(
             "artifact_sha256": artifacts["weekly"],
             "manifest_sha256": manifest,
             "steps": dict(verdict["steps"]),
+            "environment_digest": env_digest,
+            "environment_drift": env_drift,
         },
         sha=candidate,
         night=night,
         checkpoint_date=checkpoint_date,
+        expected_environment_digest=expected_env_digest,
     )
     if proof.state != "PASS" or not isinstance(proof.planned_ref, str):
         return block(proof.reason, state=proof.state)

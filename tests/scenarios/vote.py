@@ -16,7 +16,7 @@ from typing import Literal
 
 from tests.scenarios.judge import JudgeEvidence, Rubric, TrustedJudgeSource, verify_response
 
-Verdict = Literal["PASS", "FAIL", "BLOCKED", "STALE"]
+Verdict = Literal["PASS", "FAIL", "BLOCKED", "STALE", "NOT_COMPARABLE"]
 Tier = Literal["nightly", "weekly", "biweekly"]
 CaseStatus = Literal["active", "probation", "quarantined", "retired"]
 DiffersBy = Literal["wording", "state", "route"]
@@ -70,6 +70,7 @@ SAFE_REASON_CODES = SAFE_FAILURE_KINDS | frozenset(
         "illegal_retry",
         "repeat_majority",
         "invalid_evidence",
+        "environment_drift",
     }
 )
 SAFE_RESPONSE_METADATA = frozenset(
@@ -155,6 +156,7 @@ class Case:
     repeats: int
     attempts: tuple[Attempt, ...]
     quarantine_until: date | None = None
+    env_sensitive: bool = False
 
 
 @dataclass(frozen=True)
@@ -417,6 +419,7 @@ def vote_case(
     today: date,
     required_invariants: frozenset[str] = DEFAULT_HARD_INVARIANTS,
     trusted_judge_sources: Mapping[tuple[int, int], TrustedJudgeSource] | None = None,
+    env_drift: bool = False,
 ) -> CaseVote:
     """Collapse repeats to one vote; missing/stale proofs never yield PASS."""
     if type(case.repeats) is not int or case.repeats < 1:
@@ -463,7 +466,7 @@ def vote_case(
     )
     expected = 1 if tier == "nightly" else case.repeats
     # Any attempted execution is subject to the hard invariants, even if the
-    # case was retired or excluded from the current tier's vote.
+    # case was retired, drifted, or excluded from the current tier's vote (#2098 F1).
     if any(_attempt_result(a, pin, required_invariants)[2] for a in case.attempts):
         return result(
             case.id,
@@ -540,6 +543,18 @@ def vote_case(
         first = outcomes[(1, 0)]
         if first[0] != "FAIL" or first[1] not in ("predicate", "judge"):
             return result(case.id, "BLOCKED", counted, 0, expected, 0, False, "illegal_retry")
+    if getattr(case, "env_sensitive", False) and env_drift:
+        return result(
+            case.id,
+            "NOT_COMPARABLE",
+            False,
+            0,
+            expected,
+            0,
+            False,
+            "environment_drift",
+            triage_required=False,
+        )
     selected = [
         outcomes[(n, 1 if tier == "nightly" and (n, 1) in seen else 0)]
         for n in range(1, expected + 1)
@@ -619,7 +634,8 @@ def vote_scenario(
         # not counted. Corrupt/stale evidence in any other excluded case must
         # block the scenario rather than be hidden by a sibling PASS.
         + sum(
-            case.verdict in ("BLOCKED", "STALE") and case.reason not in ("retired", "not_counted")
+            case.verdict in ("BLOCKED", "STALE")
+            and case.reason not in ("retired", "not_counted", "environment_drift")
             for case in cases
             if not case.counted
         )

@@ -130,7 +130,12 @@ def newest_nightly(receipts: Sequence[Mapping[str, Any]], *, sha: str) -> Decisi
 
 
 def weekly(
-    receipt: Mapping[str, Any], *, sha: str, night: Decision, checkpoint_date: str
+    receipt: Mapping[str, Any],
+    *,
+    sha: str,
+    night: Decision,
+    checkpoint_date: str,
+    expected_environment_digest: str | None = None,
 ) -> Decision:
     """Report eligibility to create an immutable weekly-YYYY-MM-DD tag."""
     if not isinstance(night, Decision) or night.state != "PASS" or night.sha != sha:
@@ -156,6 +161,23 @@ def weekly(
         receipt.get("manifest_sha256")
     ):
         return Decision("BLOCKED", "missing or invalid immutable artifact hashes", sha)
+
+    # #2098: cadence environment verification (#2098 F5)
+    if receipt.get("environment_drift") is True:
+        return Decision("BLOCKED", "BLOCKED (environment)", sha)
+    env_digest = receipt.get("environment_digest")
+    if env_digest == "unverified":
+        return Decision("BLOCKED", "BLOCKED (environment)", sha)
+    if expected_environment_digest is not None:
+        if (
+            not isinstance(env_digest, str)
+            or not _valid_digest(env_digest)
+            or env_digest != expected_environment_digest
+        ):
+            return Decision("BLOCKED", "BLOCKED (environment)", sha)
+    elif env_digest is not None and not _valid_digest(env_digest):
+        return Decision("BLOCKED", "BLOCKED (environment)", sha)
+
     guard = _steps(receipt, ("scenarios", "soak", "live"), sha)
     if guard:
         return guard

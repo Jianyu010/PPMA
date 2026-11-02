@@ -47,6 +47,8 @@ def render_scenario(
     tier: Tier | None = None,
     trusted_judge_sources: Mapping[str, Mapping[tuple[int, int], TrustedJudgeSource]] | None = None,
     case_pins: Mapping[str, EvidencePin] | None = None,
+    environment_digest: str | None = None,
+    environment_drift: bool = False,
 ) -> dict[str, Any]:
     """Tests supply trusted runner inputs; default tier only for existing fixtures."""
     manifest = tuple(case.id for case in cases) if expected_case_ids is None else expected_case_ids
@@ -61,6 +63,8 @@ def render_scenario(
         tier=result.tier if tier is None else tier,
         trusted_judge_sources=trusted_judge_sources,
         case_pins=case_pins,
+        environment_digest=environment_digest,
+        environment_drift=environment_drift,
     )
 
 
