@@ -389,3 +389,58 @@ def test_cli_capture_and_check(tmp_path: Path) -> None:
     output_content = gh_output.read_text(encoding="utf-8")
     assert "drift=false" in output_content
     assert "status=MATCH" in output_content
+
+
+def test_env_sensitive_hard_invariant_precedence_on_drift() -> None:
+    """Hard invariant failures take precedence over environment drift (#2098 F1)."""
+    # Attempt with failed hard invariant
+    failed_attempt = replace(
+        attempt(1),
+        hard_invariants={"flow_policy": False},
+    )
+    env_case = Case(
+        "gui-hard-invariant-fail",
+        "active",
+        "state",
+        1,
+        (failed_attempt,),
+        env_sensitive=True,
+    )
+    vote = vote_case(
+        env_case,
+        PIN,
+        today=TODAY,
+        tier="nightly",
+        env_drift=True,
+    )
+    assert vote.verdict == "FAIL"
+    assert vote.counted is True
+    assert vote.reason == "hard_invariant"
+    assert vote.hard_failure is True
+
+
+def test_validate_fingerprint_rejects_secrets() -> None:
+    """validate_fingerprint returns invalid if secret-like keys are present (#2098 F7)."""
+    leaked = copy.deepcopy(FIXTURE_PINNED)
+    leaked["api_key"] = "leaked_secret"
+    valid, err = validate_fingerprint(leaked)
+    assert valid is False
+    assert "secret key 'api_key'" in err
+
+
+def test_cli_check_missing_actual_file(tmp_path: Path) -> None:
+    """CLI check returns 1 when --actual file does not exist (#2098 F8)."""
+    pinned_path = tmp_path / "cadence-environment.json"
+    pinned_path.write_text(json.dumps(FIXTURE_PINNED), encoding="utf-8")
+    nonexistent = tmp_path / "nonexistent.json"
+
+    code = main(["check", "--pinned", str(pinned_path), "--actual", str(nonexistent)])
+    assert code == 1
+
+
+def test_get_capacity_unverified_on_oserror() -> None:
+    """get_capacity returns UNVERIFIED on disk errors (#2098 F10)."""
+    from scripts.ci_env_fingerprint import get_capacity
+
+    cap = get_capacity(Path("/nonexistent/directory/unlikely/to/exist"))
+    assert cap["free_disk_gb"] == UNVERIFIED

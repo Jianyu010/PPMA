@@ -162,14 +162,20 @@ def weekly(
     ):
         return Decision("BLOCKED", "missing or invalid immutable artifact hashes", sha)
 
-    # #2098: cadence environment drift checks
+    # #2098: cadence environment verification (#2098 F5)
     if receipt.get("environment_drift") is True:
         return Decision("BLOCKED", "BLOCKED (environment)", sha)
     env_digest = receipt.get("environment_digest")
     if env_digest == "unverified":
         return Decision("BLOCKED", "BLOCKED (environment)", sha)
-    expected_env = expected_environment_digest or receipt.get("expected_environment_digest")
-    if expected_env is not None and env_digest != expected_env:
+    if expected_environment_digest is not None:
+        if (
+            not isinstance(env_digest, str)
+            or not _valid_digest(env_digest)
+            or env_digest != expected_environment_digest
+        ):
+            return Decision("BLOCKED", "BLOCKED (environment)", sha)
+    elif env_digest is not None and not _valid_digest(env_digest):
         return Decision("BLOCKED", "BLOCKED (environment)", sha)
 
     guard = _steps(receipt, ("scenarios", "soak", "live"), sha)

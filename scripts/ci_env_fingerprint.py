@@ -98,13 +98,20 @@ def get_lockfile_sha256(root: Path) -> str:
 
 
 def get_browser_version(browser_path: str | Path | None = None) -> dict[str, str]:
-    """Detect browser/Chromium revision."""
+    """Detect browser/Chromium revision normalized to numeric version (#2098 F3, F11)."""
     candidates: list[str | Path] = []
     if browser_path:
         candidates.append(browser_path)
     if os.environ.get("PPMA_GUI_CHROMIUM"):
         candidates.append(os.environ["PPMA_GUI_CHROMIUM"])
     candidates.extend(["chromium", "google-chrome", "chromium-browser"])
+
+    # Also inspect Playwright's local installation cache (#2098 F11)
+    ms_pw = Path.home() / ".cache" / "ms-playwright"
+    if ms_pw.is_dir():
+        for item in sorted(ms_pw.glob("chromium-*/chrome-linux/chrome"), reverse=True):
+            if item.is_file():
+                candidates.append(item)
 
     for candidate in candidates:
         try:
@@ -116,7 +123,10 @@ def get_browser_version(browser_path: str | Path | None = None) -> dict[str, str
                 check=False,
             )
             if res.returncode == 0 and res.stdout.strip():
-                return {"chromium_version": res.stdout.strip().splitlines()[0]}
+                raw = res.stdout.strip().splitlines()[0]
+                match = re.search(r"(\d+(?:\.\d+)+)", raw)
+                ver = match.group(1) if match else raw
+                return {"chromium_version": ver}
         except (OSError, subprocess.SubprocessError):
             continue
 
@@ -147,13 +157,13 @@ def get_connector_versions(root: Path) -> dict[str, str]:
 
 
 def get_capacity(root: Path) -> dict[str, Any]:
-    """Observations on runner capacity (never gates)."""
+    """Observations on runner capacity (never gates). Missing is unverified (#2098 F10)."""
     cpu_count = os.cpu_count() or 0
     try:
         usage = shutil.disk_usage(root)
-        free_gb = round(usage.free / (1024**3), 2)
+        free_gb: Any = round(usage.free / (1024**3), 2)
     except OSError:
-        free_gb = 0.0
+        free_gb = UNVERIFIED
     return {
         "cpu_count": cpu_count,
         "free_disk_gb": free_gb,
@@ -178,12 +188,16 @@ def capture_fingerprint(
         except (ValueError, TypeError):
             labels = [x.strip() for x in raw_labels.split(",") if x.strip()]
 
+    # Normalize build timestamp off Linux uname -v (#2098 F6)
+    raw_version = platform.version()
+    clean_version = re.sub(r"\s+(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+.*$", "", raw_version)
+
     raw_env = {
         "schema": SCHEMA,
         "os": {
             "name": platform.system().lower(),
             "release": platform.release(),
-            "version": platform.version(),
+            "version": clean_version,
             "machine": platform.machine(),
         },
         "kernel": platform.release(),
@@ -205,17 +219,48 @@ def capture_fingerprint(
     return cast(dict[str, Any], sanitize_value(raw_env))
 
 
+def _find_secret(obj: Any) -> str | None:
+    """Recursively search for secret-like keys or patterns (#2098 F7)."""
+    if isinstance(obj, Mapping):
+        for k, v in obj.items():
+            if isinstance(k, str) and SECRET_PATTERN.search(k):
+                return f"secret key {k!r}"
+            found = _find_secret(v)
+            if found:
+                return found
+    elif isinstance(obj, (list, tuple, set)):
+        for item in obj:
+            found = _find_secret(item)
+            if found:
+                return found
+    return None
+
+
 def validate_fingerprint(data: Mapping[str, Any]) -> tuple[bool, str]:
     """Validate that data conforms to the schema and contains no secrets."""
     if not isinstance(data, Mapping):
         return False, "fingerprint must be a JSON object"
     if data.get("schema") != SCHEMA:
         return False, f"invalid schema: {data.get('schema')!r}"
-    for required in ("os", "python", "uv", "lockfile_sha256", "browser", "connectors", "runner"):
+    for required in (
+        "schema",
+        "os",
+        "kernel",
+        "python",
+        "uv",
+        "lockfile_sha256",
+        "browser",
+        "connectors",
+        "runner",
+    ):
         if required not in data:
             return False, f"missing required field: {required}"
 
-    # Secret and user-path scan
+    # Secret and user-path scan (#2098 F7)
+    secret_err = _find_secret(data)
+    if secret_err:
+        return False, f"fingerprint contains secret: {secret_err}"
+
     serialized = json.dumps(data)
     if USER_HOME_PATTERN.search(serialized):
         return False, "fingerprint contains unredacted user home path"
@@ -327,8 +372,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"error: cannot parse pinned manifest {args.pinned}: {exc}", file=sys.stderr)
             return 1
 
-        if args.actual and args.actual.is_file():
-            actual = json.loads(args.actual.read_text(encoding="utf-8"))
+        if args.actual is not None:
+            if not args.actual.is_file():
+                print(f"error: actual file {args.actual} not found", file=sys.stderr)
+                return 1
+            try:
+                actual = json.loads(args.actual.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                print(f"error: cannot parse actual file {args.actual}: {exc}", file=sys.stderr)
+                return 1
         else:
             actual = capture_fingerprint(root=args.root)
 
@@ -337,13 +389,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"error: actual environment invalid: {msg}", file=sys.stderr)
             return 1
 
-        if args.out:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(json.dumps(actual, indent=2), encoding="utf-8")
-
         result = compare_environment(actual, pinned)
         drift = result["drift"]
         diff = result["diff"]
+
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            output_data = {
+                **actual,
+                "drift_report": {
+                    "drift": drift,
+                    "status": result["status"],
+                    "actual_digest": result["actual_digest"],
+                    "pinned_digest": result["pinned_digest"],
+                    "diff": diff,
+                },
+            }
+            args.out.write_text(json.dumps(output_data, indent=2), encoding="utf-8")
 
         if drift:
             print(

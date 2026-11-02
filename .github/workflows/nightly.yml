@@ -509,6 +509,8 @@ jobs:
         && inputs.seed_failure == 'preflight' }}
     outputs:
       summary: ${{ steps.stage.outputs.summary }}
+      env_drift: ${{ steps.env.outputs.drift }}
+      env_digest: ${{ steps.env.outputs.digest }}
     steps:
       - name: Fetch main's stage script (contents API, not git)
         timeout-minutes: 2
@@ -549,31 +551,37 @@ jobs:
       # `live` and `tag`, so an artifact-service hiccup must not block a night whose deterministic
       # stages all passed — the same rule every other upload here follows (#900).
       # #2098: fingerprint runner, browser and toolchain environment
-      - name: Fetch environment fingerprint script and pinned manifest
-        timeout-minutes: 2
+      - name: Fetch tree for preflight environment fingerprint
+        timeout-minutes: 3
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.sha }}
         run: |
-          mkdir -p "$RUNNER_TEMP/preflight"
-          curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
-            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
-            -o "$RUNNER_TEMP/preflight/ci_env_fingerprint.py" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_env_fingerprint.py?ref=$REF" || true
-          curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
-            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
-            -o "$RUNNER_TEMP/preflight/cadence-environment.json" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/docs/ops/cadence-environment.json?ref=$REF" || true
+          mkdir -p "$RUNNER_TEMP/preflight/tree"
+          curl -sSfL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/preflight/tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA" || true
+          if [ -f "$RUNNER_TEMP/preflight/tree.tar.gz" ]; then
+            tar -xzf "$RUNNER_TEMP/preflight/tree.tar.gz" -C "$RUNNER_TEMP/preflight/tree" --strip-components=1 \
+              --no-same-owner || true
+            rm -f "$RUNNER_TEMP/preflight/tree.tar.gz"
+          fi
 
       - name: Fingerprint runner and toolchain environment
         id: env
         timeout-minutes: 2
         continue-on-error: true
+        env:
+          RUNNER_LABELS: '["ppma-gate", "self-hosted"]'
         run: |
-          if [ -f "$RUNNER_TEMP/preflight/ci_env_fingerprint.py" ] && [ -f "$RUNNER_TEMP/preflight/cadence-environment.json" ]; then
-            python3 "$RUNNER_TEMP/preflight/ci_env_fingerprint.py" check \
-              --pinned "$RUNNER_TEMP/preflight/cadence-environment.json" \
+          tree_dir="$RUNNER_TEMP/preflight/tree"
+          script="$tree_dir/scripts/ci_env_fingerprint.py"
+          manifest="$tree_dir/docs/ops/cadence-environment.json"
+          if [ -f "$script" ] && [ -f "$manifest" ]; then
+            python3 "$script" check \
+              --pinned "$manifest" \
+              --root "$tree_dir" \
               --out "$RUNNER_TEMP/preflight/env.json" \
               --github-output "$GITHUB_OUTPUT"
           fi
@@ -1356,6 +1364,12 @@ jobs:
                 --lane nightly.yml/scenarios-live
                 --agent "$PPMA_LIVE_AGENT" --agent-model "$SOAK_MODEL"
                 --max-calls "$SCENARIO_MAX_CALLS" --out "$RUNNER_TEMP/scenarios/run")
+          if [ -n "${{ needs.preflight.outputs.env_digest }}" ]; then
+            args+=(--environment-digest "${{ needs.preflight.outputs.env_digest }}")
+          fi
+          if [ "${{ needs.preflight.outputs.env_drift }}" = "true" ]; then
+            args+=(--environment-drift)
+          fi
           if [ -f "$RUNNER_TEMP/scenarios/changed-paths.txt" ]; then
             args+=(--changed-paths-file "$RUNNER_TEMP/scenarios/changed-paths.txt")
           fi

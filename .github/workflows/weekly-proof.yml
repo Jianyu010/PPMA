@@ -86,6 +86,7 @@ jobs:
               "proven_nightly_sha", "proven_nightly_run_id", "proven_nightly_attempt",
               "state", "reason", "job_results", "artifact_sha256", "weekly_verdict",
               "pass_rate", "pass_rate_warning",
+              "environment_digest", "environment_drift",
               "weekly_checkpoint", "latest_weekly_pass",
               "biweekly_candidate", "stable_release",
           }
@@ -137,6 +138,13 @@ jobs:
               if (proof["proven_nightly_run_id"] is None) != (
                   proof["proven_nightly_attempt"] is None
               ):
+                  return False
+              if proof["environment_digest"] is not None and (
+                  not isinstance(proof["environment_digest"], str)
+                  or re.fullmatch(r"[0-9a-f]{64}", proof["environment_digest"]) is None
+              ):
+                  return False
+              if type(proof["environment_drift"]) is not bool:
                   return False
               verdict = proof["weekly_verdict"]
               if verdict is not None and (
@@ -200,6 +208,8 @@ jobs:
                   "weekly_verdict": None,
                   "pass_rate": None,
                   "pass_rate_warning": False,
+                  "environment_digest": None,
+                  "environment_drift": False,
                   "weekly_checkpoint": "NOT_AUTHORIZED",
                   "latest_weekly_pass": "NOT_AUTHORIZED",
                   "biweekly_candidate": "NOT_AUTHORIZED",

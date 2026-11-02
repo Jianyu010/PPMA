@@ -851,6 +851,17 @@ def _record_attempt(
     # ``probation`` cases execute but never count toward the cadence bar;
     # this flag is what the Weekly proof uses for D4's counted-case rule.
     observation["counts"] = case.status == "active"
+    if getattr(case, "env_sensitive", False):
+        observation["env_sensitive"] = True
+        if report.get("environment_digest"):
+            observation["baseline_key"] = {
+                "case_hash": digest,
+                "environment_digest": report["environment_digest"],
+            }
+        if report.get("environment_drift") and not observation.get("hard_invariant_failed"):
+            observation["state"] = "NOT_COMPARABLE"
+            observation["reason"] = "environment_drift"
+            observation["counts"] = False
     # _case_result measures the child lifecycle in the parent.
     # No child spawned / interrupted wait => no invented duration.
     observation["repeat"] = repeat
@@ -905,6 +916,8 @@ def run(
     changed_paths: Iterable[str] = (),
     last_green_sha: str | None = None,
     lane: str | None = None,
+    environment_digest: str | None = None,
+    environment_drift: bool = False,
 ) -> int:
     """Emit a bounded redacted receipt even when no case can be executed."""
     stop = cancelled if cancelled is not None else (lambda: False)
@@ -913,6 +926,8 @@ def run(
         "mode": "report-only; no promotion",
         "candidate_sha": sha if SHA.fullmatch(sha) else None,
         "tier": tier,
+        "environment_digest": environment_digest,
+        "environment_drift": environment_drift,
         # Which lane asked for this selection; the tier says what it asked for (#2215).
         "lane": lane or LOCAL_LANE,
         # #1286 §13: what this host could positively prove, and whether the run demanded it.
@@ -1158,8 +1173,20 @@ def run(
                 # The case never reached its planned slots, so it gets no verdict row at all:
                 # a cancelled case is not a failed case and must not be counted as one.
                 break
-            verdicts.append(
-                {
+            if getattr(case, "env_sensitive", False) and environment_drift and not hard_failures:
+                verdict_row = {
+                    "scenario_id": scenario.id,
+                    "case_id": case.id,
+                    "counts": False,
+                    "state": "NOT_COMPARABLE",
+                    "reason": "environment_drift",
+                    "passes": 0,
+                    "attempts": decided,
+                    "hard_failures": 0,
+                    "hard_invariant_failed": False,
+                }
+            else:
+                verdict_row = {
                     "scenario_id": scenario.id,
                     "case_id": case.id,
                     "counts": case.status == "active",
@@ -1167,7 +1194,7 @@ def run(
                         passes, decided, rate_bar=rate_bar, hard_failures=hard_failures
                     ),
                 }
-            )
+            verdicts.append(verdict_row)
             report["case_verdicts"] = verdicts
             if verdicts[-1]["state"] != "PASS" and not rate_bar:
                 break

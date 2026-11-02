@@ -231,6 +231,8 @@ def inspect(
         "job_results": {},
         "artifact_sha256": {},
         "weekly_verdict": None,
+        "environment_digest": None,
+        "environment_drift": False,
         "pass_rate": None,
         "pass_rate_warning": False,
         "weekly_checkpoint": "NOT_AUTHORIZED",
@@ -467,6 +469,8 @@ def inspect(
                     # Every case's repeats are validated, so these are the lane's own counts.
                     verdict_attempts = sum(item["attempts"] for item in verdicts)
                     verdict_counted = sum(item["attempts"] for item in counted)
+                    result["environment_digest"] = scenario.get("environment_digest")
+                    result["environment_drift"] = scenario.get("environment_drift", False)
                 if job_name == "weekly_fake" and (
                     scenario.get("backend") != "fake"
                     or repeats != 1

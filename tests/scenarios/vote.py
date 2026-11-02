@@ -465,20 +465,8 @@ def vote_case(
         and today > case.quarantine_until
     )
     expected = 1 if tier == "nightly" else case.repeats
-    if getattr(case, "env_sensitive", False) and env_drift:
-        return result(
-            case.id,
-            "NOT_COMPARABLE",
-            False,
-            0,
-            expected,
-            0,
-            False,
-            "environment_drift",
-            triage_required=False,
-        )
     # Any attempted execution is subject to the hard invariants, even if the
-    # case was retired or excluded from the current tier's vote.
+    # case was retired, drifted, or excluded from the current tier's vote (#2098 F1).
     if any(_attempt_result(a, pin, required_invariants)[2] for a in case.attempts):
         return result(
             case.id,
@@ -490,6 +478,18 @@ def vote_case(
             True,
             "hard_invariant",
             triage_required=True,
+        )
+    if getattr(case, "env_sensitive", False) and env_drift:
+        return result(
+            case.id,
+            "NOT_COMPARABLE",
+            False,
+            0,
+            expected,
+            0,
+            False,
+            "environment_drift",
+            triage_required=False,
         )
     if case.quarantine_until is not None and type(case.quarantine_until) is not date:
         return result(

@@ -23,6 +23,7 @@ from unittest.mock import patch
 
 from scripts.ci_cadence_checkpoint import _manifest, advance, summary
 from scripts.ci_cadence_week import NO_WEEKLY_CHECKPOINT
+from scripts.ci_env_fingerprint import environment_digest
 from scripts.ci_weekly_proof import ARTIFACTS
 
 A = "a" * 40  # the main commit the Cadence evidence run executed
@@ -34,6 +35,8 @@ NIGHTLY_RUN_ID = 11
 NIGHTLY_ATTEMPT = 3
 NAME = "weekly-2026-10-27"
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "weekly-checkpoint.yml"
+CADENCE_ENV_PATH = Path(__file__).resolve().parents[2] / "docs" / "ops" / "cadence-environment.json"
+EXPECTED_ENV_DIGEST = environment_digest(json.loads(CADENCE_ENV_PATH.read_text(encoding="utf-8")))
 
 CADENCE_STEPS = {
     "audit": (
@@ -165,6 +168,8 @@ class FakeGH:
             "backend": "openai-compat",
             "repeats_per_case": 3,
             "planned_attempts": 3,
+            "environment_digest": EXPECTED_ENV_DIGEST,
+            "environment_drift": False,
             "cases": [
                 {
                     "scenario_id": "missions-delegation",
@@ -247,6 +252,11 @@ class FakeGH:
             return {"status": "ahead"}
         if path.startswith("/contents/docs/ops/cadence-rotation.json"):
             raise urllib.error.HTTPError(path, 404, "Not Found", Message(), None)
+        if path.startswith("/contents/docs/ops/cadence-environment.json"):
+            import base64
+
+            raw = CADENCE_ENV_PATH.read_bytes()
+            return {"content": base64.b64encode(raw).decode("ascii")}
         if path.startswith("/git/ref/tags/"):
             name = path.removeprefix("/git/ref/tags/")
             if name not in self.tags:
