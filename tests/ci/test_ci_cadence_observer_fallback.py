@@ -111,6 +111,43 @@ def test_candidate_successful_freeze_keeps_full_audit_receipt() -> None:
     assert fallback("biweekly-candidate.yml", report, outcome="success") == report
 
 
+def test_candidate_idempotent_verified_existing_ref_needs_no_post() -> None:
+    report = candidate_receipt()
+    report.update(
+        created=False,
+        ref_posts_attempted=0,
+        ref_posts_acknowledged=0,
+    )
+    report.pop("attempted_candidate_ref")
+    assert fallback("biweekly-candidate.yml", report, outcome="success") == report
+
+
+def test_candidate_pass_rejects_ambiguous_post() -> None:
+    report = candidate_receipt()
+    report.update(created=False, created_ambiguous=True, ref_posts_acknowledged=0)
+    result = fallback("biweekly-candidate.yml", report, outcome="success")
+    assert result["candidate"]["state"] == "BLOCKED"
+
+
+def test_candidate_pass_rejects_definitively_rejected_post() -> None:
+    report = candidate_receipt()
+    report.update(
+        created=False,
+        ref_posts_acknowledged=0,
+        ref_posts_rejected_4xx=1,
+        ref_posts_rejected_422=1,
+    )
+    result = fallback("biweekly-candidate.yml", report, outcome="success")
+    assert result["candidate"]["state"] == "BLOCKED"
+
+
+def test_candidate_pass_rejects_mismatched_attempted_ref() -> None:
+    report = candidate_receipt()
+    report["attempted_candidate_ref"] = "biweekly-candidate-2026-11-10"
+    result = fallback("biweekly-candidate.yml", report, outcome="success")
+    assert result["candidate"]["state"] == "BLOCKED"
+
+
 def test_candidate_post_write_failure_keeps_acknowledged_ref_identity() -> None:
     report = candidate_receipt(state="BLOCKED")
     assert fallback("biweekly-candidate.yml", report, outcome="failure") == report
@@ -144,6 +181,15 @@ def test_candidate_malformed_audit_is_replaced_not_trusted() -> None:
 def test_candidate_failed_writer_cannot_keep_a_pass() -> None:
     result = fallback("biweekly-candidate.yml", candidate_receipt(), outcome="failure")
     assert result["candidate"]["state"] == "BLOCKED"
+    assert result["created"] is False
+    assert result["created_ambiguous"] is False
+    assert result["ref_posts_attempted"] == 0
+    assert result["ref_posts_acknowledged"] == 0
+    assert result["ref_posts_rejected_4xx"] == 0
+    assert result["ref_posts_rejected_422"] == 0
+    assert "attempted_candidate_ref" not in result
+    # The emergency receipt must be accepted as-is by the same validator.
+    assert fallback("biweekly-candidate.yml", result, outcome="success") == result
 
 
 def test_weekly_full_pass_keeps_platform_accounting() -> None:
