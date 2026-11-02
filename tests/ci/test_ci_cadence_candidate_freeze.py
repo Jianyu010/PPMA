@@ -233,6 +233,8 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         assert result["candidate_sha"] == B
         assert result["release_friday"] == "2026-11-06"
         assert result["created"] is True
+        assert result["created_ambiguous"] is False
+        assert "yes (acknowledged)" in summary(result)
         assert result["stable_release"] == "NOT_AUTHORIZED"
         made = next(body for path, body in self.gh.posts if path == "/git/tags")
         assert made["tag"] == NAME
@@ -257,8 +259,125 @@ class BiweeklyCandidateFreezeTests(unittest.TestCase):
         again = self.assess()
         assert again["candidate"]["state"] == "PASS", again
         assert again["created"] is False
+        assert again["created_ambiguous"] is False
+        assert "no (no ref creation attempted)" in summary(again)
         assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
         assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
+
+    def test_same_candidate_ref_race_is_idempotent_not_created_by_this_run(self) -> None:
+        class SameCandidateRace(FakeGH):
+            def call(self, method: str, path: str, body: Any = None) -> Any:
+                if (method, path) == ("POST", "/git/refs"):
+                    assert isinstance(body, dict)
+                    self.posts.append((path, deepcopy(body)))
+                    name = body["ref"].removeprefix("refs/tags/")
+                    # Another observer published the identical annotated tag
+                    # after our tag-object POST but before our ref POST.
+                    self.tags[name]["ref"] = body["sha"]
+                    raise urllib.error.HTTPError(
+                        path, 422, "Reference already exists", Message(), None
+                    )
+                return super().call(method, path, body)
+
+        self.gh = SameCandidateRace()
+        result = self.assess()
+        assert result["candidate"]["state"] == "PASS", result
+        assert result["created"] is False
+        assert result["created_ambiguous"] is False
+        assert result["ref_posts_attempted"] == 1
+        assert result["ref_posts_rejected_422"] == 1
+        assert "no (ref POST rejected HTTP 422)" in summary(result)
+        assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
+        assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
+
+    def test_lost_ref_reply_is_idempotent_not_acknowledged_creation(self) -> None:
+        class LostRefReply(FakeGH):
+            def call(self, method: str, path: str, body: Any = None) -> Any:
+                if (method, path) == ("POST", "/git/refs"):
+                    super().call(method, path, body)
+                    raise urllib.error.URLError("ref was created but reply was lost")
+                return super().call(method, path, body)
+
+        self.gh = LostRefReply()
+        result = self.assess()
+        assert result["candidate"]["state"] == "PASS", result
+        assert result["created"] is False
+        assert result["created_ambiguous"] is True
+        assert "unconfirmed" in summary(result)
+        assert [path for path, _ in self.gh.posts] == ["/git/tags", "/git/refs"]
+        assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
+
+    def test_acknowledged_ref_post_stays_recorded_when_verification_fails(self) -> None:
+        class PostWriteReadLost(FakeGH):
+            def call(self, method: str, path: str, body: Any = None) -> Any:
+                if (
+                    (method, path) == ("GET", f"/git/ref/tags/{NAME}")
+                    and NAME in self.tags
+                    and "ref" in self.tags[NAME]
+                ):
+                    raise urllib.error.URLError("verification reply lost")
+                return super().call(method, path, body)
+
+        self.gh = PostWriteReadLost()
+        result = self.assess()
+        assert result["candidate"]["state"] == "BLOCKED", result
+        assert result["created"] is True
+        assert result["created_ambiguous"] is False
+        assert result["ref_posts_acknowledged"] == 1
+        assert "yes (acknowledged)" in summary(result)
+        assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
+
+    def test_lost_ref_reply_and_failed_read_stay_ambiguous_when_blocked(self) -> None:
+        class LostReplyAndReadLost(FakeGH):
+            def call(self, method: str, path: str, body: Any = None) -> Any:
+                if (method, path) == ("POST", "/git/refs"):
+                    super().call(method, path, body)
+                    raise urllib.error.URLError("ref write reply lost")
+                if (
+                    (method, path) == ("GET", f"/git/ref/tags/{NAME}")
+                    and NAME in self.tags
+                    and "ref" in self.tags[NAME]
+                ):
+                    raise urllib.error.URLError("verification reply lost")
+                return super().call(method, path, body)
+
+        self.gh = LostReplyAndReadLost()
+        result = self.assess()
+        assert result["candidate"]["state"] == "BLOCKED", result
+        assert result["created"] is False
+        assert result["created_ambiguous"] is True
+        assert result["ref_posts_attempted"] == 1
+        assert result["ref_posts_acknowledged"] == 0
+        assert result["ref_posts_rejected_422"] == 0
+        assert "unconfirmed" in summary(result)
+        assert self.gh.tags[NAME]["ref"] == self.gh.tags[NAME]["object"]
+
+    def test_rejected_ref_post_and_failed_read_are_not_lost_reply(self) -> None:
+        class RejectedThenReadLost(FakeGH):
+            def call(self, method: str, path: str, body: Any = None) -> Any:
+                if (method, path) == ("POST", "/git/refs"):
+                    assert isinstance(body, dict)
+                    self.posts.append((path, deepcopy(body)))
+                    name = body["ref"].removeprefix("refs/tags/")
+                    self.tags[name]["ref"] = body["sha"]  # another writer won
+                    raise urllib.error.HTTPError(
+                        path, 422, "Reference already exists", Message(), None
+                    )
+                if (
+                    (method, path) == ("GET", f"/git/ref/tags/{NAME}")
+                    and NAME in self.tags
+                    and "ref" in self.tags[NAME]
+                ):
+                    raise urllib.error.URLError("verification reply lost")
+                return super().call(method, path, body)
+
+        self.gh = RejectedThenReadLost()
+        result = self.assess()
+        assert result["candidate"]["state"] == "BLOCKED", result
+        assert result["created"] is False
+        assert result["created_ambiguous"] is False
+        assert result["ref_posts_rejected_422"] == 1
+        assert "no (ref POST rejected HTTP 422)" in summary(result)
 
     def test_a_weekly_tuesday_freezes_nothing(self) -> None:
         # 2026-10-27 is an interval week: the lane ran the Weekly tier.
