@@ -73,8 +73,10 @@ steps:
   - gui: {action: expect, role: button, name: {en: "Save and pin", zh: "保存并固定"}}
   # A preset commits at once (the dial's own PUT); the route must then report the stop it named.
   - gui: {action: click, role: button, name: {en: Eager, zh: 全力}}
-  # The dial's own PUT redraws this page, including the interruption form underneath it, so
-  # settle before filling or the values could be written into nodes that are about to vanish.
+  # The form above renders only once its own GET has answered (interruptions.js draws the
+  # fields inside `setting &&`, so the four expects could not have matched before). The dial's
+  # next draw re-parents that same form rather than rebuilding it; settle anyway so the
+  # preset's PUT has landed before the interruption save and the readback below.
   - wait: settled
   # The interruption form is a second owner route (#1105): "Save and pin" must persist quiet
   # hours and the daily cap, not only redraw its own message.
