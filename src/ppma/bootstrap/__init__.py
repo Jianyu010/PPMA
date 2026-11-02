@@ -1027,7 +1027,12 @@ def build(
     # off the live path, and both answers are recorded under one question id. Opt-in only: with
     # no policy (CI's case) nothing is wrapped and no store is opened.
     shadowing = with_shadow(
-        PooledAgent(built_agent),
+        # Same wall bound the call policy gives an ask that names none (#564): the pool stamps
+        # it as a deadline, so a queued ask cannot outwait the time the deployment allowed it.
+        PooledAgent(
+            built_agent,
+            ask_seconds=agent_timeout if agent_timeout is not None else DEFAULT_ASK_SECONDS,
+        ),
         fallback=built_agent,
         runtime=manager.agent if manager is not None else None,
         store=directory.store if directory is not None else None,
