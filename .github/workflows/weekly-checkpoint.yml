@@ -183,7 +183,7 @@ jobs:
                       r"(?:glpat|gldt|glrt|glptt|glcbt|gloas|glsoat)-[a-z0-9_-]{20,}|"
                       r"npm_[a-z0-9]{20,}|hf_[a-z0-9]{20,}|xapp-[a-z0-9-]{20,}|"
                       r"xox[baprsxcde]-[a-z0-9-]{10,}|"
-                      r"(?<![a-z0-9])sk[-_][a-z0-9_-]{20,}|[0-9a-f]{40,})",
+                      r"sk[-_](?:proj|live|test|ant|svcacct|admin)[-_][a-z0-9_-]{10,}|"\n                       r"(?<![a-z0-9])sk[-_][a-z0-9_-]{20,}|[0-9a-f]{40,})",
                       value,
                   ) is None
 
