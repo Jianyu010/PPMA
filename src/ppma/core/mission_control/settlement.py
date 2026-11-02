@@ -74,13 +74,18 @@ async def settle_result(
             accepted = next_step(step.lifecycle, step.execution, acceptance)
             if accepted.accepted:
                 step = accepted
-        # A pair the step refuses is the owner's to settle — ``paused`` means the pause was already
-        # answered, and the reviewed result must not complete a task the owner is holding — so
-        # nothing about it moves. Mirroring the end onto the task would rewrite the record the
-        # owner's next control is planned against, below their revision fence, and turn the resume
-        # that follows a pause into ``task revision changed``; writing the attempt alone leaves
-        # consistency reading a binding/attempt disagreement and holding the task the settlement
-        # just looked at. Only the review is archived, by ``extra`` below (#1519 F7).
+        # A pair the step refuses is not advanced — ``paused`` means the pause was already
+        # answered, and the reviewed result must not complete a task the owner is holding — but
+        # the review still proves the execution is over, and that proof is one fact the execution
+        # column, the binding and the attempt share (an attempt written alone reads as a
+        # binding/attempt disagreement, #1519 F7; a live attempt beside a dispatch the review made
+        # final is the hold consistency reports, #1519 F8). It is recorded the way a status line
+        # that proves the same end records itself, and at the same revision: the owner's
+        # lifecycle, checkpoint and lock stay theirs, so bumping the fence their next control is
+        # planned against would turn the resume following a pause into ``task revision changed``.
+        released = False
+        releases = False
+        moved = False
         if step.accepted:
             if step.execution is not None and execution_ended(step.execution):
                 ended = step.execution
@@ -92,35 +97,36 @@ async def settle_result(
             # F5).
             released = releases and bool(task.resource_locks)
             task_advanced = step.changed or task.checkpoint_ref != key or released
-            changed.append(
-                task.model_copy(
-                    update={
-                        "lifecycle": step.lifecycle,
-                        "execution": ended,
-                        "task_revision": task.task_revision + int(task_advanced),
-                        "binding": task.binding.model_copy(update={"status": ended}),
-                        "checkpoint_ref": key,
-                        "resource_locks": () if releases else task.resource_locks,
-                        "updated_at": now,
-                    }
-                )
+            moved = True
+        changed.append(
+            task.model_copy(
+                update={
+                    "lifecycle": step.lifecycle if moved else task.lifecycle,
+                    "execution": ended,
+                    "task_revision": task.task_revision + int(task_advanced),
+                    "binding": task.binding.model_copy(update={"status": ended}),
+                    "checkpoint_ref": key if moved else task.checkpoint_ref,
+                    "resource_locks": () if releases else task.resource_locks,
+                    "updated_at": now,
+                }
             )
-            changed.insert(
-                0,
-                attempt.model_copy(
-                    update={
-                        "condition": ended,
-                        "stop_confirmed_at": now,
-                        "ended_at": now,
-                    }
-                ),
+        )
+        changed.insert(
+            0,
+            attempt.model_copy(
+                update={
+                    "condition": ended,
+                    "stop_confirmed_at": now,
+                    "ended_at": now,
+                }
+            ),
+        )
+        if releases:
+            deletes = tuple(
+                record.key
+                for record in await state.list(space, prefix=keys.LOCKS_PREFIX)
+                if record.value.get("task_id") == task.task_id
             )
-            if releases:
-                deletes = tuple(
-                    record.key
-                    for record in await state.list(space, prefix=keys.LOCKS_PREFIX)
-                    if record.value.get("task_id") == task.task_id
-                )
     extra = [
         MissionWrite(key, {**staged.value, "reviewed": True}),
         MissionWrite(

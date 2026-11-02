@@ -444,17 +444,23 @@ def test_l03_pause_with_nothing_to_stop_is_directly_paused() -> None:
     assert already_dead.execution is ExecutionCondition.STOPPED
 
 
-def test_l03_a_pause_of_an_execution_already_stopped_releases_its_locks() -> None:
+def test_l03_a_pause_of_an_ended_execution_releases_its_locks() -> None:
     """L03: the verified stop a pause skips ``pausing`` for is still a verified stop.
 
     A status line can prove the end while the task keeps running (#1519), and the status path
     deliberately records evidence without releasing anything. Pausing that pair is the step that
     settles it, so the dead execution's lock goes with it — otherwise the resource stays locked by
-    a task that is not running, and nothing but a resume or a revoke would ever free it.
+    a task that is not running, and nothing but a resume or a revoke would ever free it. A failure
+    is as ended as a stop, and the step keeps the condition the record already carries, so a pause
+    never relabels a failure as a stop (#1519 F9).
     """
     step = next_step(TaskLifecycle.RUNNING, ExecutionCondition.STOPPED, LifecycleAction.PAUSE)
     assert step.lifecycle is TaskLifecycle.PAUSED
     assert step.release_locks is True
+    failed = next_step(TaskLifecycle.RUNNING, ExecutionCondition.FAILED, LifecycleAction.PAUSE)
+    assert failed.lifecycle is TaskLifecycle.PAUSED, "a failure ended the execution too"
+    assert failed.execution is ExecutionCondition.FAILED, "the recorded end stays what it was"
+    assert failed.release_locks is True
     never_started = next_step(TaskLifecycle.READY, None, LifecycleAction.PAUSE)
     assert never_started.release_locks is False, "nothing ran, so there is no lock to release"
 

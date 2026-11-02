@@ -535,7 +535,6 @@ SETTLEMENT_ROWS: tuple[SettlementRow, ...] = (
         ExecutionCondition.UNKNOWN,
         False,
         TaskLifecycle.PAUSED,
-        ExecutionCondition.UNKNOWN,
     ),
     SettlementRow(
         "a reviewed failure settles task, binding and attempt as failed",
@@ -668,15 +667,17 @@ async def test_the_reviewed_settlement_releases_the_ended_executions_lock() -> N
 
 
 @pytest.mark.anyio
-async def test_a_refused_completion_archives_the_review_and_leaves_the_pair_alone() -> None:
-    """A pair the step refuses is the owner's, so nothing about it moves (#1519 F7).
+async def test_a_refused_completion_records_the_reviewed_end_below_the_owners_fence() -> None:
+    """A pair the step refuses keeps its lifecycle, but the reviewed end is one shared fact.
 
-    The reviewed dispatch is terminal and its review is archived, but the task keeps the pair its
-    owner left it in and the attempt keeps the condition its own status line last recorded.
-    Mirroring the end onto the task would rewrite the record the owner's next control was planned
-    against — the resume that follows a pause would meet ``task revision changed`` — and recording
-    the attempt alone leaves consistency reading ``binding.status=unknown`` against
-    ``attempt.condition=stopped``, holding the very task the settlement just looked at.
+    The pause is the owner's, so ``lifecycle``, the checkpoint and the lock stay as the owner left
+    them, and the revision the owner's next control is planned against does not move — a mirrored
+    end that bumped it turned the resume following a pause into ``task revision changed``. What
+    the review does prove is that the execution is over, and that proof is recorded on the
+    execution column, the binding and the attempt together: recording the attempt alone reads as
+    a binding/attempt disagreement (#1519 F7), and leaving it live beside a dispatch the review
+    already made final is the ``dispatch_final_attempt_live`` hold consistency reports (#1519
+    F8). A status line that proves the same end records itself the same way, at the same revision.
     """
     from ppma.core.mission_control import keys as mission_keys
 
@@ -684,14 +685,14 @@ async def test_a_refused_completion_archives_the_review_and_leaves_the_pair_alon
     task = await _settle_reviewed(harness, SETTLEMENT_ROWS[4])
     assert task is not None
     assert task["lifecycle"] == TaskLifecycle.PAUSED.value, "the pause is not the settlement's"
-    assert task["execution"] == ExecutionCondition.UNKNOWN.value
+    assert task["execution"] == ExecutionCondition.STOPPED.value
     binding = task["binding"]
     assert isinstance(binding, dict)
-    assert binding["status"] == ExecutionCondition.UNKNOWN.value
+    assert binding["status"] == ExecutionCondition.STOPPED.value
     assert task["task_revision"] == 0, "the fence the owner's next control is planned against"
-    assert task.get("checkpoint_ref") is None
+    assert task.get("checkpoint_ref") is None, "the owner's next attempt decides where it resumes"
+    assert not await harness.absent(LOCK_KEY), "the lock is the pause's and the start's to release"
     attempt = await harness.stored(mission_keys.attempt_key(ATTEMPT_ID))
-    assert attempt["condition"] == ExecutionCondition.RUNNING.value, "no disagreement is created"
-    assert not await harness.absent(LOCK_KEY), "the lock is the owner's to release"
+    assert attempt["condition"] == ExecutionCondition.STOPPED.value, "the review ended it"
     staged = await harness.stored("staged_mission_results/" + ATTEMPT_ID)
     assert staged["reviewed"] is True, "the review is archived, not re-applied"
