@@ -9,4 +9,7 @@
   `scripts/ci_cache_trial.py` on the soak runner against the soak's gateway, refuses every actor
   but the same two, copies the runner's `PPMA_LLM_API_KEY` into the variable the script reads
   (never into the workflow), and leaves the authorization literal and the call ceiling to the
-  script's own gates; a `plan` dispatch prints the plan and sends nothing.
+  script's own gates; a `plan` dispatch prints the plan and sends nothing. It runs on the soak's
+  own runner and falls back to the same documented default (`SOAK_RUNNER`), and
+  `tools/ci/gate-job-started` now admits `cache-trial.yml@refs/heads/main`, so a host that has the
+  hook installed needs it reinstalled before the lane's first dispatch is let through.

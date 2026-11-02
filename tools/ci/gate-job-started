@@ -3,7 +3,8 @@
 # A runner label only routes jobs; even a PR can request [self-hosted, ppma-gate].
 # This hook is the trust boundary: admit exact workflow files from main only,
 # including gate, nightly/cadence, E2E evidence/closure, read-only issue/dashboard
-# and workflow-health reports, labelling/triage, PR status, GUI report and release workflows.
+# and workflow-health reports, labelling/triage, PR status, GUI report, the operator's
+# cache trial (#1959) and release workflows.
 # Every admitted job starts with an empty workspace.
 set -euo pipefail
 repo=Jianyu010/PPMA
@@ -18,6 +19,7 @@ case $ref in
   "$repo/.github/workflows/gui-report.yml@refs/heads/main" | \
   "$repo/.github/workflows/e2e-closure-coordinator.yml@refs/heads/main" | \
   "$repo/.github/workflows/nightly.yml@refs/heads/main" | \
+  "$repo/.github/workflows/cache-trial.yml@refs/heads/main" | \
   "$repo/.github/workflows/cadence-evidence.yml@refs/heads/main" | \
   "$repo/.github/workflows/weekly-proof.yml@refs/heads/main" | \
   "$repo/.github/workflows/weekly-checkpoint.yml@refs/heads/main" | \
@@ -34,7 +36,7 @@ case $ref in
   "$repo/.github/workflows/release-ppma.yml@refs/heads/main" | \
   "$repo/.github/workflows/release-contracts.yml@refs/heads/main") ;;
   *)
-    echo "::error::ppma-gate runners run only main's gate, gate queue, nightly, cadence audit, weekly checkpoint and biweekly candidate freeze, nightly watch, workflow health alarm, manually attested rollback, labelling, triage, E2E evidence/closure, read-only reporting, manual GUI report and release workflows and contracts release workflows; refused '${ref:-<none>}'"
+    echo "::error::ppma-gate runners run only main's gate, gate queue, nightly, cadence audit, weekly checkpoint and biweekly candidate freeze, the operator's cache trial, nightly watch, workflow health alarm, manually attested rollback, labelling, triage, E2E evidence/closure, read-only reporting, manual GUI report and release workflows and contracts release workflows; refused '${ref:-<none>}'"
     exit 1 ;;
 esac
 ws=${GITHUB_WORKSPACE:-}
