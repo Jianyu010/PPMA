@@ -290,6 +290,17 @@ def test_weekly_rejects_embedded_and_other_provider_token_shapes() -> None:
         "macos-xapp-" + "a" * 24,
         "linux-xoxa-" + "a" * 24,
         "linux-sk-proj-" + "a" * 24,
+        "untrustedsk-proj-" + "a" * 24,
+        "platformsk-live-" + "a" * 24,
+        "foosk-live-" + "a" * 24,
+        "foosk-live-" + "a" * 12,
+        "freebsdsk-test-" + "a" * 12,
+        "datask-live-" + "a" * 24,
+        "medisk-test-" + "a" * 24,
+        "freebsdsk-test-" + "a" * 24,
+        "gpusk-live-" + "a" * 24,
+        "linux-sk_test-" + "a" * 10,
+        "linux-sk_live_" + "a" * 12,
         "linuxsk-proj-" + "a" * 24,
         "row1sk_live_" + "a" * 24,
         "linuxsk-ant-api03-" + "a" * 20,
@@ -320,6 +331,30 @@ def test_weekly_accepts_legitimate_row_ids_with_short_prefixes_and_digest() -> N
         "disk-io-sk-test-small",
         "windows-npm_registry",
         "linux-" + "a" * 32 + "-fake",
+    ):
+        report = weekly_receipt()
+        report["rows_ran"] = [row_id]
+        assert fallback("weekly-checkpoint.yml", report, outcome="success") == report
+
+
+def test_weekly_does_not_mistake_disk_test_and_live_rows_for_tokens() -> None:
+    # Regression for OpenCode F5 on #2280: "disk" ends in "sk" and must
+    # not make normal test/live row IDs look like embedded provider secrets.
+    for row_id in (
+        "disk-test-unit-suite",
+        "disk-live-runner-image",
+        "task-live-runner-01",
+        "disk-test-unit-suite-2026-11-03",
+        "disk-live-runner-image-2026",
+        "task-live-runner-2026-11-03",
+        "foo-disk-test-unit-suite-2026-11-03",
+        "foo-task-live-runner-2026-11-03",
+        # F3: underscore-joined producer row labels are legitimate, even
+        # though Python's regex word boundary treats "_" as a word char.
+        "linux_disk-test-unit-suite",
+        "runner_disk-live-runner-image-2026",
+        "linux_task-live-runner-2026-11-03",
+        "disk-test-unit-suite-2026-11-03-long",
     ):
         report = weekly_receipt()
         report["rows_ran"] = [row_id]
