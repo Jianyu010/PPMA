@@ -326,6 +326,21 @@ def test_weekly_accepts_legitimate_row_ids_with_short_prefixes_and_digest() -> N
         assert fallback("weekly-checkpoint.yml", report, outcome="success") == report
 
 
+def test_weekly_does_not_mistake_disk_test_and_live_rows_for_tokens() -> None:
+    # Regression for OpenCode F5 on #2280: "disk" ends in "sk" and must
+    # not make normal test/live row IDs look like embedded provider secrets.
+    for row_id in (
+        "disk-test-unit-suite",
+        "disk-live-runner-image",
+        "task-live-runner-01",
+        "disk-test-unit-suite-2026-11-03",
+        "disk-live-runner-image-2026",
+    ):
+        report = weekly_receipt()
+        report["rows_ran"] = [row_id]
+        assert fallback("weekly-checkpoint.yml", report, outcome="success") == report
+
+
 def test_candidate_pass_rejects_mixed_acknowledged_and_non_422_refusal() -> None:
     report = candidate_receipt()
     report.update(
