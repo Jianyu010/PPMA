@@ -26,6 +26,7 @@ TAG = "weekly-2026-10-27"
 SHA = "b" * 40
 REPO = "Jianyu010/PPMA"
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "weekly-checkpoint.yml"
+EVIDENCE = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "cadence-evidence.yml"
 
 
 class FakeTree:
@@ -60,10 +61,15 @@ class FakeGH:
         self.token = "test-token"
         self.releases: dict[str, dict[str, Any]] = {}
         self.assets: dict[int, list[dict[str, Any]]] = {}
-        self.comments: list[str] = []
         self.deleted: list[int] = []
         self.uploads: list[tuple[int, str, bytes]] = []
         self.release_posts: list[dict[str, Any]] = []
+        self.thread: list[dict[str, Any]] = []  # the #1370 conversation, ids and bodies
+        self.patches: list[int] = []
+
+    @property
+    def comments(self) -> list[str]:
+        return [str(item["body"]) for item in self.thread]
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         if method == "GET" and path.startswith("/releases/tags/"):
@@ -88,8 +94,17 @@ class FakeGH:
                 items[:] = [item for item in items if item["id"] != asset_id]
             return None
         if method == "POST" and path == "/issues/1370/comments":
-            self.comments.append(body["body"])
-            return {"id": len(self.comments)}
+            ident = len(self.thread) + 1
+            self.thread.append({"id": ident, "body": body["body"]})
+            return {"id": ident}
+        if method == "PATCH" and path.startswith("/issues/comments/"):
+            ident = int(path.removeprefix("/issues/comments/"))
+            self.patches.append(ident)
+            for item in self.thread:
+                if item["id"] == ident:
+                    item["body"] = body["body"]
+                    return item
+            raise AssertionError(f"no comment {ident}")
         raise AssertionError(f"unexpected {method} {path}")
 
     def pages(self, path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
@@ -97,7 +112,7 @@ class FakeGH:
             release_id = int(path.removeprefix("/releases/").removesuffix("/assets"))
             return [dict(item) for item in self.assets.get(release_id, [])]
         if path == "/issues/1370/comments":
-            return [{"body": text} for text in self.comments]
+            return [dict(item) for item in self.thread]
         raise AssertionError(f"unexpected pages {path}")
 
 
@@ -220,7 +235,8 @@ def test_publish_attaches_one_manifest_and_comments_once(tmp_path: Path) -> None
     assert first["asset"] == f"{TAG}.json"
     assert gh.uploads[0][1] == f"{TAG}.json"
     assert len(gh.comments) == 1
-    assert gh.comments[0].startswith(ci_checkpoint_manifest.COMMENT_MARKER + TAG + " -->")
+    marker = f"{ci_checkpoint_manifest.COMMENT_MARKER}{TAG} {first['manifest_sha256']} -->"
+    assert gh.comments[0].startswith(marker)
     assert first["manifest_sha256"] in gh.comments[0]
 
     # The same decision again is idempotent: no second release, asset or comment.
@@ -231,6 +247,22 @@ def test_publish_attaches_one_manifest_and_comments_once(tmp_path: Path) -> None
     assert len(gh.uploads) == 1
     assert len(gh.comments) == 1
     assert gh.deleted == []
+
+
+def test_a_replaced_manifest_also_repins_the_index_digest(tmp_path: Path) -> None:
+    """#2286 F2: the comment must name the asset that is published, not the one it replaced."""
+    gh = FakeGH()
+    out = tmp_path / f"{TAG}.json"
+    first = publish_with(gh, FakeTree(), out)
+    second = publish_with(gh, FakeTree(), out, model="openai/gpt-5.2")
+    assert second["manifest_sha256"] != first["manifest_sha256"]
+    assert second["asset_state"] == "attached"
+    assert second["index_comment"] == "updated"
+    assert gh.patches == [1]
+    assert len(gh.comments) == 1
+    repinned = f"{ci_checkpoint_manifest.COMMENT_MARKER}{TAG} {second['manifest_sha256']} -->"
+    assert gh.comments[0].startswith(repinned)
+    assert first["manifest_sha256"] not in gh.comments[0]
 
 
 def test_a_differently_named_local_copy_still_publishes_the_tag_name(tmp_path: Path) -> None:
@@ -275,6 +307,14 @@ def test_a_manifest_that_does_not_verify_is_never_published(tmp_path: Path) -> N
     assert gh.release_posts == []
     assert gh.uploads == []
     assert gh.comments == []
+
+
+def test_the_receipt_pins_the_model_that_really_ran() -> None:
+    # #2286 F1: the scenarios step resolves an unset `vars.SOAK_MODEL` to the default model, so
+    # a receipt that read only SOAK_MODEL would record no model on the default configuration.
+    text = EVIDENCE.read_text(encoding="utf-8")
+    assert "RESOLVED_MODEL: ${{ steps.scenarios.outputs.resolved_model }}" in text
+    assert 'os.environ.get("RESOLVED_MODEL") or os.environ.get("SOAK_MODEL", "")' in text
 
 
 def test_the_workflow_publishes_from_the_tag_without_running_checkpoint_code() -> None:

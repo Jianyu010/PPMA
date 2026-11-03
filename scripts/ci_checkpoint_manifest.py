@@ -11,7 +11,8 @@ manifest offline, but nothing in the lanes called it. This module is that caller
    every tree digest describes the commit the tag names;
 3. it refuses to publish anything the verifier does not call ``VERIFIED``;
 4. it attaches ``<tag>.json`` to the GitHub Release for that tag and records the digest on the
-   pinned reservoir index (#1370), where the weekly evidence already lives.
+   pinned reservoir index (#1370), where the weekly evidence already lives; a rerun that replaces
+   the asset repins that one comment instead of leaving a digest no file matches.
 
 Nothing here creates a ref, moves a tag, freezes a candidate or authorizes a stable release: it
 writes one local JSON file, one release asset and one comment. The workflow that runs it fetches
@@ -218,14 +219,15 @@ def _attach(gh: GitHub, *, release: Mapping[str, Any], name: str, data: bytes) -
 
 
 def _comment(gh: GitHub, *, tag: str, digest: str, verdict: str) -> str:
-    """Record the digest on the reservoir index once; never a second comment for one tag."""
-    marker = f"{COMMENT_MARKER}{tag} -->"
-    for comment in gh.pages(f"/issues/{INDEX_ISSUE}/comments"):
-        if isinstance(comment, Mapping) and str(comment.get("body") or "").startswith(marker):
-            return "present"
+    """Record the digest on the reservoir index once, and keep it the published asset's.
+
+    The marker carries the digest, so a rerun with the same manifest adds nothing, while a
+    rerun that replaced the asset (different bytes for the same tag) repins the one comment
+    instead of leaving a digest that no longer names the published file (#2286 F2).
+    """
     body = "\n".join(
         [
-            marker,
+            f"{COMMENT_MARKER}{tag} {digest} -->",
             f"Weekly checkpoint `{tag}` now carries its durable manifest (#2100).",
             "",
             f"- Asset: `{tag}.json` on the release named `{tag}`",
@@ -236,6 +238,20 @@ def _comment(gh: GitHub, *, tag: str, digest: str, verdict: str) -> str:
             f"{tag}`. A checkpoint is a rollback point; this record authorizes nothing.",
         ]
     )
+    prefix = f"{COMMENT_MARKER}{tag} "
+    for comment in gh.pages(f"/issues/{INDEX_ISSUE}/comments"):
+        if not isinstance(comment, Mapping):
+            continue
+        text = str(comment.get("body") or "")
+        if not text.startswith(prefix):
+            continue
+        if text.startswith(f"{prefix}{digest} -->"):
+            return "present"
+        ident = comment.get("id")
+        if type(ident) is not int:
+            raise RuntimeError("the reservoir index comment cannot be repinned")
+        gh.call("PATCH", f"/issues/comments/{ident}", {"body": body})
+        return "updated"
     gh.call("POST", f"/issues/{INDEX_ISSUE}/comments", {"body": body})
     return "posted"
 
