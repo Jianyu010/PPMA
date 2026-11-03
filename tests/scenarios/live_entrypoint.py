@@ -496,7 +496,9 @@ class _Attempt:
         if response.status != 200 or not isinstance(body, dict):
             return []
         entries = body.get("entries")
-        return [row for row in entries if isinstance(row, dict)] if isinstance(entries, list) else []
+        if not isinstance(entries, list):
+            return []
+        return [row for row in entries if isinstance(row, dict)]
 
     async def _answer(self, value: dict[str, Any]) -> bool:
         """Close the pending question whose title contains ``match`` through the feed route.
