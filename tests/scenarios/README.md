@@ -57,9 +57,12 @@ not change `case_hash`.
 | step `engine` | `{set: <kind>\|dead_url\|restore}` | switch the main engine (`openai`, `claude-code`, `codex`, `opencode`, `jiuwenswarm`, `fake`), break it, or put the saved one back |
 | step `sync` | `true` | run one connector sync against the case's stub upstream — the webhook notification's offline equivalent (#2050) |
 | step `wait` | `settled`, `{seconds: n}` or `{until: <predicate>, seconds?: n}` | settle barrier, wall wait, or poll one predicate until it holds |
+| step `answer` | `{match: <substring>, option: <n>}` or `{match: <substring>, dismiss: true}` | close one specific pending feed question through `POST /_local/feed/{id}/answer` or `/dismiss` instead of the `inbox_user` default (#2040) |
+| step `parallel` | `[<step>, …]` of `event`/`request`/`answer` | post the listed steps at once, each through its own route (#2040) |
 | predicate `status` | `{path: a.b.c, value: <scalar\|null\|~regex>}` | a dotted path into `/_local/status` |
 | predicate `artifact` | `{pattern: <regex>, files?: <glob>, count?: n}` | grep of the run's artifacts; `count: 0` is a `no_secrets`-style check |
 | predicate `upstream` | `{calls: {method?, path?}, count?}` or `{events: {where?}, count?}` | the stub upstream a connector case ran against: counted provider calls, or stored records matched by field values (#2050) |
+| predicate `order` | `{before: <ledger predicate>, after: <ledger predicate>}` | a ledger row matching `before` strictly precedes one matching `after` (#2040) |
 
 Nested `absent` and `order` predicates get the same shape checks.
 
@@ -120,8 +123,13 @@ agent and the case's `budget.calls` as the engine's call cap, plays `request`
 (`POST /_local/requests`), `event` (from a `setup.apps` stand-in; an event may pin its envelope
 `id` and `occurred_at` to prove idempotency and time integrity, #2047 — a malformed pin is
 refused before any build), `import` (the case's checked-in
-fixtures, `POST /_local/imports`) and `wait: settled`, and evaluates `ledger` and `feed`
-predicates (spec §8.2). Stand-ins, the inbox user (`first_option`, `dismiss`, `silent`) and the
+fixtures, `POST /_local/imports`), `answer: {match, option | dismiss}` (closes the pending feed
+question whose title contains `match` through `POST /_local/feed/{id}/answer` or `/dismiss`, #2040),
+`parallel: [<event/request/answer>, …]` (posted at once), the bounded `wait` forms — `{seconds: n}`
+and `{until: <ledger|feed predicate>, seconds?: n}` polling the ledger and feed routes — and
+`wait: settled`, and evaluates `ledger`, `feed` and `order` predicates (spec §8.2; `order` reads
+ledger cursor order: a `before` match strictly precedes an `after` one). Stand-ins, the inbox user
+(`first_option`, `dismiss`, `silent`) and the
 settle barrier with its stall watch are the soak's (`tests/soak/apps.py`, `driver.Night`), shared,
 not copied. `budget.minutes` bounds the steps, keeping `RESERVE_SECONDS` for the evidence: each
 attempt writes `ledger.json`, `feed.json`, `status.json`, `log.txt`, `manifests.json`,
@@ -359,7 +367,10 @@ It selects the checked-in entrypoints, runs real test setup/steps, then checks e
 reads in the entrypoint. This source is separate from `/_local/status`; a missing key never
 matches null. No observation, zero collected tests, skips, errors, timeouts or false predicates
 can count as PASS. The generic adapter can adopt this same source later. The manifests also expose `missions_run.py::run(case, context)` receipts compatible with the
-generic worker, with the actual pytest selector in `setup.pytest_entrypoint`. The output is diagnostic
+generic worker, with the actual pytest selector in `setup.pytest_entrypoint`; when the runner gives
+the attempt a directory, the entrypoint's own `missions.json`, `junit.xml` and `pytest.log` are
+written there, so the attempt's assertions stay auditable against its evidence instead of a bare
+verdict (#2040). The output is diagnostic
 case-hash/SHA evidence, not an imported release attestation or a probation-promotion vote.
 
 `nightly.yml` calls the fake row with `PPMA_MISSIONS=on`, and a failed row fails the night.

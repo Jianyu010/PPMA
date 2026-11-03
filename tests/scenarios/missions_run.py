@@ -154,7 +154,13 @@ def execute(case: Case, directory: Path, *, live: bool) -> dict[str, Any]:
 
 
 def run(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Compatibility receipt for main's isolated generic case_worker entrypoint contract."""
+    """Compatibility receipt for main's isolated generic case_worker entrypoint contract.
+
+    Every attempt exports the evidence its assertions used: when the runner gives an attempt
+    directory, the entrypoint's own files — ``missions.json`` observation, ``junit.xml`` and
+    ``pytest.log`` — are written there, so the attempt can be audited against its verdict
+    instead of trusting a boolean receipt (#2040). Without one, a temporary directory stands in.
+    """
     parsed = Case.model_validate(case)
     backend = context["backend"]
     required_calls = 0 if backend == "fake" else parsed.budget.calls
@@ -162,8 +168,18 @@ def run(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("inapplicable backend or insufficient call budget")
     if backend != "fake":
         os.environ["PPMA_LIVE_AGENT"] = "claude-code" if backend == "claude-code" else "openai"
-    with tempfile.TemporaryDirectory(prefix="missions-suite-") as directory:
-        result = execute(parsed, Path(directory) / "case", live=backend != "fake")
+    artifact_dir = context.get("artifact_dir")
+    if isinstance(artifact_dir, str) and artifact_dir:
+        try:
+            result = execute(parsed, Path(artifact_dir), live=backend != "fake")
+        except FileExistsError:
+            # A direct caller handed a directory that already holds evidence: run isolated and
+            # keep the verdict, exactly as runs without an artifact directory do.
+            with tempfile.TemporaryDirectory(prefix="missions-suite-") as directory:
+                result = execute(parsed, Path(directory) / "case", live=backend != "fake")
+    else:
+        with tempfile.TemporaryDirectory(prefix="missions-suite-") as directory:
+            result = execute(parsed, Path(directory) / "case", live=backend != "fake")
     passed = result["verdict"] == "PASS"
     return {
         "steps": [passed] * len(parsed.steps),

@@ -178,6 +178,26 @@ def test_a_missing_artifact_directory_raises(tmp_path: Path) -> None:
             "nonempty string",
         ),
         (
+            "crash-mid-ingest-loses-nothing",
+            {
+                "steps": [
+                    {"engine": {"set": "fake"}},
+                    {"answer": {"match": "Which", "option": 0}},
+                ]
+            },
+            "step answer",
+        ),
+        (
+            "crash-mid-ingest-loses-nothing",
+            {
+                "steps": [
+                    {"engine": {"set": "fake"}},
+                    {"parallel": [{"request": "one"}, {"request": "two"}]},
+                ]
+            },
+            "step parallel",
+        ),
+        (
             "gateway-429-retries-connected",
             {"steps": [{"engine": {"set": "openai"}}]},
             "not an offline-row move",

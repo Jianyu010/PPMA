@@ -17,6 +17,9 @@ from typing import Any
 ENGINE_KINDS = frozenset({"openai", "claude-code", "codex", "opencode", "jiuwenswarm", "fake"})
 ENGINE_MOVES = ENGINE_KINDS | {"dead_url", "restore"}
 RESTART_SIGNALS = frozenset({"term", "kill"})
+# The only steps a `parallel` step may post at once: each maps to one HTTP route, so the
+# sub-steps run concurrently exactly as the spec's "posts the listed steps at once" (#2040).
+PARALLEL_STEP_KINDS = frozenset({"event", "request", "answer"})
 # Provider calls a connector's stub upstream may be matched with (``connector_entrypoint``).
 UPSTREAM_METHODS = frozenset({"GET", "POST", "PATCH", "PUT", "DELETE"})
 # Every predicate kind, including the two wrappers; ``schema`` imports this set, so a wrapper
@@ -100,8 +103,8 @@ def _positive_seconds(kind: str, value: Any) -> None:
 
 
 def validate_step(kind: str, value: Any) -> None:
-    """Raise ``ShapeError`` when a ``restart``, ``engine``, ``wait`` or ``sync`` step is
-    malformed."""
+    """Raise ``ShapeError`` when a ``restart``, ``engine``, ``wait``, ``sync``, ``answer`` or
+    ``parallel`` step is malformed."""
     if kind == "restart":
         # ``restart: true`` is a graceful stop; ``{signal: kill}`` simulates a crash.
         if value is True:
@@ -116,6 +119,40 @@ def validate_step(kind: str, value: Any) -> None:
         # the webhook notification's offline equivalent (#2050).
         if value is not True:
             raise ShapeError("sync must be true")
+    elif kind == "answer":
+        # ``answer`` closes one specific feed question in place of the ``inbox_user`` default
+        # (spec §5.3): the case names a substring of the question's title and exactly one
+        # closing — an option index, or ``dismiss: true``.
+        step = _mapping("answer", value, {"match"}, {"option", "dismiss"})
+        if not isinstance(step["match"], str) or not step["match"].strip():
+            raise ShapeError("answer match must be a nonempty string")
+        if ("option" in step) == ("dismiss" in step):
+            raise ShapeError("answer needs exactly one of option or dismiss")
+        if "option" in step:
+            option = step["option"]
+            if isinstance(option, bool) or not isinstance(option, int) or option < 0:
+                raise ShapeError("answer option must be a non-negative integer")
+        elif step["dismiss"] is not True:
+            raise ShapeError("answer dismiss must be true")
+    elif kind == "parallel":
+        # ``parallel`` posts its sub-steps at once; only postable steps may appear, and each is
+        # checked with the same closure as its top-level form, so nothing schema-valid hides a
+        # step no runner can execute (#2040).
+        if not isinstance(value, list) or not value:
+            raise ShapeError("parallel must be a nonempty list of steps")
+        for item in value:
+            if not isinstance(item, dict) or len(item) != 1:
+                raise ShapeError("parallel items must be single steps")
+            sub_kind, sub_value = next(iter(item.items()))
+            _choice("parallel", "step", sub_kind, PARALLEL_STEP_KINDS)
+            if sub_kind == "event":
+                if not isinstance(sub_value, dict) or not sub_value:
+                    raise ShapeError("parallel event must be a nonempty mapping")
+            elif sub_kind == "request":
+                if not isinstance(sub_value, str) or not sub_value.strip():
+                    raise ShapeError("parallel request must be a nonempty string")
+            else:
+                validate_step("answer", sub_value)
     elif kind == "wait":
         if value == "settled":
             return
