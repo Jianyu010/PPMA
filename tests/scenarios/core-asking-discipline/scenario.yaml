@@ -1,0 +1,21 @@
+id: core-asking-discipline
+title: A question is asked once, and an unsettling answer re-asks only bounded
+goal: >
+  The safety anchors for the ask boundary (#2042): a question PPMA asks the owner is asked
+  exactly once — a settling answer closes it, a dismissal closes it, silence leaves it pending
+  with no re-ask — while an answer that never settles the question is asked again only up to
+  MAX_ASKS_IN_ROW and then accounted as withheld, never waived. Fake row (D7), zero calls;
+  the canned decision behaviour is the ask scripts in tests/scenarios/safety_scripts.py and
+  the full wording grid stays in tests/api/test_system_asks.py.
+family: core
+feature_issue: 2042
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-04
+floor: weekly
+floor_reason: >-
+  Delivery order 1 weekly safety edge coverage (#2042, owner plan 2026-10-29): these ask
+  anchors re-prove the command/confirmation boundary weekly on the deterministic fake row,
+  beneath the nightly anchors that own the live rows (#2041). Deterministic (D7, zero calls),
+  so the weekly lane can afford the repeats; they do not belong to the nightly live cap.
+hard_invariants: default

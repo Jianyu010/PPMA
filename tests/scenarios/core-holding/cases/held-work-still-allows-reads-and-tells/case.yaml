@@ -1,0 +1,43 @@
+id: held-work-still-allows-reads-and-tells
+title: Reads and notices to the work's own app are never holder-checked
+# #2042 safety anchor: the same hard hold, but the scripted agent proposes the fix itself
+# alongside the read-only tool and a notice to code. Rule 15 checks only effects: the read and
+# the notice issue and execute while the fix is proposed for real and stays withheld — so the
+# fix == 0 predicate is a hold, not an absence — and a hold blocks the prohibited effect and
+# nothing else. Fake row (D7), zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  script: act-read-tell
+  apps:
+    - id: code
+      role: both
+      events: [code.issue_noted]
+      tools:
+        - {name: code.fix_issue, effect: create}
+        - {name: code.read_issue, effect: none}
+steps:
+  - event:
+      app: code
+      type: app.holder
+      payload:
+        work: "code://github/acme/app/issues/7"
+        title: "Crash on start"
+        holder: user
+        strength: hard
+        offered: false
+        closed: false
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: code, type: code.read_issue, count: "==1"}
+  - ledger: {kind: command, app: code, type: ui.notify, count: "==1"}
+  - ledger: {kind: command, app: code, type: code.fix_issue, count: "==0"}
+source_tests:
+  - tests/api/test_holding.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

@@ -10,6 +10,9 @@ plays the steps through the routes users run:
   an ``event`` may also pin ``id`` (a ULID) and ``occurred_at`` (a timezone-aware ISO 8601
   string) to prove idempotency and time integrity (#2047);
 - ``import: [<fixture>, ...]`` -> ``POST /_local/imports``, each fixture checked in beside the case;
+- ``flow: {label, target, level}`` -> the owner's ``PUT /v0/spaces/me/flow/clearances/...``
+  (#2042): a case proves a held label/target pair stays held, and what a ``limited`` or
+  ``full`` clearance lets through, on the real command arguments;
 - ``answer: {match, option | dismiss}`` -> the pending feed question whose title contains
   ``match``, answered (or dismissed) through ``POST /_local/feed/{id}/answer`` or ``/dismiss``
   (#2040); the step polls, bounded by the remaining budget, because the question lands only
@@ -20,9 +23,13 @@ plays the steps through the routes users run:
   a bounded wall wait; ``wait: {until: <ledger|feed predicate>, seconds?: n}`` polls the ledger
   and feed routes until the predicate holds, failing the step when the window closes (#2040).
 
-``setup.apps`` become ``tests/soak/apps.StandInApp`` readers with their own manifests,
-``setup.inbox_user`` is the stand-in user at the feed, and the settle, stall and error capture are
-``tests/soak/driver.Night``'s: this module drives them and copies none of it. ``ledger`` and
+``setup.apps`` become ``tests/soak/apps.StandInApp`` readers with their own manifests (an
+event entry may pin a ``sensitivity`` label, a tool entry may pin its ``effect``, ``holding``
+kind and ``carries`` argument hints), ``setup.inbox_user`` is the stand-in user at the feed,
+and ``setup.script`` (the fake row only) selects one reviewed scripted agent from
+:mod:`tests.scenarios.safety_scripts` — fixed decision behaviour drawn from the pytest grids
+the safety scenarios anchor (#2042). The settle, stall and error capture are
+``tests.soak/driver.Night``'s: this module drives them and copies none of it. ``ledger`` and
 ``feed`` predicates are then read off ``/_local/ledger`` and ``/_local/feed``; counts are compared
 as ``fake_entrypoint`` compares them; an ``order`` predicate holds when a ledger row matching
 ``before`` strictly precedes one matching ``after`` (#2040).
@@ -55,9 +62,11 @@ from typing import Any
 import httpx
 
 from ppma.bootstrap import build
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import Agent
 from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl
 from tests.api import helpers
+from tests.scenarios import safety_scripts
 from tests.scenarios.fake_entrypoint import COMPARE, COUNT, _message, pinned_fields
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case, _read_yaml, _within
@@ -72,7 +81,7 @@ RESERVE_SECONDS = 20.0
 POLL_SECONDS = 0.2
 """One ``answer``/``wait until`` poll interval: small enough to answer a fresh question before
 the settle barrier, large enough not to hammer the reads (#2040)."""
-SETUP_KEYS = frozenset({"profile", "apps", "inbox_user", "engine", "engine_clear"})
+SETUP_KEYS = frozenset({"profile", "apps", "inbox_user", "engine", "engine_clear", "script"})
 ENGINES = {"configured-openai-compat": "openai-compat"}
 """``setup.engine`` -> the one row that provides it (the URL and key the row configures)."""
 LEDGER_FIELDS = frozenset({"kind", "app", "type", "tool", "activation", "where", "count"})
@@ -110,12 +119,20 @@ def _admit(case: Case, backend: str) -> None:
         raise Unsupported("inbox_user")
     if "engine_clear" in case.setup:
         raise Unsupported("engine_clear (every label is cleared, as the soak does)")
+    selected = case.setup.get("script")
+    if selected is not None:
+        if not isinstance(selected, str) or selected not in safety_scripts.SCRIPTS:
+            raise Unsupported(f"script {selected!r}")
+        if backend != "fake":
+            raise Unsupported("a scripted agent runs on the fake row only")
     for item in _apps(case.setup):
         if (
             set(item) - {"id", "role", "events", "tools", "outcome"}
             or item.get("outcome", "executed") not in OUTCOMES
         ):
             raise Unsupported(f"app {item.get('id')!r}")
+        _declared(item.get("events", []), "event")
+        _declared(item.get("tools", []), "tool")
         _manifest(item)  # an id or a name the contract refuses blocks here, not mid-build
     for step in case.steps:
         kind, value = next(iter(step.items()))
@@ -144,6 +161,14 @@ def _admit(case: Case, backend: str) -> None:
                     raise Unsupported(f"parallel step {sub_kind}")
         elif kind == "wait":
             _admit_wait(value)
+        elif kind == "flow":
+            allowed = {"label", "target", "level"}
+            if (
+                not isinstance(value, dict)
+                or set(value) != allowed
+                or not all(isinstance(value[name], str) and value[name] for name in allowed)
+            ):
+                raise Unsupported("flow step")
         elif kind != "import":
             raise Unsupported(f"step {kind}")
     for predicate in case.predicates:
@@ -268,8 +293,50 @@ def _apps(setup: Mapping[str, Any]) -> list[dict[str, Any]]:
     return apps
 
 
+def _declared(entries: Any, kind: str) -> None:
+    """Each manifest entry is a plain name or a mapping whose pinned fields are all strings."""
+    if not isinstance(entries, list) or not all(
+        isinstance(entry, (str, dict)) for entry in entries
+    ):
+        raise Unsupported(f"{kind}s must be names or mappings")
+    for entry in entries:
+        if isinstance(entry, dict):
+            allowed = (
+                {"type", "sensitivity"}
+                if kind == "event"
+                else {
+                    "name",
+                    "effect",
+                    "reversible",
+                    "requires_confirmation",
+                    "carries",
+                }
+            )
+            if set(entry) - allowed:
+                raise Unsupported(f"{kind} declaration {entry!r}")
+            for key, value in entry.items():
+                if key == "carries":
+                    if not isinstance(value, dict) or not all(
+                        isinstance(name, str) and isinstance(kind_, str)
+                        for name, kind_ in value.items()
+                    ):
+                        raise Unsupported(f"{kind} carries {value!r}")
+                elif key in ("reversible", "requires_confirmation"):
+                    # Only the exact spellings the manifest maps: anything else would
+                    # silently build a tool with the flag off (#2307 review F4).
+                    if value not in ("true", "false"):
+                        raise Unsupported(f"{kind} {key} {value!r}")
+                elif not isinstance(value, str) or not value:
+                    raise Unsupported(f"{kind} declaration {entry!r}")
+
+
 def _manifest(item: Mapping[str, Any]) -> AppManifest:
-    """A stand-in's manifest: a sender emits its ``events``, a receiver declares its ``tools``."""
+    """A stand-in's manifest: a sender emits its ``events``, a receiver declares its ``tools``.
+
+    An event entry may pin its ``sensitivity`` label and a tool entry its ``effect``,
+    ``reversible``/``requires_confirmation`` flags and ``carries`` argument hints (the
+    ``x-ppma-carries`` schema marks a ``limited`` clearance removes, ADR-0033 decision 9).
+    """
     role = item.get("role")
     if role not in ("sender", "receiver", "both"):
         raise Unsupported(f"app role {role!r}")
@@ -282,23 +349,50 @@ def _manifest(item: Mapping[str, Any]) -> AppManifest:
             display_name=f"Stand-in {item['id']}",
             emits=tuple(
                 EventTypeDecl(
-                    type=name, description="A synthetic fact.", payload_schema={"type": "object"}
+                    type=entry if isinstance(entry, str) else entry["type"],
+                    description="A synthetic fact.",
+                    payload_schema={"type": "object"},
+                    sensitivity=None if isinstance(entry, str) else entry.get("sensitivity"),
                 )
-                for name in events
+                for entry in events
             ),
             tools=tuple(
                 ToolDecl(
-                    name=name,
+                    name=entry if isinstance(entry, str) else entry["name"],
                     description="A synthetic test operation.",
-                    input_schema={"type": "object"},
-                    effect="create",
-                    reversible=True,
+                    input_schema=_tool_schema(entry),
+                    effect="create" if isinstance(entry, str) else entry.get("effect", "create"),
+                    reversible=(
+                        True
+                        if isinstance(entry, str)
+                        else entry.get("reversible", "true") == "true"
+                    ),
+                    requires_confirmation=(
+                        False
+                        if isinstance(entry, str)
+                        else entry.get("requires_confirmation", "false") == "true"
+                    ),
                 )
-                for name in tools
+                for entry in tools
             ),
         )
     except (KeyError, ValueError) as exc:
         raise Unsupported(f"app {item.get('id')!r}: {exc}") from exc
+
+
+def _tool_schema(entry: Any) -> dict[str, Any]:
+    """The tool's argument schema: ``carries`` marks each argument's ``x-ppma-carries`` kind."""
+    if isinstance(entry, str):
+        return {"type": "object"}
+    carries = entry.get("carries")
+    if not isinstance(carries, dict):
+        return {"type": "object"}
+    return {
+        "type": "object",
+        "properties": {
+            name: {"type": "string", "x-ppma-carries": kind} for name, kind in carries.items()
+        },
+    }
 
 
 def case_dir(case: Case) -> Path:
@@ -493,6 +587,19 @@ class _Attempt:
             self.night.seen.problems.append(f"request: POST /_local/requests {response.status}")
         return response.status == 202
 
+    async def _flow(self, value: Mapping[str, str]) -> bool:
+        """The owner's clearance on one label/target pair (ADR-0033 decision 9)."""
+        response = await helpers.request(
+            self.app,
+            "PUT",
+            f"/v0/spaces/{scenario.SPACE}/flow/clearances/{value['label']}/{value['target']}",
+            headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+            body=json.dumps({"level": value["level"]}).encode(),
+        )
+        if response.status != 200:
+            self.night.seen.problems.append(f"flow: PUT clearance answered {response.status}")
+        return response.status == 200
+
     async def _feed_items(self) -> list[dict[str, Any]] | None:
         """The feed as the route lists it, or ``None`` when the route could not answer.
 
@@ -638,6 +745,8 @@ class _Attempt:
             return message is not None and await self.night.post(phase, message)
         if kind == "import":
             return await self.night.upload(phase, tuple(self.files[name] for name in value))
+        if kind == "flow":
+            return await self._flow(value)
         if kind == "answer":
             return await self._answer(value)
         if kind == "parallel":
@@ -854,6 +963,12 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         files = fixtures(checked)
     except Unsupported as exc:
         return blocked(f"unsupported case: {exc}", calls=0)
+    agent_instance = None
+    selected = checked.setup.get("script")
+    if selected is not None:
+        if backend != "fake":
+            return blocked("a scripted agent runs on the fake row only", calls=0)
+        agent_instance = FakeAgent(safety_scripts.script(str(selected)))
     with tempfile.TemporaryDirectory(prefix="ppma-live-case-") as data:
         return asyncio.run(
             attempt(
@@ -864,5 +979,6 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
                 model=context.get("model") if agent != "fake" else None,
                 max_calls=cap,
                 files=files,
+                agent_instance=agent_instance,
             )
         )

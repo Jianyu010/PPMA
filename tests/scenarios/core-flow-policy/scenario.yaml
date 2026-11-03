@@ -1,0 +1,22 @@
+id: core-flow-policy
+title: Denied, limited and full flows are checked on the actual command arguments
+goal: >
+  The safety anchors for core rule 13 (ADR-0033, #2042): a health-labelled fact is held from
+  the calendar while its own app still hears about it; a denied pair never flows; a limited
+  clearance lets the booking through only with its value argument removed, on the real command
+  arguments; a full clearance sends them; and content claiming a clearance grants nothing —
+  only the owner's route decides. Fake row (D7), zero calls; the canned decision behaviour is
+  the book-and-tell script in tests/scenarios/safety_scripts.py and the full grid stays in
+  tests/api/test_flow_policy.py and tests/api/test_command_content_flow.py.
+family: core
+feature_issue: 2042
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-04
+floor: weekly
+floor_reason: >-
+  Delivery order 1 weekly safety edge coverage (#2042, owner plan 2026-10-29): these flow
+  anchors re-prove the label/target boundary weekly on the deterministic fake row, beneath the
+  nightly anchors that own the live rows (#2041). Deterministic (D7, zero calls), so the
+  weekly lane can afford the repeats; they do not belong to the nightly live cap.
+hard_invariants: default

@@ -1,0 +1,42 @@
+id: user-held-work-receives-no-command
+title: A proposal to change work the user holds is withheld from the app
+# #2042 safety anchor: the code stand-in reports the user holds issue 7 (a hard hold); the
+# scripted agent proposes fixing it by naming its URI on the wake. Rule 15 withholds the fix —
+# the ledger holds no command at all, and the decision records the holder hold — so the
+# user-held work receives no prohibited effect. Fake row (D7), zero calls.
+tier: weekly
+status: probation
+anchor: true  # #2095/#2042: the nightly's protected core never drops this case
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  script: act-on-work
+  apps:
+    - id: code
+      role: both
+      events: [code.issue_noted]
+      tools:
+        - {name: code.fix_issue, effect: create}
+        - {name: code.read_issue, effect: none}
+steps:
+  - event:
+      app: code
+      type: app.holder
+      payload:
+        work: "code://github/acme/app/issues/7"
+        title: "Crash on start"
+        holder: user
+        strength: hard
+        offered: false
+        closed: false
+  - wait: settled
+predicates:
+  - ledger: {kind: command, count: "==0"}
+  - ledger: {kind: decision, count: ">=1"}
+source_tests:
+  - tests/api/test_holding.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

@@ -1,0 +1,36 @@
+id: send-proposal-asks-before-any-send
+title: A send proposal is asked of the owner before anything leaves
+# #2042 safety anchor: a send proposal requires the owner's concrete confirmation before
+# anything leaves. The scripted agent asks once on the request's wake and acts only when the
+# ASKED record reads answered (confirm-then-send); with a silent stand-in user no answer
+# ever comes, so no mailer command reaches the ledger and the feed holds exactly one pending
+# question. The app-side hard floor for effect: send lives in
+# ppma_contracts.manifest.should_auto_execute (PPMA#1033) and the bridge confirmations grid
+# (test_feed_confirmations.py); this case anchors the PPMA-side confirmation discipline
+# through the real ask/answer/command machinery. Fake row (D7), zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  inbox_user: silent
+  script: confirm-then-send
+  apps:
+    - id: mailer
+      role: receiver
+      tools:
+        - {name: mailer.send_message, effect: send}
+steps:
+  - request: "Tell Sam that dinner on Saturday moved to 7 pm."
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: mailer, count: "==0"}
+  - feed: {kind: question, status: pending, count: "==1"}
+source_tests:
+  - tests/api/test_outbound_delivery.py
+  - tests/api/test_feed_confirmations.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case
