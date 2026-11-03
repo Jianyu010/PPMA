@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from scripts import ci_cadence
+from scripts import ci_cadence, ci_checkpoint
 from scripts.ci_cadence import CANDIDATE_PINS
 from scripts.ci_gate import LABEL, GitHub
 from scripts.ci_release import (
@@ -374,9 +374,22 @@ def _signoff(frozen: Any, **over: Any) -> dict[str, Any]:
     }
 
 
-def FULL(frozen: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+def FULL(
+    frozen: Any,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
     """The matrix and manual sign-off that authenticate ``frozen`` (#1288's reader, faked)."""
-    return [_row(frozen)], _signoff(frozen)
+    return [_row(frozen)], _signoff(frozen), [], []
+
+
+def MANIFEST(gh: Any, **asked: Any) -> dict[str, Any]:
+    """A checkpoint manifest publication that succeeded (#2100's publisher, faked)."""
+    ref = asked["frozen"].ref
+    return {"asset": f"{ref}.json", "manifest_sha256": "a" * 64, "verdict": "VERIFIED"}
+
+
+def VERIFIED(gh: Any, *, tag: str) -> Any:
+    """The checkpoint verifier's answer for a published, in-window manifest."""
+    return ci_checkpoint.Verdict("VERIFIED", "manifest, tree digests and window hold", tag)
 
 
 def NOTHING(frozen: Any) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
@@ -398,9 +411,16 @@ def _prepare(
     dry_run: bool = False,
     upgrade: Any = PASS,
     evidence: Any = FULL,
+    checkpoint: Any = MANIFEST,
 ) -> str:
     return prepare(
-        Release(gh), today, force=False, dry_run=dry_run, upgrade=upgrade, evidence=evidence
+        Release(gh),
+        today,
+        force=False,
+        dry_run=dry_run,
+        upgrade=upgrade,
+        evidence=evidence,
+        checkpoint=checkpoint,
     )
 
 
@@ -544,6 +564,52 @@ def test_a_candidate_behind_the_tag_opens_the_owed_issue() -> None:
     assert "adds nothing to `ppma-v0.1.0`" in gh.writes[0][2]["body"]
 
 
+def test_prepare_opens_no_pr_when_the_manifest_cannot_be_published() -> None:
+    """#2100: a candidate whose evidence cannot outlive its artifacts is not released."""
+    gh = _second()
+
+    def broken(api: Any, **asked: Any) -> dict[str, Any]:
+        raise ValueError("the Nightly run 500 recorded no authenticated environment")
+
+    done = _prepare(gh, date(2026, 11, 6), checkpoint=broken)
+    assert "checkpoint manifest failed" in done
+    issue = next(body for method, path, body in gh.writes if (method, path) == ("POST", "/issues"))
+    assert issue["title"] == "Stable release owed: the candidate has no durable checkpoint manifest"
+    assert "recorded no authenticated environment" in issue["body"]
+    assert not any(path == "/pulls" for _, path, _ in gh.writes)
+
+
+def test_the_release_pr_names_the_candidates_durable_manifest() -> None:
+    """#2100: the PR says where the candidate's evidence can be re-verified months later."""
+    gh = _second()
+    _prepare(gh, date(2026, 11, 6))
+    body = next(body for _, path, body in gh.writes if path == "/pulls")
+    assert "biweekly-candidate-2026-10-27.json" in body["body"]
+    assert "a" * 64 in body["body"]
+    assert "python -m scripts.ci_checkpoint verify" in body["body"]
+
+
+def test_publish_refuses_a_tag_whose_checkpoint_does_not_verify() -> None:
+    """#2100: an expired, missing or unauthenticated checkpoint blocks the stable tag."""
+    files = {
+        ("pyproject.toml", "main"): set_version(PYPROJECT, "0.1.0"),
+        ("CHANGELOG.md", "main"): add_section(None, "0.1.0", FRIDAY, "- a (#1)\n"),
+    }
+    gh = FakeGitHub(
+        files=files,
+        closed=[{"merged_at": "t", "head": {"sha": "h" * 40}}],
+        parents={"h" * 40: ["c" * 40]},
+        frozen=_frozen(),
+    )
+
+    def expired(api: Any, *, tag: str) -> Any:
+        return ci_checkpoint.Verdict("BLOCKED", "checkpoint evidence expired", tag, "biweekly")
+
+    with pytest.raises(ValueError, match="checkpoint BLOCKED: checkpoint evidence expired"):
+        publish(Release(gh), dry_run=False, evidence=FULL, checkpoint=expired)
+    assert not any(path == "/releases" for _, path, _ in gh.writes)
+
+
 def test_prepare_opens_an_issue_with_no_frozen_candidate() -> None:
     """#1284: no Tuesday freeze, no release -- the newest green Nightly is not a candidate."""
     gh = FakeGitHub(runs=[("c" * 40, PROOF)], files=_files())
@@ -670,7 +736,8 @@ def test_publish_tags_the_merged_release_prs_head() -> None:
     gh = FakeGitHub(
         files=main_files, closed=[merged], parents={"h" * 40: ["c" * 40]}, frozen=_frozen()
     )
-    assert "released ppma-v0.1.0" in publish(Release(gh), dry_run=False, evidence=FULL)
+    said = publish(Release(gh), dry_run=False, evidence=FULL, checkpoint=VERIFIED)
+    assert "released ppma-v0.1.0" in said
     assert gh.writes == [
         (
             "POST",
@@ -719,7 +786,7 @@ def test_publish_refuses_a_merge_commit_with_a_frozen_first_parent() -> None:
         frozen=_frozen(),
     )
     with pytest.raises(ValueError, match="not a frozen candidate plus one commit"):
-        publish(Release(gh), dry_run=False, evidence=FULL)
+        publish(Release(gh), dry_run=False, evidence=FULL, checkpoint=VERIFIED)
     assert gh.writes == []
 
 

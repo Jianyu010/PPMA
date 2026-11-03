@@ -644,8 +644,18 @@ answers `VERIFIED`, `STALE` (the tag names another commit, or the manifest, case
 fixtures changed under it) or `BLOCKED` (missing tag or manifest, malformed manifest, an artifact
 whose provenance was never authenticated, a non-PASS checkpoint, or an expired window, which names
 the tier and the date it ended). A missing manifest is a distinct `BLOCKED (missing manifest)`. The
-verifier never writes and never fetches; until #1283's policy is approved it is report-only and the
-release path is unchanged.
+verifier never writes and never fetches.
+
+Each tier's own lane publishes the manifest and the release path reads it back. The Weekly
+observer publishes `weekly-YYYY-MM-DD` from the decision it already authenticated;
+`scripts.ci_release prepare` publishes `biweekly-candidate-YYYY-MM-DD` from the frozen candidate's
+canonical annotation, the release evidence it just authenticated (matrix rows and manual
+sign-off) and the runner-environment digest its proving Nightly recorded, before it opens the
+release PR — a candidate whose manifest cannot be built is not released at all, and the owed
+issue names why. `scripts.ci_release publish` re-verifies the candidate's published manifest
+offline against the tag's own tree before it tags: a checkpoint that is `BLOCKED` or `STALE` —
+missing, expired, or built from artifacts whose provenance was never authenticated — refuses the
+stable tag, since a tag cannot be taken back.
 
 **The baseline key names the model, not the provider's label for it.** A configured model name
 (`SOAK_MODEL`, `PPMA_LLM_MODEL`) can answer with different weights after a gateway change with no

@@ -1718,7 +1718,7 @@ jobs:
     needs: [check, soak, live, missions-fake, preflight]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # main's code only (#342)
-    timeout-minutes: 16 # twelve-minute fetch, two-minute tagging, plus runner setup
+    timeout-minutes: 22 # eighteen-minute fetch, two-minute tagging, plus runner setup
     continue-on-error: true
     concurrency:
       group: nightly-tag
@@ -1728,19 +1728,22 @@ jobs:
       contents: write # the tag and its prerelease
     steps:
       - name: Fetch main's tag scripts (contents API, not git)
-        timeout-minutes: 12 # nine files; retries can take about 66 s each
+        timeout-minutes: 18 # fifteen files; retries can take about 66 s each
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/tag/scripts"
-          # ci_release imports the cadence reader that names a release's candidate (#1284) and the
-          # evidence reader that binds its artifacts (#1288); that one imports the matrix reader,
-          # whose module-level try imports the capability probe. Every module the entry point loads
-          # must be here, or the import fails before any tag exists (#2168).
+          # ci_release imports the cadence reader that names a release's candidate (#1284), the
+          # evidence reader that binds its artifacts (#1288) and the checkpoint manifest it
+          # publishes before tagging (#2100); the evidence reader imports the matrix reader, whose
+          # module-level try imports the capability probe. Every module the entry point loads must
+          # be here, or the import fails before any tag exists (#2168).
           for f in ci_gate.py ci_release.py ci_upgrade.py ci_nightly_tag.py \
             ci_cadence.py ci_cadence_refs.py ci_release_evidence.py ci_release_matrix.py \
-            ci_capability_probe.py; do
+            ci_capability_probe.py ci_release_checkpoint.py ci_checkpoint.py \
+            ci_checkpoint_manifest.py ci_cadence_actions.py ci_cadence_audit.py \
+            ci_weekly_proof.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/tag/scripts/$f" \
