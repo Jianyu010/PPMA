@@ -35,7 +35,7 @@ between them can duplicate or lose an effect.
 | I1 | Missions propose, never commit; one commit authority | L6, L4 | import-linter contract; `tests/api/test_missions_integration_loop.py` |
 | I2 | The record is Core state; Missions keeps only a cache and run-local scratch | L0, L1, L3 | `test_models`, `test_mission_messages`, `test_task_manager` |
 | I3 | A receipt is not the effect (`recorded`/`received`/`committed`/`rejected`) | L1, L2, L3 | `test_mission_messages`, `test_protocol`, `test_protocol_inbox` |
-| I4 | Lifecycle and execution condition are orthogonal; a timeout is never a pause | L0, L4, L5 | `test_lifecycle`, `mission pause-then-resume` |
+| I4 | Lifecycle and execution condition are orthogonal; a timeout is never a pause | L1, L4, L5 | `test_mission_messages` (status/control), `mission pause-then-resume` |
 | I5 | Only a verified stop reaches `paused`; `unknown` blocks a new start | L0, L3, L4, L5 | `test_lifecycle`, `test_task_manager`, `mission pause-then-resume` |
 | I6 | A completion report is not acceptance | L0, L1 | `test_lifecycle`, `test_mission_messages` |
 | I7 | Terminal lifecycles are absorbing and idempotent | L0, L1 | `test_lifecycle`, `test_mission_messages` |
@@ -77,12 +77,14 @@ spec says so explicitly for revocation (§6.6).
 
 1. **Table, then completeness check.** Each state machine keeps an explicit expected table plus a
    test that the table covers every input. `test_matrix_is_complete` and
-   `test_full_lifecycle_action_matrix` check the table itself over 8 lifecycles x 11 actions at one
-   canonical execution condition per lifecycle (88 cells). The full enumeration over all 7
-   execution conditions (616 cells) is done by two property tests:
+   `test_full_lifecycle_action_matrix` check the table itself over 8 lifecycles x 8 actions at one
+   canonical execution condition per lifecycle (64 cells). The full enumeration over all 7
+   execution conditions (448 cells) is done by two property tests:
    `test_l13_no_action_completes_a_task_except_deliverable_acceptance` (only acceptance reaches
    `completed`) and `test_applying_an_action_twice_never_moves_the_pair_again` (replay safety). A
-   new action without a table change fails the completeness test.
+   new action without a table change fails the completeness test. Observations and timeouts are
+   status evidence, not actions, so their L02/L04 guards are proven by
+   `test_mission_messages`'s status/control cases rather than by this table.
 2. **Properties over examples where the property is the contract.** Refusal echoes the input pair
    and clears every flag; a second identical action never moves the pair again; only
    `DELIVERABLE_ACCEPTED` reaches `completed` (over every input).
@@ -106,8 +108,8 @@ new cases added with this document or still open.
 | Group | Scope | State |
 |---|---|---|
 | G1 envelope and payloads | P01 round-trips, P02 shape refusals, P03 version/type, no payload echo, retryable table | implemented |
-| G2 lifecycle | full matrix, refusal echo, L01-L04/L12/L13, `possibly_live` | implemented |
-| G2b replay safety | applying one action twice never moves the pair (616 cells) | implemented |
+| G2 lifecycle | full matrix, refusal echo, L01/L03/L12/L13, `possibly_live`; the L02/L04 guards live in the status/control handling cases | implemented |
+| G2b replay safety | applying one action twice never moves the pair (448 cells) | implemented |
 | G3 records | schema version, unknown fields fail loudly, key routing | implemented |
 | G4 Core handling | 80+ cases across status, control, input, route, report, decision request | implemented |
 | G4b commit seam | a lost commit writes nothing and returns a transport failure; the retry commits once; a second delivery arriving mid-commit waits outside it and is answered from the receipt | implemented |

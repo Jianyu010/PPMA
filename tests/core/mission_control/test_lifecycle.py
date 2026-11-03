@@ -1,10 +1,16 @@
 """Acceptance tests for mission lifecycle transitions (handoff doc §13.1, §13.2, §17).
 
-Every handoff acceptance row is covered by a named test: L01 (a start/resume needs a confirmed
-stop), L02 (nothing resurrects paused/pausing/terminal), L03 (pause → pausing, only a verified
-stop → paused), L04 (an unconfirmed stop never pauses), L12 (revoke is terminal, retires routes,
-releases only an ended execution's locks and is idempotent), L13 (``completed`` only via
-DELIVERABLE_ACCEPTED, and only for an execution that has ended, #1519).
+Every handoff acceptance row still reachable through an action is covered by a named test: L01 (a
+start/resume needs a confirmed stop), L03 (pause → pausing, only a verified stop → paused), L12
+(revoke is terminal, retires routes, releases only an ended execution's locks and is idempotent),
+L13 (``completed`` only via DELIVERABLE_ACCEPTED, and only for an execution that has ended,
+#1519).
+
+L02 (nothing resurrects a settled task) and L04 (an unconfirmed stop never pauses) are no longer
+actions: a status report is evidence, and the protocol path records it without asking this module
+for a transition (§13.2, #1519). Their guards are tested where they live now — the status/control
+handling cases in ``tests/core/facade`` — so the removed observation and timeout actions are not
+tested here.
 
 The full ``(lifecycle x action)`` matrix is asserted against an explicit table built here, and
 every refused step is checked to echo its input pair with all effect flags cleared.
@@ -46,15 +52,12 @@ _CANONICAL: dict[TaskLifecycle, ExecutionCondition | None] = {
 
 _EXPECTED: dict[TaskLifecycle, tuple[tuple[bool, bool], ...]] = {
     # Expected (accepted, changed) per lifecycle, in _ACTIONS order:
-    # start, running, waiting, pause, stop_confirmed, stop_unconfirmed, resume, revoke,
-    # execution_completed, deliverable_accepted, failure_accepted.
+    # start, pause, stop_confirmed, resume, revoke, execution_completed, deliverable_accepted,
+    # failure_accepted.
     TaskLifecycle.READY: (
         (True, True),  # start: never started, nothing to stop first
-        (False, False),  # running report: execution was never started
-        (False, False),  # waiting report
         (True, True),  # pause: nothing to stop, goes straight to paused
         (True, True),  # stop confirmed before a start: the task failed
-        (True, True),  # stop unconfirmed: None -> unknown
         (True, True),  # resume behaves like start
         (True, True),  # revoke
         (False, False),  # execution completed: nothing completed
@@ -63,11 +66,8 @@ _EXPECTED: dict[TaskLifecycle, tuple[tuple[bool, bool], ...]] = {
     ),
     TaskLifecycle.RUNNING: (
         (False, False),  # start: already possibly live
-        (True, True),  # running report
-        (True, True),  # waiting report
         (True, True),  # pause commits pausing
         (True, True),  # stop confirmed with no pause: unexpected death
-        (True, True),  # stop unconfirmed: running -> unknown
         (True, False),  # resume: already there
         (True, True),  # revoke
         (True, True),  # execution completed: waits for acceptance
@@ -76,11 +76,8 @@ _EXPECTED: dict[TaskLifecycle, tuple[tuple[bool, bool], ...]] = {
     ),
     TaskLifecycle.WAITING: (
         (False, False),  # start: possibly live
-        (True, True),  # running report
-        (True, True),  # waiting report
         (True, True),  # pause commits pausing
         (True, True),  # unexpected death
-        (True, True),  # waiting -> unknown
         (True, False),  # resume: already there
         (True, True),  # revoke
         (True, True),  # execution completed
@@ -89,11 +86,8 @@ _EXPECTED: dict[TaskLifecycle, tuple[tuple[bool, bool], ...]] = {
     ),
     TaskLifecycle.PAUSING: (
         (False, False),  # start: pausing never starts
-        (True, False),  # running report: observed, lifecycle stays pausing
-        (True, True),  # waiting report: condition moved, lifecycle stays pausing
         (True, False),  # pause: already pausing
         (True, True),  # the verified stop reaches paused
-        (True, True),  # timeout: stays pausing, condition -> unknown
         (False, False),  # resume during pausing
         (True, True),  # revoke
         (True, True),  # execution completed during pausing reaches paused
@@ -102,11 +96,8 @@ _EXPECTED: dict[TaskLifecycle, tuple[tuple[bool, bool], ...]] = {
     ),
     TaskLifecycle.PAUSED: (
         (True, True),  # start: confirmed stopped, so start is lawful
-        (False, False),  # a late running report never resurrects a paused task
-        (False, False),  # a late waiting report
         (True, False),  # pause: already paused
         (True, False),  # stop confirmed: execution is already stopped
-        (True, True),  # stop unconfirmed: stopped -> unknown
         (True, True),  # resume: confirmed stopped, so resume is lawful
         (True, True),  # revoke
         (False, False),  # execution completed: a paused task did not complete
@@ -115,11 +106,8 @@ _EXPECTED: dict[TaskLifecycle, tuple[tuple[bool, bool], ...]] = {
     ),
     TaskLifecycle.REVOKED: (
         (False, False),  # start after revoke
-        (False, False),  # running report after revoke
-        (False, False),  # waiting report after revoke
         (False, False),  # pause after revoke
         (False, False),  # stop confirmed after revoke
-        (True, True),  # stop unconfirmed: always accepted, stopped -> unknown
         (False, False),  # resume after revoke
         (True, False),  # revoke is idempotent
         (False, False),  # execution completed after revoke
@@ -131,9 +119,6 @@ _EXPECTED: dict[TaskLifecycle, tuple[tuple[bool, bool], ...]] = {
         (False, False),
         (False, False),
         (False, False),
-        (False, False),
-        (True, True),
-        (False, False),
         (True, False),
         (False, False),
         (True, False),
@@ -143,9 +128,6 @@ _EXPECTED: dict[TaskLifecycle, tuple[tuple[bool, bool], ...]] = {
         (False, False),
         (False, False),
         (False, False),
-        (False, False),
-        (False, False),
-        (True, True),
         (False, False),
         (True, False),
         (False, False),
@@ -166,8 +148,6 @@ _STEP_FIELDS: tuple[str, ...] = (
     "lifecycle",
     "execution",
     "reason",
-    "accept_new_input",
-    "retain_pending",
     "release_locks",
     "retire_routes",
 )
@@ -175,9 +155,7 @@ _STEP_FIELDS: tuple[str, ...] = (
 
 def _no_effect_flags(step: LifecycleStep) -> bool:
     """Whether every effect flag on ``step`` is clear."""
-    return not (
-        step.accept_new_input or step.retain_pending or step.release_locks or step.retire_routes
-    )
+    return not (step.release_locks or step.retire_routes)
 
 
 def _assert_refused(
@@ -202,11 +180,8 @@ def test_action_members_and_values_are_stable() -> None:
     """The public action names and wire values are the handoff contract."""
     assert tuple((action.name, action.value) for action in LifecycleAction) == (
         ("START", "start"),
-        ("RUNNING", "running"),
-        ("WAITING", "waiting"),
         ("PAUSE", "pause"),
         ("STOP_CONFIRMED", "stop_confirmed"),
-        ("STOP_UNCONFIRMED", "stop_unconfirmed"),
         ("RESUME", "resume"),
         ("REVOKE", "revoke"),
         ("EXECUTION_COMPLETED", "execution_completed"),
@@ -282,8 +257,6 @@ def test_l01_start_needs_a_confirmed_stop(
     assert step.changed is True
     assert step.lifecycle is TaskLifecycle.RUNNING
     assert step.execution is ExecutionCondition.STARTING
-    assert step.accept_new_input is False
-    assert step.retain_pending is True
     assert step.release_locks is False
     assert step.retire_routes is False
 
@@ -324,49 +297,13 @@ def test_l01_resume_needs_a_confirmed_stop(
     assert step.changed is True
     assert step.lifecycle is TaskLifecycle.RUNNING
     assert step.execution is ExecutionCondition.STARTING
-    assert step.accept_new_input is False
-    assert step.retain_pending is True
 
 
-# ------------------------------------------------------------------ L02
+# ------------------------------------------------------------------ L03
 
 
-@pytest.mark.parametrize(
-    "action",
-    [LifecycleAction.RUNNING, LifecycleAction.WAITING, LifecycleAction.EXECUTION_COMPLETED],
-)
-@pytest.mark.parametrize("lifecycle", _TERMINAL_LIFECYCLES)
-def test_l02_terminal_tasks_never_resurrect(
-    lifecycle: TaskLifecycle, action: LifecycleAction
-) -> None:
-    """L02: a late report or completion never resurrects a terminal task."""
-    step = next_step(lifecycle, ExecutionCondition.STOPPED, action)
-    _assert_refused(step, lifecycle, ExecutionCondition.STOPPED)
-
-
-@pytest.mark.parametrize(
-    "action",
-    [LifecycleAction.RUNNING, LifecycleAction.WAITING, LifecycleAction.EXECUTION_COMPLETED],
-)
-def test_l02_paused_tasks_never_resurrect(action: LifecycleAction) -> None:
-    """L02: a paused task accepts no observation and is not completed by a late report."""
-    step = next_step(TaskLifecycle.PAUSED, ExecutionCondition.STOPPED, action)
-    _assert_refused(step, TaskLifecycle.PAUSED, ExecutionCondition.STOPPED)
-
-
-@pytest.mark.parametrize("action", [LifecycleAction.RUNNING, LifecycleAction.WAITING])
-def test_l02_pausing_observation_stays_pausing(action: LifecycleAction) -> None:
-    """L02/L03: while pausing an observation is recorded but never cancels the pause."""
-    step = next_step(TaskLifecycle.PAUSING, ExecutionCondition.RUNNING, action)
-    assert step.accepted is True
-    assert step.lifecycle is TaskLifecycle.PAUSING
-    assert step.execution is ExecutionCondition(action.value)
-    assert step.accept_new_input is False
-    assert step.changed is (action is LifecycleAction.WAITING)
-
-
-def test_l02_pausing_completion_reaches_paused_not_completed() -> None:
-    """L02/L13: a completion during pausing lands in paused, never in completed."""
+def test_l13_completion_during_pausing_reaches_paused_not_completed() -> None:
+    """L13: a completion during pausing lands in paused, never in completed."""
     step = next_step(
         TaskLifecycle.PAUSING, ExecutionCondition.RUNNING, LifecycleAction.EXECUTION_COMPLETED
     )
@@ -375,10 +312,6 @@ def test_l02_pausing_completion_reaches_paused_not_completed() -> None:
     assert step.lifecycle is TaskLifecycle.PAUSED
     assert step.execution is ExecutionCondition.STOPPED
     assert step.release_locks is True
-    assert step.retain_pending is True
-
-
-# ------------------------------------------------------------------ L03
 
 
 @pytest.mark.parametrize(
@@ -398,8 +331,6 @@ def test_l03_pause_commits_to_pausing(
     assert step.changed is True
     assert step.lifecycle is TaskLifecycle.PAUSING
     assert step.execution is execution
-    assert step.accept_new_input is False
-    assert step.retain_pending is True
     assert step.release_locks is False
     assert step.retire_routes is False
 
@@ -412,15 +343,8 @@ def test_l03_only_a_verified_stop_reaches_paused() -> None:
     assert (step.accepted, step.changed) == (True, True)
     assert step.lifecycle is TaskLifecycle.PAUSED
     assert step.execution is ExecutionCondition.STOPPED
-    assert step.retain_pending is True
     assert step.release_locks is True
     assert step.retire_routes is False
-    assert (
-        next_step(
-            TaskLifecycle.PAUSING, ExecutionCondition.RUNNING, LifecycleAction.RUNNING
-        ).lifecycle
-        is TaskLifecycle.PAUSING
-    )
     assert (
         next_step(
             TaskLifecycle.PAUSING, ExecutionCondition.RUNNING, LifecycleAction.PAUSE
@@ -435,7 +359,6 @@ def test_l03_pause_with_nothing_to_stop_is_directly_paused() -> None:
     assert (never_started.accepted, never_started.changed) == (True, True)
     assert never_started.lifecycle is TaskLifecycle.PAUSED
     assert never_started.execution is None
-    assert never_started.retain_pending is True
 
     already_dead = next_step(
         TaskLifecycle.RUNNING, ExecutionCondition.STOPPED, LifecycleAction.PAUSE
@@ -493,7 +416,7 @@ def test_l03_pause_on_terminal_is_refused(lifecycle: TaskLifecycle) -> None:
 
 
 def test_l03_stop_confirmed_without_a_pause_fails_the_task() -> None:
-    """L03/L04: an unexpected death fails the task and releases its locks."""
+    """L03: an unexpected death fails the task and releases its locks."""
     for lifecycle, execution in (
         (TaskLifecycle.RUNNING, ExecutionCondition.RUNNING),
         (TaskLifecycle.WAITING, ExecutionCondition.WAITING),
@@ -504,7 +427,6 @@ def test_l03_stop_confirmed_without_a_pause_fails_the_task() -> None:
         assert step.lifecycle is TaskLifecycle.FAILED
         assert step.execution is ExecutionCondition.STOPPED
         assert step.release_locks is True
-        assert step.retain_pending is False
 
 
 def test_l03_stop_confirmed_before_a_start_fails_the_task() -> None:
@@ -534,43 +456,6 @@ def test_l03_stop_confirmed_on_a_paused_task_only_moves_the_condition() -> None:
     assert moved.release_locks is True
 
 
-# ------------------------------------------------------------------ L04
-
-
-@pytest.mark.parametrize("lifecycle", tuple(TaskLifecycle))
-@pytest.mark.parametrize("execution", tuple(ExecutionCondition))
-def test_l04_stop_unconfirmed_never_pauses(
-    lifecycle: TaskLifecycle, execution: ExecutionCondition
-) -> None:
-    """L04: a timeout is not a stop: the lifecycle is held and never becomes paused."""
-    step = next_step(lifecycle, execution, LifecycleAction.STOP_UNCONFIRMED)
-    assert step.accepted is True
-    assert step.lifecycle is lifecycle
-    assert step.execution is ExecutionCondition.UNKNOWN
-    assert step.changed is (execution is not ExecutionCondition.UNKNOWN)
-    assert _no_effect_flags(step)
-
-
-def test_l04_timeout_during_pausing_stays_pausing() -> None:
-    """L04: a pause whose stop times out stays ``pausing``, not ``paused``."""
-    step = next_step(
-        TaskLifecycle.PAUSING, ExecutionCondition.RUNNING, LifecycleAction.STOP_UNCONFIRMED
-    )
-    assert step.accepted is True
-    assert step.changed is True
-    assert step.lifecycle is TaskLifecycle.PAUSING
-    assert step.execution is ExecutionCondition.UNKNOWN
-
-
-def test_l04_timeout_on_a_running_task_stays_running() -> None:
-    """L04: the timeout only marks the condition unknown; the task is still running."""
-    step = next_step(
-        TaskLifecycle.RUNNING, ExecutionCondition.RUNNING, LifecycleAction.STOP_UNCONFIRMED
-    )
-    assert step.lifecycle is TaskLifecycle.RUNNING
-    assert step.execution is ExecutionCondition.UNKNOWN
-
-
 # ------------------------------------------------------------------ L12
 
 
@@ -597,8 +482,6 @@ def test_l12_revoke_is_terminal_and_retires_routes(
     step = next_step(lifecycle, execution, LifecycleAction.REVOKE)
     assert (step.accepted, step.changed) == (True, True)
     assert step.lifecycle is TaskLifecycle.REVOKED
-    assert step.accept_new_input is False
-    assert step.retain_pending is False
     assert step.release_locks is releases
     assert step.retire_routes is True
 
@@ -658,8 +541,6 @@ def test_l12_repeated_revoke_never_moves_the_pair_or_releases_without_evidence(
     assert step.execution is execution
     assert step.release_locks is releases
     assert step.retire_routes is False
-    assert step.accept_new_input is False
-    assert step.retain_pending is False
 
 
 @pytest.mark.parametrize("lifecycle", _TERMINAL_LIFECYCLES)
@@ -691,7 +572,6 @@ def test_l13_execution_completion_is_not_acceptance() -> None:
         assert (step.accepted, step.changed) == (True, True)
         assert step.lifecycle is TaskLifecycle.WAITING
         assert step.execution is ExecutionCondition.STOPPED
-        assert step.retain_pending is True
         assert step.retire_routes is False
 
 
@@ -751,8 +631,6 @@ def test_l13_deliverable_acceptance_completes_a_waiting_task() -> None:
     assert (step.accepted, step.changed) == (True, True)
     assert step.lifecycle is TaskLifecycle.COMPLETED
     assert step.execution is ExecutionCondition.STOPPED
-    assert step.accept_new_input is False
-    assert step.retain_pending is False
     assert step.release_locks is True
     assert step.retire_routes is True
 
@@ -804,7 +682,6 @@ def test_l13_failure_acceptance_fails_a_task() -> None:
     assert (step.accepted, step.changed) == (True, True)
     assert step.lifecycle is TaskLifecycle.FAILED
     assert step.execution is ExecutionCondition.FAILED
-    assert step.retain_pending is False
     assert step.release_locks is True
     assert step.retire_routes is True
 
@@ -906,11 +783,6 @@ def test_full_lifecycle_action_matrix(lifecycle: TaskLifecycle, action: Lifecycl
         return
     assert step.lifecycle in set(TaskLifecycle)
     assert step.execution is None or step.execution in set(ExecutionCondition)
-    # New input is permitted only for a live running/waiting task.
-    assert step.accept_new_input is False or step.lifecycle in (
-        TaskLifecycle.RUNNING,
-        TaskLifecycle.WAITING,
-    )
 
 
 # ------------------------------------------------------------------ replay safety
