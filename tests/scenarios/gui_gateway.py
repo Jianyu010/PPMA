@@ -67,10 +67,22 @@ def _loopback_only(base_url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The product's probe refuses redirects: a 3xx is a failing test, not a next hop."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+# One process-wide opener: never follow a redirect, so a loopback 3xx cannot turn the
+# double into an egress path to an arbitrary host.
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _models_contain(base_url: str, model: str) -> tuple[bool, str | None]:
     """One bounded GET of the OpenAI-compatible models list, the product's own probe shape."""
     try:
-        with urllib.request.urlopen(
+        with _OPENER.open(
             urllib.request.Request(f"{base_url}/models", headers={"Accept": "application/json"}),
             timeout=_MODELS_TIMEOUT,
         ) as response:
@@ -158,22 +170,30 @@ class _Settings:
             return self._view(slot)
 
     def test(self, slot: str) -> dict[str, Any]:
+        # Copy the slot under the lock, probe with it released (the GET can take the whole
+        # timeout; readers must not queue behind the network), then store under the lock,
+        # keeping what a concurrent save may have written (#2302 F12).
         with self._lock:
             saved = dict(self._slots[slot])
-            if saved["kind"] is None:
+            revision = self._revision
+        if saved["kind"] is None:
+            with self._lock:
                 return self._view(slot)
-            status, detail = self._probe(saved)
-            self._slots[slot]["status"] = status
+        status, detail = self._probe(saved)
+        with self._lock:
+            if self._revision == revision:
+                self._slots[slot]["status"] = status
             view = self._view(slot, status=status)
             view["detail"] = detail
             return view
 
     def probe(self, slot: str, change: dict[str, Any]) -> dict[str, Any]:
+        if change.get("kind") is None:
+            raise GatewayError("select a model to test")
         with self._lock:
-            if change.get("kind") is None:
-                raise GatewayError("select a model to test")
             draft = self._validated(change)
-            status, detail = self._probe(draft)
+        status, detail = self._probe(draft)
+        with self._lock:
             view = self._view(slot, status=status)
             view.update(
                 {
@@ -198,9 +218,7 @@ class _Settings:
         if kind != "openai" or not saved.get("base_url"):
             return {"models": []}
         try:
-            with urllib.request.urlopen(
-                f"{saved['base_url']}/models", timeout=_MODELS_TIMEOUT
-            ) as response:
+            with _OPENER.open(f"{saved['base_url']}/models", timeout=_MODELS_TIMEOUT) as response:
                 payload = json.loads(response.read(1024 * 1024))
         except Exception:
             return {"models": []}
@@ -231,9 +249,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _engines(self, method: str, path: str) -> bool:
+    def _engines(self, method: str, path: str, body: dict[str, Any]) -> bool:
         settings = self._settings
-        body = self._body()
         if method == "GET" and path == "/_local/engines":
             self._json(200, settings.views())
         elif method == "GET" and path == "/_local/engines/health":
@@ -289,7 +306,9 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(404, {"detail": "the fake settings port does not serve this route"})
         return True
 
-    def _routing(self, method: str, path: str) -> bool:
+    def _routing(self, method: str, path: str, _body: dict[str, Any]) -> bool:
+        # The body is consumed by the dispatcher before this runs: an unread body would
+        # desync the HTTP/1.1 connection even though no routing route writes yet (#2302 F10).
         settings = self._settings
         api_ready = settings.views()[0]["kind"] is not None
         if method == "GET" and path == "/_local/routing":
@@ -475,10 +494,12 @@ class _Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         try:
             if path.startswith("/_local/engines"):
-                self._engines(method, path)
+                # Consume any body before answering: an unread body desyncs the HTTP/1.1
+                # connection, whatever the fake route decides to do with it (#2302 F10).
+                self._engines(method, path, self._body())
                 return
             if path.startswith("/_local/routing"):
-                self._routing(method, path)
+                self._routing(method, path, self._body())
                 return
             length = self.headers.get("Content-Length")
             body = self.rfile.read(int(length)) if length is not None else b""

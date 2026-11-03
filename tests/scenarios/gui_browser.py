@@ -1097,12 +1097,17 @@ def isolated_proxy_server(
         raise GuiCaseError("isolated fake listener identity requires Linux /proc")
     with tempfile.TemporaryDirectory(prefix="ppma-gui-gateway-") as directory:
         root = Path(directory)
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind(("127.0.0.1", 0))
-            inner_port = sock.getsockname()[1]
+        # Claim both sockets at once: two sequential bind-claim-close probes could be handed
+        # the same ephemeral port, and then the child could never bind its inner port (#2302 F9).
+        # Two sockets bound concurrently can never share a port, so no re-roll is needed.
+        with (
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as outer,
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as inner,
+        ):
+            outer.bind(("127.0.0.1", 0))
+            inner.bind(("127.0.0.1", 0))
+            port = outer.getsockname()[1]
+            inner_port = inner.getsockname()[1]
         origin = f"http://127.0.0.1:{port}"
         repository_root = str(Path(__file__).resolve().parents[2])
         env = _private_env(root)

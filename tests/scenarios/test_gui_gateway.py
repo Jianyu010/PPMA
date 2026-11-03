@@ -16,6 +16,7 @@ from tests.scenarios.gui_gateway import (
     GatewayError,
     SettingsConflict,
     _Handler,
+    _models_contain,
     _Settings,
     stub_gateway,
 )
@@ -228,6 +229,84 @@ def test_proxy_streams_the_childs_answer_without_buffering() -> None:
         inner.shutdown()
         inner.server_close()
         inner_thread.join(timeout=5)
+
+
+def test_routing_write_consumes_its_body_and_keeps_the_connection_in_sync() -> None:
+    """F10: a 404 for an unimplemented routing write must not poison the next request."""
+
+    class _RedirectStub(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return None
+
+        def do_GET(self) -> None:
+            if self.path == "/v1/models":
+                self.send_response(302)
+                self.send_header("Location", "http://203.0.113.10/v1/models")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+    inner = _Server(("127.0.0.1", 0), _InnerApp)
+    inner_thread = threading.Thread(target=inner.serve_forever, kwargs={"poll_interval": 0.05})
+    inner_thread.start()
+    settings = _Settings()
+    handler = type(
+        "GatewayHandlerF10",
+        (_Handler,),
+        {"_settings": settings, "_inner_port": inner.server_address[1]},
+    )
+    proxy = _Server(("127.0.0.1", 0), handler)
+    proxy_thread = threading.Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.05})
+    proxy_thread.start()
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", proxy.server_address[1], timeout=5)
+        connection.request("PUT", "/_local/routing", body=json.dumps({"enabled": True}))
+        response = connection.getresponse()
+        response.read()
+        assert response.status == 404
+        # The unread body would be parsed as the next request's status line without the fix.
+        connection.request("GET", "/_local/engines")
+        response = connection.getresponse()
+        assert response.status == 200
+        json.loads(response.read())
+        connection.close()
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        proxy_thread.join(timeout=5)
+        inner.shutdown()
+        inner.server_close()
+        inner_thread.join(timeout=5)
+
+
+def test_models_probe_refuses_redirects_off_loopback() -> None:
+    """F11: a loopback 302 must fail the probe, never be followed to a non-loopback host."""
+
+    class _RedirectStub(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return None
+
+        def do_GET(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", "http://203.0.113.10/v1/models")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = _Server(("127.0.0.1", 0), _RedirectStub)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05})
+    thread.start()
+    try:
+        origin = f"http://127.0.0.1:{server.server_address[1]}/v1"
+        valid, detail = _models_contain(origin, "ppma-journey")
+        assert valid is False
+        assert "did not answer" in (detail or "")
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 def test_stop_child_terminates_by_pid_without_a_group_signal() -> None:
