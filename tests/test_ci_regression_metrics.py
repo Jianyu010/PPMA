@@ -1939,7 +1939,11 @@ class TestRegressionMetrics(unittest.TestCase):
                     "limit": 96.6,
                     "tolerance": 0.05,
                     "direction": "lower",
-                    "noise_calibration": {"mad": 1.0},
+                    "noise_calibration": {
+                        "mad": 1.0,
+                        "variability_allowance": 0.05,
+                        "tuned_threshold": 5.0,
+                    },
                 }
             },
         }
@@ -1955,7 +1959,11 @@ class TestRegressionMetrics(unittest.TestCase):
                     "limit": 105.0,
                     "tolerance": 0.05,
                     "direction": "lower",
-                    "noise_calibration": {"mad": 1.0},
+                    "noise_calibration": {
+                        "mad": 1.0,
+                        "variability_allowance": 0.05,
+                        "tuned_threshold": 5.0,
+                    },
                 }
             },
         }
@@ -1967,7 +1975,7 @@ class TestRegressionMetrics(unittest.TestCase):
         assert loaded["metrics"]["input_tokens"]["reference"] == 92.0
 
     def test_f26_read_only_history_does_not_crash_comparison(self) -> None:
-        """A read-only history directory where persist raises PermissionError does not crash."""
+        """A read-only archive where persist fails with PermissionError does not crash."""
         for i in range(1, 7):
             self._ingest(run(i, 100))
 
@@ -1976,6 +1984,16 @@ class TestRegressionMetrics(unittest.TestCase):
             side_effect=PermissionError("read-only filesystem"),
         ):
             cand = run(20, 104)
+            rep = self._compare(cand)
+            assert rep["best_verified"]["state"] == "CONFIRMED"
+            assert rep["metrics"]["input_tokens"]["state"] == "OK"
+
+        # Also verify when _history_lock raises MetricsError (read-only archive lock failure)
+        with patch(
+            "scripts.ci_regression_metrics._history_lock",
+            side_effect=MetricsError("history directory is locked or inaccessible: [Errno 30]"),
+        ):
+            cand = run(21, 104)
             rep = self._compare(cand)
             assert rep["best_verified"]["state"] == "CONFIRMED"
             assert rep["metrics"]["input_tokens"]["state"] == "OK"
@@ -2053,13 +2071,39 @@ class TestRegressionMetrics(unittest.TestCase):
         assert rep["metrics"]["accuracy_score"]["state"] == "CRITICAL"
 
     def test_f30_persisted_reference_tampered_digest_rejected(self) -> None:
-        """Persisted reference with mismatched digest or invalid metrics fails closed."""
+        """Persisted reference with missing/mismatched digest fails closed."""
         from scripts.ci_regression_metrics import FORMAT, _load_persisted_reference
 
         key = extract(run(1), SHA)[0]["key"]
         ref_dir = self.history / "references"
         ref_dir.mkdir(parents=True, exist_ok=True)
         ref_file = ref_dir / f"{_digest(key)}.json"
+
+        # Missing digest
+        ref_file.write_text(
+            json.dumps(
+                {
+                    "format": FORMAT,
+                    "key": key,
+                    "metrics": {
+                        "input_tokens": {
+                            "reference": 100.0,
+                            "limit": 105.0,
+                            "tolerance": 0.05,
+                            "noise_calibration": {
+                                "mad": 0.0,
+                                "variability_allowance": 0.05,
+                                "tuned_threshold": 5.0,
+                            },
+                        }
+                    },
+                }
+            )
+        )
+        with pytest.raises(MetricsError, match="missing or invalid digest"):
+            _load_persisted_reference(self.history, key)
+
+        # Mismatched digest
         ref_file.write_text(
             json.dumps(
                 {
@@ -2071,13 +2115,41 @@ class TestRegressionMetrics(unittest.TestCase):
                             "reference": 100.0,
                             "limit": 105.0,
                             "tolerance": 0.05,
-                            "noise_calibration": {"mad": 0.0},
+                            "noise_calibration": {
+                                "mad": 0.0,
+                                "variability_allowance": 0.05,
+                                "tuned_threshold": 5.0,
+                            },
                         }
                     },
                 }
             )
         )
         with pytest.raises(MetricsError, match="digest mismatch"):
+            _load_persisted_reference(self.history, key)
+
+        # Missing variability_allowance in noise_calibration
+        raw_body = {
+            "format": FORMAT,
+            "key": key,
+            "metrics": {
+                "input_tokens": {
+                    "reference": 100.0,
+                    "limit": 105.0,
+                    "tolerance": 0.05,
+                    "noise_calibration": {"mad": 0.0},
+                }
+            },
+        }
+        ref_file.write_text(
+            json.dumps(
+                {
+                    "digest": _digest(raw_body),
+                    **raw_body,
+                }
+            )
+        )
+        with pytest.raises(MetricsError, match="invalid noise_calibration"):
             _load_persisted_reference(self.history, key)
 
     def test_f31_reset_without_optional_keyword_bounds_succeeds(self) -> None:
@@ -2093,6 +2165,152 @@ class TestRegressionMetrics(unittest.TestCase):
         data = json.loads((self.history / "resets" / marker).read_text())
         assert data["actor"] == "maintainer"
         assert "old_bound" not in data
+
+    def test_f32_cli_bridge_with_string_approval_bounds(self) -> None:
+        """CLI bridge with string --old-bound/--new-bound registers bridge cleanly."""
+        from scripts.ci_regression_metrics import main as metrics_main
+
+        run_a = self.path / "run_a.json"
+        ra = run(1)
+        run_a.write_text(json.dumps(ra))
+        run_b = self.path / "run_b.json"
+        rb = run(2)
+        rb["model"] = "model-b"
+        run_b.write_text(json.dumps(rb))
+
+        env_file = self.path / "envelope.json"
+        env_file.write_text(
+            json.dumps({"input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05}})
+        )
+
+        ret = metrics_main(
+            [
+                "bridge",
+                "--history",
+                str(self.history),
+                "--from-run",
+                str(run_a),
+                "--run",
+                str(run_b),
+                "--expected-sha",
+                SHA,
+                "--retained-workload",
+                "core-confidence/respond-once",
+                "--inherited-envelope",
+                str(env_file),
+                "--actor",
+                "maintainer",
+                "--reason",
+                "model upgrade",
+                "--old-bound",
+                "105.0",
+                "--new-bound",
+                "210.0",
+                "--changed-scope",
+                "model-b",
+            ]
+        )
+        assert ret == 0
+        bridges_dir = self.history / "bridges"
+        assert list(bridges_dir.glob("*.json"))
+
+    def test_f33_reset_and_rebootstrap_persists_new_reference(self) -> None:
+        """Reset allows re-bootstrapped reference to persist and ignores stale compare."""
+        from scripts.ci_regression_metrics import _load_persisted_reference, _persist_reference
+
+        # Bootstrap initial baseline at 100
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        cand = run(20, 104)
+        rep1 = self._compare(cand)
+        assert rep1["best_verified"]["state"] == "CONFIRMED"
+        assert rep1["best_verified"]["metrics"]["input_tokens"]["reference"] == 100.0
+
+        key = extract(run(1), SHA)[0]["key"]
+        ref_file = self.history / "references" / f"{_digest(key)}.json"
+        assert ref_file.exists()
+        persisted1 = _load_persisted_reference(self.history, key)
+        assert persisted1 is not None
+        assert persisted1["metrics"]["input_tokens"]["reference"] == 100.0
+
+        # Audited reset to higher bound (200)
+        marker = reset(
+            self.history,
+            extract(run(1), SHA)[0],
+            "approved baseline shift",
+            "lead",
+            old_bound=105.0,
+            new_bound=210.0,
+            changed_scope="model-upgrade",
+        )
+        assert marker.endswith(".json")
+
+        # Simulate a racing compare from before the reset attempting to persist pre-reset cohorts:
+        stale_payload = {
+            "state": "CONFIRMED",
+            "cohort_count": 6,
+            "revision": 1,
+            "revisions": [
+                {
+                    "revision": 1,
+                    "cohorts": [
+                        {
+                            "sha": SHA,
+                            "run_id": f"run-old-{i}",
+                            "finished_at": "2026-01-01T00:00:00Z",
+                        }
+                        for i in range(1, 6)
+                    ],
+                    "confirmation_cohort": {
+                        "sha": SHA,
+                        "run_id": "run-old-6",
+                        "finished_at": "2026-01-01T00:01:00Z",
+                    },
+                    "metrics": {
+                        "input_tokens": {
+                            "reference": 100.0,
+                            "limit": 105.0,
+                            "tolerance": 0.05,
+                            "direction": "lower",
+                        }
+                    },
+                }
+            ],
+            "metrics": {
+                "input_tokens": {
+                    "reference": 100.0,
+                    "limit": 105.0,
+                    "tolerance": 0.05,
+                    "direction": "lower",
+                }
+            },
+        }
+        _persist_reference(self.history, key, stale_payload)
+
+        # Ingest 6 new cohorts at 200 (post-reset: finished_at in 2027)
+        for i in range(10, 16):
+            r = run(i, 200)
+            r["started_at"] = f"2027-01-{i:02}T11:00:00Z"
+            r["finished_at"] = f"2027-01-{i:02}T12:00:00Z"
+            for att in r["scenarios"][0]["cases"][0]["attempts"]:
+                att["started_at"] = f"2027-01-{i:02}T11:00:00Z"
+                att["finished_at"] = f"2027-01-{i:02}T12:00:00Z"
+            self._ingest(r)
+
+        cand2 = run(30, 204)
+        cand2["started_at"] = "2027-02-01T11:00:00Z"
+        cand2["finished_at"] = "2027-02-01T12:00:00Z"
+        for att in cand2["scenarios"][0]["cases"][0]["attempts"]:
+            att["started_at"] = "2027-02-01T11:00:00Z"
+            att["finished_at"] = "2027-02-01T12:00:00Z"
+        rep2 = self._compare(cand2)
+        assert rep2["best_verified"]["state"] == "CONFIRMED"
+        assert rep2["best_verified"]["metrics"]["input_tokens"]["reference"] == 200.0
+
+        # Verify that the post-reset reference was successfully persisted
+        persisted2 = _load_persisted_reference(self.history, key)
+        assert persisted2 is not None
+        assert persisted2["metrics"]["input_tokens"]["reference"] == 200.0
 
 
 class TestScenarioComparison(unittest.TestCase):

@@ -688,3 +688,28 @@ def test_many_paid_attempts_allow_roundoff_but_reject_omissions(
     if omission:
         assert result["reason"] == "retry_cost_omitted"
     assert result["promotion_authorized"] is False
+
+
+def test_zero_baseline_higher_is_better_metric_direction() -> None:
+    required, measurement, reference = fixture()
+    required[CASE]["metrics"]["accuracy_score"] = {
+        "direction": "higher",
+        "tolerance": 0.05,
+        "zero_allowance": 0.8,
+    }
+    reference["cases"][CASE]["metrics"]["accuracy_score"] = 0.0
+
+    # Candidate above zero allowance floor passes
+    measurement["cases"][CASE]["metrics"]["accuracy_score"] = 0.9
+    for att in measurement["cases"][CASE]["physical_attempts"]:
+        att["accuracy_score"] = 0.9
+    result_pass = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result_pass["complete_cadence"] == "EVIDENCE_COMPLETE"
+
+    # Candidate below zero allowance floor fails
+    measurement["cases"][CASE]["metrics"]["accuracy_score"] = 0.5
+    for att in measurement["cases"][CASE]["physical_attempts"]:
+        att["accuracy_score"] = 0.5
+    result_fail = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result_fail["complete_cadence"] == "FAIL"
+    assert result_fail["reason"] == "metric_breach"

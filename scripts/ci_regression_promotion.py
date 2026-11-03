@@ -306,20 +306,29 @@ def assess_complete_cadence(
                         raise ValueError("uncalibrated_metric")
                     zero_allowance = _number(bar["zero_allowance"])
                     limit = zero_allowance
-                    violation = current > limit and not math.isclose(
-                        current, limit, rel_tol=1e-12, abs_tol=1e-12
-                    )
-                    critical_limit = limit * 1.2 if limit > 0 else 0.0
-                    critical_change = (
-                        (
-                            current > critical_limit
-                            and not math.isclose(
-                                current, critical_limit, rel_tol=1e-12, abs_tol=1e-12
-                            )
+                    if direction == "higher":
+                        violation = current < limit and not math.isclose(
+                            current, limit, rel_tol=1e-12, abs_tol=1e-12
                         )
-                        if limit > 0
-                        else current > 0
-                    )
+                        critical_limit = limit * 0.8
+                        critical_change = current < critical_limit and not math.isclose(
+                            current, critical_limit, rel_tol=1e-12, abs_tol=1e-12
+                        )
+                    else:
+                        violation = current > limit and not math.isclose(
+                            current, limit, rel_tol=1e-12, abs_tol=1e-12
+                        )
+                        critical_limit = limit * 1.2 if limit > 0 else 0.0
+                        critical_change = (
+                            (
+                                current > critical_limit
+                                and not math.isclose(
+                                    current, critical_limit, rel_tol=1e-12, abs_tol=1e-12
+                                )
+                            )
+                            if limit > 0
+                            else current > 0
+                        )
                 else:
                     if bar.get("absolute_limit") is None:
                         raise ValueError("uncalibrated_metric")

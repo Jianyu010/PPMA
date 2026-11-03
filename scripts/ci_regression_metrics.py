@@ -864,7 +864,18 @@ def _validate_bridge_envelope_and_approval(
                 raise MetricsError(f"corrupt bridge evidence: missing {req} in owner_approval")
         for num_field in ("old_bound", "replacement_bound"):
             val = owner_approval.get(num_field)
-            if type(val) is bool or not isinstance(val, (int, float)) or not math.isfinite(val):
+            if type(val) is bool:
+                raise MetricsError(
+                    f"corrupt bridge evidence: invalid {num_field} in owner_approval"
+                )
+            if isinstance(val, str):
+                try:
+                    val = float(val)
+                except (ValueError, TypeError) as exc:
+                    raise MetricsError(
+                        f"corrupt bridge evidence: invalid {num_field} in owner_approval"
+                    ) from exc
+            if not isinstance(val, (int, float)) or not math.isfinite(val):
                 raise MetricsError(
                     f"corrupt bridge evidence: invalid {num_field} in owner_approval"
                 )
@@ -965,10 +976,11 @@ def _load_persisted_reference(history: Path | None, key: dict[str, Any]) -> dict
         raise MetricsError("corrupt persisted reference: invalid format or key")
 
     expected_digest = data.get("digest")
-    if expected_digest is not None:
-        payload_without_digest = {k: v for k, v in data.items() if k != "digest"}
-        if _digest(payload_without_digest) != expected_digest:
-            raise MetricsError("corrupt persisted reference: digest mismatch")
+    if not expected_digest or not isinstance(expected_digest, str):
+        raise MetricsError("corrupt persisted reference: missing or invalid digest")
+    payload_without_digest = {k: v for k, v in data.items() if k != "digest"}
+    if _digest(payload_without_digest) != expected_digest:
+        raise MetricsError("corrupt persisted reference: digest mismatch")
 
     metrics = data.get("metrics")
     if not isinstance(metrics, dict) or not metrics:
@@ -1003,10 +1015,25 @@ def _load_persisted_reference(history: Path | None, key: dict[str, Any]) -> dict
         ):
             raise MetricsError(f"corrupt persisted reference: invalid tolerance for {m_name}")
         nc = m_spec.get("noise_calibration")
-        if not isinstance(nc, dict) or "mad" not in nc:
+        if (
+            not isinstance(nc, dict)
+            or "mad" not in nc
+            or "variability_allowance" not in nc
+            or "tuned_threshold" not in nc
+        ):
             raise MetricsError(
                 f"corrupt persisted reference: invalid noise_calibration for {m_name}"
             )
+        for subk in ("mad", "variability_allowance", "tuned_threshold"):
+            subval = nc.get(subk)
+            if (
+                type(subval) is bool
+                or not isinstance(subval, (int, float))
+                or not math.isfinite(subval)
+            ):
+                raise MetricsError(
+                    f"corrupt persisted reference: invalid noise_calibration for {m_name}"
+                )
     return data
 
 
@@ -1019,10 +1046,32 @@ def _persist_reference(history: Path | None, key: dict[str, Any], payload: dict[
         ref_dir.mkdir(parents=True, exist_ok=True)
         ref_file = ref_dir / f"{_digest(key)}.json"
         with _history_lock(history):
+            cutoff, _ = _reset_cutoff(history, key)
+            if cutoff is not None:
+                # If the payload was derived from any cohort invalidated by the reset, skip write
+                for rev in payload.get("revisions", []):
+                    for c in rev.get("cohorts", []):
+                        f_at = c.get("finished_at")
+                        if f_at and _timestamp(f_at) <= cutoff:
+                            return
+                    conf_c = rev.get("confirmation_cohort")
+                    if (
+                        conf_c
+                        and conf_c.get("finished_at")
+                        and _timestamp(conf_c["finished_at"]) <= cutoff
+                    ):
+                        return
+
             if ref_file.exists():
                 try:
                     existing = _read_json(ref_file)
-                    if existing.get("state") == "CONFIRMED":
+                    existing_stamp = existing.get("updated_at") or existing.get("created_at")
+                    existing_pre_reset = (
+                        cutoff is not None
+                        and existing_stamp
+                        and _timestamp(existing_stamp) <= cutoff
+                    )
+                    if existing.get("state") == "CONFIRMED" and not existing_pre_reset:
                         if existing.get("revision", 0) > payload.get("revision", 0):
                             return
                         existing_metrics = existing.get("metrics", {})
@@ -1052,7 +1101,7 @@ def _persist_reference(history: Path | None, key: dict[str, Any], payload: dict[
                 **ref_body,
             }
             _atomic_report(ref_file, data)
-    except (OSError, PermissionError):
+    except (OSError, PermissionError, MetricsError):
         return
 
 
@@ -2219,11 +2268,16 @@ def main(argv: list[str] | None = None) -> int:
                     or args.new_bound is not None
                     or args.changed_scope is not None
                 ):
+                    try:
+                        old_b = float(args.old_bound) if args.old_bound is not None else None
+                        new_b = float(args.new_bound) if args.new_bound is not None else None
+                    except (ValueError, TypeError) as exc:
+                        raise MetricsError(f"invalid old_bound or new_bound: {exc}") from exc
                     owner_approval = {
                         "approved_by": args.actor,
                         "reason": args.reason,
-                        "old_bound": args.old_bound,
-                        "replacement_bound": args.new_bound,
+                        "old_bound": old_b,
+                        "replacement_bound": new_b,
                         "changed_scope": args.changed_scope,
                         "retained_history": True,
                     }
