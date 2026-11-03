@@ -1,0 +1,22 @@
+id: runtime-restart
+title: A stop/start or a crash keeps accepted state and spends no startup inference
+goal: >
+  The nightly durability anchors hold on the assembled runtime seam (#2044): accepted
+  events, feed entries, pending work and the saved engine settings survive a graceful
+  stop/start — and a crash (SIGKILL mid-ingest) loses nothing — without a duplicate
+  effect, an extra startup inference or a lost obligation, and a cassette recorded on one
+  take replays the same domain flow with every live-engine constructor trapped. The cases
+  run the real Committer, lanes and SQLite stores; only the engine is a scripted offline
+  stub — rehearsal-grade evidence on the fake row (D7), never a live-row observation.
+family: runtime
+feature_issue: 2044
+owner: "@Jianyu010"
+status: active
+floor: weekly
+floor_reason: >-
+  #2044 planned these as nightly anchors, but the nightly fake-row minute budget is already
+  44/45 used (schema.NIGHTLY_FAKE_MINUTE_BUDGET), so the cases land on the weekly floor —
+  the same rehearsal row as the runtime recovery scenarios (#2048) — until the owner raises
+  the cap or frees headroom. The cases are deterministic (D7 fake row, zero calls) and
+  offline.
+hard_invariants: default

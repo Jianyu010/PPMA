@@ -1,0 +1,23 @@
+id: data-backup-restore
+title: A backup restores into an empty directory; refused restores lose nothing
+goal: >
+  The nightly data-safety anchors hold on the product's own backup/restore seam (#2044):
+  a copy of the live data directory restores into an empty directory and the service
+  continues — same authoritative state, same outstanding obligations — while a corrupt or
+  newer copy and a non-empty restore target are refused without damaging what already
+  works, and the monetary obligations the backup names survive a restart and a restore
+  exactly, with an exhausted budget refusing before any egress. The cases run the real
+  Committer over SQLite, the real online backup and the real restore checks; only the
+  engine is a scripted offline stub — rehearsal-grade evidence on the fake row (D7), never
+  a live-row observation.
+family: data
+feature_issue: 2044
+owner: "@Jianyu010"
+status: active
+floor: weekly
+floor_reason: >-
+  #2044 planned these as nightly anchors, but the nightly fake-row minute budget is already
+  44/45 used (schema.NIGHTLY_FAKE_MINUTE_BUDGET), so the cases land on the weekly floor —
+  the same rehearsal row as the runtime recovery scenarios — until the owner raises the cap
+  or frees headroom. They are deterministic (D7 fake row, zero calls) and offline.
+hard_invariants: default

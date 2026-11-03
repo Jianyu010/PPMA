@@ -9,18 +9,25 @@
 # when the map is missing, invalid, or a changed path matches no entry.
 version: 1
 entries:
-  # Core rules, event stores and the HTTP surface they are exercised through.
+  # Core rules, event stores and the HTTP surface they are exercised through; a storage
+  # change also moves the nightly backup continuation.
   - paths: [src/ppma/core/*, src/ppma/storage/*, src/ppma/api/*, src/ppma/cli.py]
-    scenarios: [core-confidence, core-event-integrity]
+    scenarios: [core-confidence, core-event-integrity, data-backup-restore]
 
   # Missions: dispatch, delegation and lifecycle control are separate scenarios because their
   # failure modes differ, and all three share this package.
   - paths: [src/ppma/missions/*]
     scenarios: [missions-delegation, missions-dispatch-kinds, missions-lifecycle-control]
 
-  # Runtime, bootstrap and install: the first note, the history import and a clean install.
+  # Runtime, bootstrap and install: the first note, the history import, a clean install,
+  # and the nightly restart/replay anchors (runtime) plus backup continuation (bootstrap).
   - paths: [src/ppma/runtime/*, src/ppma/bootstrap/*]
-    scenarios: [core-confidence, history-import-then-operate, install-clean]
+    scenarios:
+      - core-confidence
+      - history-import-then-operate
+      - install-clean
+      - runtime-restart
+      - data-backup-restore
 
   # Shared plumbing is used by nearly every scenario, so it selects all of them.
   - paths: [src/ppma/common/*]
@@ -28,14 +35,17 @@ entries:
       - apps-sender-receiver-roundtrip
       - core-confidence
       - core-event-integrity
+      - data-backup-restore
       - history-import-then-operate
       - missions-delegation
       - missions-dispatch-kinds
       - missions-lifecycle-control
+      - runtime-restart
 
-  # Which backend answers, and the wording that differs between engines.
+  # Which backend answers, the wording that differs between engines, and the cassette
+  # replay anchor (its machinery lives under hyper_agent).
   - paths: [src/ppma/hyper_agent/*]
-    scenarios: [backends-same-answer, missions-delegation]
+    scenarios: [backends-same-answer, missions-delegation, runtime-restart]
 
   # The desktop app and its bridge carry the native send/receive and linking scenarios.
   - paths: [bridge/*, desktop/*]
@@ -57,6 +67,13 @@ entries:
   - paths: [contracts/*, conformance/*]
     scenarios: [core-confidence, core-event-integrity, backends-same-answer]
 
+  # A change inside one scenario's own directory primarily moves that scenario, on top of
+  # the protected core the blanket reservoir entry below always selects.
+  - paths: [tests/scenarios/runtime-restart/*]
+    scenarios: [runtime-restart]
+  - paths: [tests/scenarios/data-backup-restore/*]
+    scenarios: [data-backup-restore]
+
   # A change to the reservoir itself can affect every scenario; run them all.
   - paths: [tests/scenarios/*]
     scenarios:
@@ -66,6 +83,7 @@ entries:
       - connector-smoke
       - core-confidence
       - core-event-integrity
+      - data-backup-restore
       - gui-controls
       - history-import-then-operate
       - install-clean
@@ -75,6 +93,7 @@ entries:
       - missions-lifecycle-control
       - runtime-delivery-recovery
       - runtime-engine-outage
+      - runtime-restart
 
   # The connector-smoke entrypoint is reservoir plumbing plus per-connector wiring; a change
   # to it only moves the smoke rows.

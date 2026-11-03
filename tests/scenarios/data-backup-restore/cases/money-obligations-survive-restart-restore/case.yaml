@@ -1,0 +1,55 @@
+id: money-obligations-survive-restart-restore
+title: Money reservations and unresolved liabilities survive a restart and a restore; an exhausted budget refuses
+# #2044 data safety (weekly floor pending nightly fake-row budget): the monetary obligations a backup names must come back exactly —
+# an unknown-cost reservation, a crash_pending one and a settled cost keep their statuses and
+# balances across a restart and a restore, and once the budget is exhausted every further
+# reservation refuses before any egress. An uncertain outbound call can never be released as
+# unsent. Integrates tests/bootstrap/test_budget_backup_recovery.py's ledger onto the live
+# runtime row: the budget ledger is the data directory's own database, the runtime runs the
+# domain flow around it, and the entrypoint compares the restored copy against the backup's
+# snapshot. Fake row (D7): the real SqliteMonetaryBudget and the real online backup run for
+# real; only the engine is a scripted offline stub — never a live row.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh, ceilings: {daily: 100, dispatch: 100}}
+steps:
+  - engine: {set: fake}
+  - event: {app: notes, type: fake.note, payload: {text: "liability anchor"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6H6}
+  - wait: settled
+  - money: {op: reserve, attempt: sent_unknown, amount: 60}
+  - money: {op: mark_unknown, attempt: sent_unknown}
+  - money: {op: reserve, attempt: crash_pending, amount: 20}
+  - money: {op: reserve, attempt: verified_cost, amount: 10}
+  - money: {op: settle, attempt: verified_cost, actual: 10}
+  - money: {op: reserve, attempt: never_sent, amount: 10}
+  - money: {op: release_unsent, attempt: never_sent}
+  - backup: true
+  - restart: true
+  - money: {op: reserve, attempt: too_expensive, amount: 11, expect: refuse}
+  - money: {op: release_unsent, attempt: sent_unknown, expect: refuse}
+  - restore: {into: restored}
+  - money: {op: reserve, attempt: after_restore, amount: 10}
+  - money: {op: reserve, attempt: exhausted, amount: 1, expect: refuse}
+  - event: {app: notes, type: fake.note, payload: {text: "still serving"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6H7}
+  - wait: settled
+predicates:
+  - status: {path: money.daily.unknown, value: 60}
+  - status: {path: money.daily.pending, value: 30}
+  - status: {path: money.daily.settled, value: 10}
+  - status: {path: money.daily.available, value: 0}
+  - status: {path: money.attempts.sent_unknown, value: unknown}
+  - status: {path: money.attempts.crash_pending, value: pending}
+  - status: {path: money.attempts.after_restore, value: pending}
+  - status: {path: restored.balances_match, value: true}
+  - ledger: {kind: event, type: fake.note, count: "==2"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6H7}, count: "==1"}
+  - status: {path: state, value: idle}
+source_tests:
+  - tests/bootstrap/test_budget_backup_recovery.py
+  - tests/storage/adapters/test_backup.py
+entrypoint: tests/scenarios/backup_entrypoint.py::run_case

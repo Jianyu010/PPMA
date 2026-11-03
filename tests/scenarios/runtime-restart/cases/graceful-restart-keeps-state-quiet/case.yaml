@@ -1,0 +1,40 @@
+id: graceful-restart-keeps-state-quiet
+title: A graceful stop/start keeps every accepted effect and asks the engine nothing new
+# #2044 data safety (weekly floor pending nightly fake-row budget): accepted events, the feed thread, pending work and the saved
+# engine settings must survive a graceful stop/start exactly — neither dropped nor
+# duplicated — and the restarted server must ask the engine nothing on its own: the second
+# event is decided only because the case posted it, and the first event's decision count
+# still holds. The scripted engine's per-task call counts are pinned, so any extra startup
+# inference or re-ingest fails the case. Fake row (D7): the Committer, lanes and SQLite
+# stores run for real; only the engine is a scripted offline stub — never a live row.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh}
+steps:
+  - engine: {set: fake}
+  - event: {app: notes, type: fake.note, payload: {text: "before the restart"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6G9}
+  - wait: settled
+  - request: "What did I note before the restart?"
+  - wait: settled
+  - restart: true
+  - event: {app: notes, type: fake.note, payload: {text: "after the restart"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GA}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: "==2"}
+  - ledger: {kind: event, type: fake.note, where: {payload.text: "before the restart"}, count: "==1"}
+  - ledger: {kind: event, type: user.request, count: "==1"}
+  - ledger: {kind: memory, count: "==3"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6G9}, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GA}, count: "==1"}
+  - feed: {text: "What did I note before the restart?", count: "==1"}
+  - status: {path: engine_faults.scripted_calls.ingest.extract, value: 2}
+  - status: {path: engine_faults.scripted_calls.command.decide, value: 3}
+  - status: {path: state, value: idle}
+source_tests:
+  - tests/api/test_restart.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case

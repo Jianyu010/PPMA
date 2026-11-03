@@ -1,0 +1,33 @@
+id: crash-restart-loses-nothing
+title: A crash mid-ingest loses no accepted event and duplicates no effect
+# #2044 data safety (weekly floor pending nightly fake-row budget): the event is accepted (it is in the ledger) and the server is
+# killed — SIGKILL, the event loop abandoned with the lifespan still open, so no shutdown
+# runs and the in-flight ask dies with it. The restart must still account for the accepted
+# event: recorded once, decided exactly once, one memory effect, no resend and no
+# duplicate. Unlike the weekly crash case (#2048) the kill lands after a clean accept with
+# no scripted hang, pinning the durability claim to the nightly row. Fake row (D7): the
+# ledger's idempotent accept, the intake recovery and the Committer run for real over
+# SQLite; only the engine is a scripted offline stub — never a live row.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh}
+steps:
+  - engine: {set: fake}
+  - event: {app: notes, type: fake.note, payload: {text: "crash mid-ingest"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6G7}
+  - wait: {until: {ledger: {kind: event, type: fake.note, count: "==1"}}, seconds: 30}
+  - restart: {signal: kill}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: "==1"}
+  - ledger: {kind: memory, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6G7}, count: "==1"}
+  - status: {path: state, value: idle}
+source_tests:
+  - tests/api/test_restart.py
+  - tests/api/test_engine_outage_recovery.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case

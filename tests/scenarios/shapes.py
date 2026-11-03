@@ -10,6 +10,7 @@ same set as a top-level one (#1506).
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from typing import Any
 
 # Engine kinds a case may switch the main engine to (bootstrap/wiring.py, engine_runtime.py),
@@ -50,6 +51,7 @@ LOCAL_ROUTES = {
     "interruptions": "/_local/interruptions",
 }
 DOTTED_PATH_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$")
+SLUG_STEP_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 COUNT_RE = re.compile(r"^(?:>=|<=|>|<|==)?\d+$")
 
 
@@ -90,7 +92,7 @@ def _count(kind: str, value: Any) -> None:
         raise ShapeError(f"{kind} count must be a non-negative integer or a comparison string")
 
 
-def _choice(kind: str, field: str, value: Any, allowed: frozenset[str]) -> None:
+def _choice(kind: str, field: str, value: Any, allowed: Collection[str]) -> None:
     """Check membership as a shape error: an unhashable value (a list or mapping) is malformed,
     not a ``TypeError`` escaping the validator (#1506 F2)."""
     if not isinstance(value, str) or value not in allowed:
@@ -103,8 +105,11 @@ def _positive_seconds(kind: str, value: Any) -> None:
 
 
 def validate_step(kind: str, value: Any) -> None:
-    """Raise ``ShapeError`` when a ``restart``, ``engine``, ``wait``, ``sync``, ``answer`` or
-    ``parallel`` step is malformed."""
+    """Raise ``ShapeError`` when a step with a closed structure is malformed.
+
+    Kinds without a branch here are checked for their name only (``schema.STEP_KINDS``);
+    the executable entrypoint re-validates what it will run.
+    """
     if kind == "restart":
         # ``restart: true`` is a graceful stop; ``{signal: kill}`` simulates a crash.
         if value is True:
@@ -167,6 +172,61 @@ def validate_step(kind: str, value: Any) -> None:
             return
         step = _mapping("wait", value, {"seconds"}, set())
         _positive_seconds("wait", step["seconds"])
+    elif kind == "backup":
+        # #2044: ``backup: true`` copies the live data directory into the case's default
+        # backup root now; ``{root: name}`` names a second destination (the product sweeps
+        # a superseded same-version copy, so "the last usable copy" lives in another root),
+        # and ``{sabotage: ...}`` corrupts the newest copy of the named root afterwards so
+        # a later restore must refuse it.
+        if value is True:
+            return
+        step = _mapping("backup", value, set(), {"sabotage", "root"})
+        if not step:
+            raise ShapeError("backup needs a root or a sabotage")
+        if "sabotage" in step:
+            _choice("backup", "sabotage", step["sabotage"], {"database", "manifest"})
+        if "root" in step and not SLUG_STEP_RE.fullmatch(step["root"]):
+            raise ShapeError("backup root must be a lower-case slug")
+    elif kind == "restore":
+        # ``restore: {into: name}`` puts the checked copy into a fresh target directory the
+        # next generation runs on; ``from: root`` reads another of the case's backup roots;
+        # ``expect: refuse`` declares a refusal the product must raise (corrupt/newer copy,
+        # non-empty target), and ``occupied: true`` seeds the target first so the non-empty
+        # refusal has something to refuse.
+        step = _mapping("restore", value, {"into"}, {"expect", "from", "occupied"})
+        if not SLUG_STEP_RE.fullmatch(step["into"]):
+            raise ShapeError("restore into must be a lower-case slug")
+        if "expect" in step:
+            _choice("restore", "expect", step["expect"], {"ok", "refuse"})
+        if "from" in step and not SLUG_STEP_RE.fullmatch(step["from"]):
+            raise ShapeError("restore from must be a lower-case slug")
+        if "occupied" in step and step["occupied"] is not True:
+            raise ShapeError("restore occupied must be true")
+    elif kind == "money":
+        # One monetary-budget ledger op against the current data directory's database.
+        step = _mapping("money", value, {"op", "attempt"}, {"amount", "actual", "expect"})
+        _choice(
+            "money",
+            "op",
+            step["op"],
+            {"reserve", "mark_unknown", "settle", "release_unsent"},
+        )
+        if not isinstance(step["attempt"], str) or not step["attempt"].strip():
+            raise ShapeError("money attempt must be a nonempty string")
+        allowed = {"reserve": {"amount"}, "settle": {"actual"}}.get(step["op"], set())
+        extras = {"amount", "actual"} - allowed
+        if extras & set(step):
+            raise ShapeError(f"money {step['op']} does not take {sorted(extras & set(step))}")
+        if step["op"] == "reserve":
+            amount = step.get("amount")
+            if isinstance(amount, bool) or not isinstance(amount, int) or amount < 1:
+                raise ShapeError("money reserve amount must be a positive integer")
+        if step["op"] == "settle":
+            actual = step.get("actual")
+            if isinstance(actual, bool) or not isinstance(actual, int) or actual < 0:
+                raise ShapeError("money settle actual must be a non-negative integer")
+        if "expect" in step:
+            _choice("money", "expect", step["expect"], {"ok", "refuse"})
 
 
 def validate_predicate(kind: str, value: Any) -> None:
