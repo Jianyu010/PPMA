@@ -2,6 +2,7 @@
 name = "ppma-connector-eventkit"
 version = "0.1.0"
 description = "PPMA connector for macOS Calendar and Reminders (EventKit)."
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "ppma-contracts",

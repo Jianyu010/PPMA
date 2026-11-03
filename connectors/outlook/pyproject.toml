@@ -2,6 +2,7 @@
 name = "ppma-connector-outlook"
 version = "0.1.0"
 description = "PPMA connector for Outlook Calendar and Microsoft To Do (Microsoft Graph)."
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "ppma-contracts",
