@@ -64,7 +64,7 @@ def test_reads_the_versioned_attempts_from_the_receipt(tmp_path: Path) -> None:
         lambda r: r.update(candidate_sha="b" * 40),
         lambda r: r.update(observed_calls_used=1),
         lambda r: r.update(observed_calls_complete=False),
-        lambda r: r.update(selected_cases=3),
+        lambda r: r.update(selected_cases=4),
         lambda r: r.update(evidence_layout="v1"),
         lambda r: r.update(evidence_root="../outside"),
         lambda r: r["cases"][0].update(state="BLOCKED"),

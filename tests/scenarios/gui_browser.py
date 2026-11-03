@@ -323,8 +323,12 @@ def _validate_ledger_spec(spec: Any) -> re.Match[str]:
     return match
 
 
-def _count_met(comparison: str, found: int) -> bool:
+def _count_met(comparison: Any, found: int) -> bool:
     """Whether ``found`` satisfies a ``COUNT_RE`` comparison (a bare number means exactly)."""
+    if isinstance(comparison, int) and not isinstance(comparison, bool):
+        return found == comparison
+    if not isinstance(comparison, str):
+        return False
     match = re.fullmatch(r"(>=|<=|>|<|==)?(\d+)", comparison)
     if match is None:
         raise GuiCaseError(f"invalid ledger count {comparison!r}")
@@ -450,9 +454,12 @@ def _matches(expected: Any, actual: Any) -> bool:
 def _check_local(origin: str, spec: Any, *, wait: float = 0.0) -> None:
     """Read the owner route back and require the saved value; poll briefly when it is in flight."""
     route, path, expected = _validate_local_spec(spec)
+    # Only the engines document is a top-level JSON list; every other saved-state route is
+    # an object, and the driver has always read those through `_read_json`.
+    read = _read_document if route == "/_local/engines" else _read_json
     deadline = time.monotonic() + wait
     while True:
-        found = _at(_read_document(origin, route), path)
+        found = _at(read(origin, route), path)
         if found is not _MISSING and _matches(expected, found):
             return
         if time.monotonic() >= deadline:
@@ -460,34 +467,43 @@ def _check_local(origin: str, spec: Any, *, wait: float = 0.0) -> None:
         time.sleep(_LOCAL_POLL)
 
 
-def _check_feed(origin: str, spec: Any) -> None:
-    """Count ``/_local/feed`` items matching ``where`` (or require ``absent_where`` to match none).
+_FEED_FIELDS = frozenset({"kind", "status", "app", "text", "count"})
+"""Spec §8.2 ``feed`` matcher fields, the same surface the live entrypoint implements."""
 
-    The feed answers the GUI with the same dev bearer, so the driver reads it over the same
-    direct loopback socket as the ledger. ``found`` names the matching items, not a predicate
-    count: an ``absent_where`` mismatch and a short ``where`` count read differently (#2046).
+
+def _check_feed(origin: str, spec: Any) -> None:
+    """Count ``/_local/feed`` items matching a spec §8.2 feed predicate.
+
+    ``text`` matches a question's title, every other field the item's own; a ``~regex`` is
+    searched in the value's string form. The feed answers the GUI with the same dev bearer,
+    so the driver reads it over the same direct loopback socket as the ledger.
     """
+    if not isinstance(spec, dict) or not spec or not set(spec) <= _FEED_FIELDS:
+        raise GuiCaseError(f"feed predicate fields must be among {sorted(_FEED_FIELDS)}")
+    from tests.scenarios.shapes import ShapeError, validate_predicate
+
+    try:
+        validate_predicate("feed", spec)
+    except ShapeError as exc:
+        raise GuiCaseError(f"invalid feed predicate: {exc}") from exc
     feed = _read_document(origin, "/_local/feed")
     if not isinstance(feed, list):
         raise GuiCaseError("/_local/feed did not return a JSON array")
-    absent = spec.get("absent_where")
-    where = spec.get("where", absent)
+    count = spec.get("count", ">=1")
     matched = 0
     for item in feed:
         if not isinstance(item, dict):
             continue
+        text = item.get("title") if item.get("kind") == "question" else item.get("body")
+        checks = {"kind": item.get("kind"), "status": item.get("status"), "app": item.get("app")}
         if all(
-            _at(item, key) is not _MISSING and _matches(expected, _at(item, key))
-            for key, expected in where.items()
+            _matches(expected, text if name == "text" else checks.get(name))
+            for name, expected in spec.items()
+            if name != "count"
         ):
             matched += 1
-    if absent is not None:
-        if matched != 0:
-            raise GuiCaseError(f"feed absent_where matched {matched} item(s) that must not exist")
-        return
-    count = spec.get("count", ">=1")
     if not _count_met(count, matched):
-        raise GuiCaseError(f"feed where matched {matched} item(s), expected {count}")
+        raise GuiCaseError(f"feed predicate matched {matched} item(s), expected {count}")
 
 
 def _first_unmet(
@@ -664,12 +680,15 @@ def run(
                 page.on(
                     "console",
                     lambda message: (
-                        console_errors.append(message)
+                        console_errors.append(f"console.error: {getattr(message, 'text', message)}")
                         if getattr(message, "type", None) == "error"
                         else None
                     ),
                 )
-                page.on("pageerror", lambda error: console_errors.append(str(error)))
+                page.on(
+                    "pageerror",
+                    lambda error: console_errors.append(f"pageerror: {error}"),
+                )
                 # Only the fake/dev profile is supported. The development fragment is
                 # stripped by the GUI and is never sent as an HTTP request.
                 response = page.goto(

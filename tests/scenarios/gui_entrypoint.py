@@ -66,12 +66,11 @@ def _no_gateway() -> Iterator[None]:
 def _journey_setup(setup: dict[str, Any]) -> tuple[Any, bool, bool]:
     """Resolve the case's declared seed, gateway need and console strictness."""
     seed_name = setup.get("seed")
-    if seed_name not in (None, "journey"):
+    if seed_name is not None and seed_name != "journey":
         raise ValueError(f"unsupported GUI case seed: {seed_name!r}")
-    if setup.get("gateway") not in (None, True):
-        raise ValueError("GUI case gateway flag must be true when present")
-    if setup.get("strict_console") not in (None, True):
-        raise ValueError("GUI case strict_console flag must be true when present")
+    for flag in ("gateway", "strict_console"):
+        if flag in setup and setup[flag] is not True:
+            raise ValueError(f"GUI case {flag} flag must be true when present")
     return (
         JOURNEY_SCRIPT if seed_name == "journey" else SEED_SCRIPT,
         setup.get("gateway") is True,

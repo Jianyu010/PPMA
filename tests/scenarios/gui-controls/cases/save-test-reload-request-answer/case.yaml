@@ -76,10 +76,10 @@ predicates:
   # dismissed outcome — each its own backend answer, not two answers to one question.
   - ledger: {kind: outcome, type: ui.ask, status: executed, count: ">=1"}
   - ledger: {kind: outcome, type: ui.ask, status: dismissed, count: ">=1"}
-  # The substantive reply the owner observed is the scripted journey answer, and no question
-  # is left pending after the answer and the dismissal.
-  - feed: {where: {kind: answer, body: "~^PPMA's scripted journey reply"}, count: ">=1"}
-  - feed: {absent_where: {kind: question, status: pending}}
+  # The substantive reply the owner observed is the scripted journey answer (§8.2 ``text``
+  # matches an answer's body), and no question is left pending after the answer and dismissal.
+  - feed: {kind: answer, text: "~^PPMA's scripted journey reply", count: ">=1"}
+  - feed: {kind: question, status: pending, count: 0}
   # Saved state read back from the settings document: the selection, the gateway address and
   # the tested status all survived the reload in the backend, not only in the page.
   - local: {route: engines, path: "0.kind", value: openai}

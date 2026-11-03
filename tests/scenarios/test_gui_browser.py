@@ -1827,7 +1827,7 @@ def test_at_walks_lists_by_index_for_slot_views() -> None:
     assert _at(document, "9.kind") is _MISSING
 
 
-def test_feed_predicates_count_matches_and_forbid_absent_matches(monkeypatch: Any) -> None:
+def test_feed_predicates_use_the_spec_matcher_fields(monkeypatch: Any) -> None:
     from tests.scenarios import gui_browser
 
     feed: list[dict[str, Any]] = [
@@ -1835,22 +1835,23 @@ def test_feed_predicates_count_matches_and_forbid_absent_matches(monkeypatch: An
         {"kind": "question", "status": "answered", "title": "File it?"},
     ]
     monkeypatch.setattr(gui_browser, "_read_document", lambda origin, path: feed)
+    # §8.2: ``text`` matches an answer's body, a question's title.
     gui_browser._check_feed(
         "http://127.0.0.1:8765",
-        {"where": {"kind": "answer", "body": "~^PPMA's scripted"}, "count": ">=1"},
+        {"kind": "answer", "text": "~^PPMA's scripted", "count": ">=1"},
     )
     gui_browser._check_feed(
-        "http://127.0.0.1:8765", {"absent_where": {"kind": "question", "status": "pending"}}
+        "http://127.0.0.1:8765", {"kind": "question", "status": "pending", "count": 0}
     )
-    with pytest.raises(GuiCaseError, match="matched 0"):
+    with pytest.raises(GuiCaseError, match="matched 1"):
+        gui_browser._check_feed("http://127.0.0.1:8765", {"kind": "answer", "count": ">=2"})
+    feed.append({"kind": "question", "status": "pending", "title": "Still waiting?"})
+    with pytest.raises(GuiCaseError, match="matched 1"):
         gui_browser._check_feed(
-            "http://127.0.0.1:8765", {"where": {"kind": "answer"}, "count": ">=2"}
+            "http://127.0.0.1:8765", {"kind": "question", "status": "pending", "count": 0}
         )
-    feed.append({"kind": "question", "status": "pending"})
-    with pytest.raises(GuiCaseError, match="must not exist"):
-        gui_browser._check_feed(
-            "http://127.0.0.1:8765", {"absent_where": {"kind": "question", "status": "pending"}}
-        )
+    with pytest.raises(GuiCaseError, match="must be among"):
+        gui_browser._check_feed("http://127.0.0.1:8765", {"where": {"kind": "answer"}})
 
 
 class _JourneyBrowser:
@@ -1859,6 +1860,7 @@ class _JourneyBrowser:
     def __init__(self, *, console_error: bool = True, ok: bool = True) -> None:
         self.console_error = console_error
         self.ok = ok
+        self.reload_ok: bool | None = None
         self.reloads = 0
 
     def __enter__(self) -> _JourneyBrowser:
@@ -1900,7 +1902,7 @@ class _JourneyBrowser:
 
     def reload(self, **_kwargs: Any) -> Any:
         self.reloads += 1
-        return type("Response", (), {"ok": self.ok})()
+        return type("Response", (), {"ok": self.ok if self.reload_ok is None else self.reload_ok})()
 
     def get_by_role(self, *_args: Any, **_kwargs: Any) -> _JourneyBrowser:
         return self
@@ -1934,11 +1936,11 @@ def test_console_errors_fail_only_the_strict_journey_run(monkeypatch: Any, tmp_p
     _patch_run_reads(monkeypatch)
     case: dict[str, Any] = {
         "steps": [{"reload": True}],
-        "predicates": [{"feed": {"absent_where": {"kind": "question"}}}],
+        "predicates": [{"feed": {"kind": "question", "status": "pending", "count": 0}}],
     }
     relaxed = gui_browser.run("http://127.0.0.1:8765", case, tmp_path)
     assert relaxed["status"] == "PASS"
-    assert relaxed["case_feed"] == case["predicates"][0]["feed"]
+    assert relaxed["case_feed"] == [case["predicates"][0]["feed"]]
     assert len(relaxed["console_errors"]) == 2
     strict = gui_browser.run("http://127.0.0.1:8765", case, tmp_path, strict_console=True)
     assert strict["status"] == "FAIL"
@@ -1960,11 +1962,11 @@ def test_reload_reruns_the_boot_and_fails_closed_on_a_bad_status(
             {"gui": {"action": "expect", "role": "button", "name": "Settings"}},
             {"reload": True},
         ],
-        "predicates": [{"feed": {"absent_where": {"kind": "question"}}}],
+        "predicates": [{"feed": {"kind": "question", "status": "pending", "count": 0}}],
     }
     assert gui_browser.run("http://127.0.0.1:8765", case, tmp_path)["status"] == "PASS"
     assert browser.reloads == 1
-    browser.ok = False
+    browser.reload_ok = False
     result = gui_browser.run("http://127.0.0.1:8765", case, tmp_path)
     assert result["status"] == "FAIL"
     assert "reload did not return HTTP 2xx" in result["error"]

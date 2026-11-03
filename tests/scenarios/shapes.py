@@ -194,19 +194,6 @@ def validate_step(kind: str, value: Any) -> None:
         _positive_seconds("wait", step["seconds"])
 
 
-def _feed_where(kind: str, where: Any) -> None:
-    """The ``where`` mapping of a feed predicate: dotted keys over one feed item."""
-    if not isinstance(where, dict) or not where:
-        raise ShapeError(f"{kind} where must be a nonempty mapping")
-    for key, expected in where.items():
-        if not isinstance(key, str) or not DOTTED_PATH_RE.match(key):
-            raise ShapeError(f"{kind} where keys must be dotted paths")
-        if isinstance(expected, str) and expected.startswith("~"):
-            _regex(kind, expected[1:])
-        elif expected is not None and not isinstance(expected, (str, int, float, bool)):
-            raise ShapeError(f"{kind} where values must be scalars, null or a ~regex")
-
-
 def validate_predicate(kind: str, value: Any) -> None:
     """Raise ``ShapeError`` when a predicate is malformed.
 
@@ -217,20 +204,7 @@ def validate_predicate(kind: str, value: Any) -> None:
     """
     if kind not in PREDICATE_KINDS:
         raise ShapeError(f"predicate kind must be one of {sorted(PREDICATE_KINDS)}")
-    if kind == "feed":
-        # A feed read (#2046): exactly one of ``where`` (count items matching a mapping over
-        # each feed item's fields) or ``absent_where`` (no item may match), plus an optional
-        # count. Checked offline like ``upstream``: the run itself reads ``/_local/feed``.
-        predicate = _mapping("feed", value, set(), {"where", "absent_where", "count"})
-        if ("where" in predicate) == ("absent_where" in predicate):
-            raise ShapeError("feed needs exactly one of where or absent_where")
-        if "where" in predicate:
-            _feed_where("feed where", predicate["where"])
-        else:
-            _feed_where("feed absent_where", predicate["absent_where"])
-        if "count" in predicate:
-            _count("feed", predicate["count"])
-    elif kind == "local":
+    if kind == "local":
         # A saved-state read (#1293): a GUI control's click has to survive as the owner route's
         # new value, not merely as a label that happened to render. The route is a key of
         # ``LOCAL_ROUTES`` and the path a dotted walk into its JSON, so the predicate can only
