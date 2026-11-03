@@ -154,10 +154,15 @@ def test_windows_cli_requires_session_warning_and_scoped_sidecar_restart() -> No
 def test_windows_cli_isolation_explains_an_attached_backend_instead_of_offering_it() -> None:
     """An attached backend is not this shell's to restart: the item says why (#2292)."""
     shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
-    attached = shell.index("label: sidecar === null")
+    # The label must use the explicit `backendAttached` flag, not `sidecar === null`, because
+    # sidecar is also null during startup, after crash, and during restart — none of which are
+    # "attached".
+    attached = shell.index(": backendAttached")
     isolated = shell.index('process.env.PPMA_AGENT_SANDBOX === "off"')
     assert attached < isolated
     assert 't("CLI isolation (quit the attached PPMA first)")' in shell
+    # During startup/restart, a neutral label avoids wrong advice.
+    assert "!ppmaReady || restartingSidecar" in shell
 
 
 def test_windows_cli_isolation_and_update_are_mutually_exclusive() -> None:

@@ -105,6 +105,7 @@ let tray = null;
 let refreshTray = () => {}; // rebuilds the tray menu once it exists
 const notifyState = notifyCheck(); // the owner's answer to "Did you see the test notification?" (#908)
 let sidecar = null; // the PPMA process we started, if any
+let backendAttached = false; // true when the running backend was not started by this shell
 let quitting = false;
 let stopping = null; // the sidecar's stop, once quitting started it
 let notices = null; // the loopback service connectors hand notifications and questions to
@@ -170,6 +171,7 @@ async function ensurePpma() {
         reason: t("PPMA is already running on port {port}, but it appears to be an older or incompatible version. Quit the existing PPMA process and reopen the PPMA desktop app to finish updating.", { port: PORT }),
       };
     }
+    backendAttached = true;
     return { ok: true };
   }
   const logDir = app.getPath("logs");
@@ -199,6 +201,7 @@ async function ensurePpma() {
     log.write(`\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
     const env = missionEnv(config, { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) });
     sidecar = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env, windowsHide: true });
+    backendAttached = false;
   } catch (error) {
     log?.close();
     return { ok: false, logPath, reason: String(error) };
@@ -449,12 +452,16 @@ function createTray() {
         process.platform === "win32" && {
           // The shell can restart only a backend it started; an attached one outlives the app by
           // design. Say why the item is disabled, as the Update item above does, instead of naming
-          // an action that cannot take effect (#2292).
-          label: sidecar === null
-            ? t("CLI isolation (quit the attached PPMA first)")
-            : process.env.PPMA_AGENT_SANDBOX === "off"
-              ? t("Disable unisolated CLI (restart PPMA)")
-              : t("Allow unisolated CLI for this session…"),
+          // an action that cannot take effect (#2292). During startup or restart, show a neutral
+          // label: `attached` is maintained alongside `sidecar` to distinguish a backend the shell
+          // did not start from the moments before/during spawning.
+          label: !ppmaReady || restartingSidecar
+            ? t("CLI isolation (starting…)")
+            : backendAttached
+              ? t("CLI isolation (quit the attached PPMA first)")
+              : process.env.PPMA_AGENT_SANDBOX === "off"
+                ? t("Disable unisolated CLI (restart PPMA)")
+                : t("Allow unisolated CLI for this session…"),
           enabled: sidecar !== null && !changingCliIsolation && !updating && !moving,
           click: toggleWindowsCliIsolation,
         },

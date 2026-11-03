@@ -28,6 +28,7 @@ module.exports = {
   "Choose a folder on another disk. PPMA keeps its backup in a ppma-backup folder inside it.": "请在另一块磁盘上选一个文件夹，PPMA 会把备份放在里面的 ppma-backup 文件夹中。",
   "Choose a Git repository's folder. PPMA watches it from now on.": "选择一个 Git 仓库的文件夹，PPMA 会从现在起关注它。",
   "CLI isolation (quit the attached PPMA first)": "CLI 隔离（请先退出另外启动的 PPMA）",
+  "CLI isolation (starting…)": "CLI 隔离（正在启动…）",
   "Close this window to quit.": "关闭这个窗口即可退出。",
   "Closing…": "正在关闭…",
   "Code": "代码",
