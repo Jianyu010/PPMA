@@ -243,4 +243,3 @@ def test_every_published_package_carries_apache_2_0_license() -> None:
     assert ts_data["license"] == "Apache-2.0"
     assert "LICENSE" in ts_data["files"]
     assert (ts_package.parent / "LICENSE").read_text(encoding="utf-8") == root_license
-
