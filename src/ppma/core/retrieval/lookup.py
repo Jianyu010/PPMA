@@ -58,20 +58,27 @@ def lookup_entries(
         if expected is not None and expected != version:
             stale.append(entry_id)
         entries.append(entry)
-    ordered = sorted(entries, key=lambda entry: (entry.times.first_seen, entry.entry_id))
-    marks = challenges(ordered)
     return DetailsBundle(
         entries=tuple(entries),
         missing=tuple(missing),
         not_allowed=tuple(not_allowed),
         stale=tuple(stale),
-        render_digests={
-            entry.entry_id: render_digest(
-                entry, view, challenge=marks.get(entry.entry_id), work_answers=work_answers
-            )
-            for entry in entries
-        },
+        render_digests=render_digests(entries, view, work_answers=work_answers),
     )
+
+
+def render_digests(
+    entries: Sequence[Entry], view: EntryView, *, work_answers: bool = True
+) -> dict[str, str]:
+    """The digests of one set of entries exactly as a surface renders them together."""
+    ordered = sorted(entries, key=lambda entry: (entry.times.first_seen, entry.entry_id))
+    marks = challenges(ordered)
+    return {
+        entry.entry_id: render_digest(
+            entry, view, challenge=marks.get(entry.entry_id), work_answers=work_answers
+        )
+        for entry in entries
+    }
 
 
 def render_digest(

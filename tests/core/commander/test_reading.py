@@ -335,6 +335,33 @@ def test_a_reduction_drops_the_entry_from_the_full_coverage() -> None:
     assert "health-one" not in _block(reduced, SURFACE_DETAILS_EXTERNAL)
 
 
+def test_a_reduction_recomputes_challenge_digests_for_remaining_details() -> None:
+    older = _general(_plain(entry("older", "Dinner is at seven"))).model_copy(
+        update={
+            "origin": Origin.APP,
+            "times": Times(first_seen=at(-2), last_seen=at(-2), last_changed=at(-2), stated=at(-2)),
+        }
+    )
+    newer = _plain(entry("newer", "Dinner is at eight")).model_copy(
+        update={
+            "origin": Origin.APP,
+            "links": (Link(kind=LinkKind.CONTRADICTS, to="older"),),
+            "times": Times(first_seen=at(-1), last_seen=at(-1), last_changed=at(-1), stated=at(-1)),
+        }
+    )
+    part = _read(_view([older, newer]), _wake("older", "newer"))
+    assert "challenged" in _details(part)[0]
+
+    reduced, _ = part.reduced(frozenset({"general"}))
+
+    (remaining,) = _details(reduced)
+    assert remaining["id"] == "older"
+    assert "challenged" not in remaining
+    canonical = json.dumps(remaining, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+    assert reduced.coverage.full_render_digests == {"older": digest}
+
+
 def test_an_id_matched_by_several_reasons_is_listed_once() -> None:
     # ID08: one entry is one line and one detail, however many reasons reached it.
     target = _plain(entry("target", "A marker item"))
