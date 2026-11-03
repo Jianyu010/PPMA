@@ -246,6 +246,31 @@ def test_a_stable_layout_within_the_budget_keeps_its_answer_bearing_line() -> No
     assert surface.content.count("ANSWER-IN-THE-LINE") == 3, "the layout's own line, as #677 has it"
 
 
+def test_a_slice_taken_without_a_measured_size_measures_the_pointer_lines() -> None:
+    # #2296 review F3: with no size handed in, the slice's own fallback must measure the lines
+    # it carries — otherwise a small pointer surface looks over the budget, is marked sliced,
+    # and the ask is told it sees a part it does not.
+    item = OpenWorkItem(
+        kind="dispatch",
+        id="d1",
+        title="look",
+        status="answered",
+        answer={"reply": "ANSWER-MUST-APPEAR-ONCE" + "x" * (4 * DECIDE_SLICE_TOKENS)},
+        since=at(-1),
+    )
+    work = {f"e{index}": [item] for index in range(3)}
+    view = _view([_plain(entry(f"e{index}", "A note")) for index in range(3)], open_work=work)
+
+    part = decide_slice.part(
+        view.external, view.open_work, view.labeller, _wake("e0"), event_apps=(), now=NOW
+    )
+
+    assert part.sliced is False
+    shown = "".join(block.content for block in part.blocks)
+    assert "ANSWER-MUST-APPEAR-ONCE" not in shown
+    assert estimate_tokens(shown) <= DECIDE_SLICE_TOKENS
+
+
 def test_the_entry_the_wake_links_to_is_in_the_part() -> None:
     # One hop: a waking entry's links are the item it is about, and acting on it with the entry
     # it is bound to out of view is what a decision must not do.

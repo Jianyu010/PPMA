@@ -188,7 +188,7 @@ def part(
     expire score like the ones the wake names (:func:`due`).
     """
     found = surface(external, open_work)
-    measured = found.size() if size is None else size
+    measured = found.size(answers=False) if size is None else size
     forced = named(external, woke_by)
     return closeness.part(
         found,

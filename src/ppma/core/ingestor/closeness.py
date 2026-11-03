@@ -344,7 +344,7 @@ def select(
     what is left (review F4, F6). ``size`` is the surface's measured size when the caller has it:
     measuring renders the whole surface, so a stage measures once (review F8).
     """
-    if (surfaces.size() if size is None else size) <= budget:
+    if (surfaces.size(answers=answers) if size is None else size) <= budget:
         return surfaces.split()  # the whole surface fits: nothing to choose (review F1)
     available = budget - _FRAME_TOKENS
     closest = _ranked(surfaces, wanted)
@@ -418,7 +418,7 @@ def part(
     slice is measured on exactly that: decide renders a pointer and leaves the answers to its
     ``OPEN_WORK`` block (#2296), while the gate and the stages show them.
     """
-    measured = surfaces.size() if size is None else size
+    measured = surfaces.size(answers=answers) if size is None else size
     external, internal = select(
         surfaces, wanted, budget=budget, must=must, keep=keep, size=measured, answers=answers
     )
