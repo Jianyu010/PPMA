@@ -420,6 +420,50 @@ class ReservoirTests(unittest.TestCase):
                 with pytest.raises(ValidationProblem):
                     load_reservoir(self.root)
 
+    def test_answer_and_parallel_steps_are_closed_shapes(self) -> None:
+        """#2040: an `answer` names the question and one closing; `parallel` holds only
+        postable steps, so a schema-valid case never hides a step no runner can execute."""
+        valid: tuple[dict[str, Any], ...] = (
+            {"answer": {"match": "Saturday", "option": 1}},
+            {"answer": {"match": "Saturday", "option": 0}},
+            {"answer": {"match": "Saturday", "dismiss": True}},
+            {"parallel": [{"request": "Do the thing."}]},
+            {"parallel": [{"request": "one"}, {"request": "two"}]},
+            {
+                "parallel": [
+                    {"event": {"app": "synthetic", "type": "synthetic.note", "payload": {}}},
+                    {"answer": {"match": "Saturday", "dismiss": True}},
+                ]
+            },
+        )
+        for step in valid:
+            with self.subTest(step=step):
+                self._broken_case(steps=[{"request": "Synthetic request"}, step])
+                assert load_reservoir(self.root)
+        invalid: tuple[dict[str, Any], ...] = (
+            {"answer": {"match": "Saturday"}},
+            {"answer": {"match": "Saturday", "option": 1, "dismiss": True}},
+            {"answer": {"match": "Saturday", "option": -1}},
+            {"answer": {"match": "Saturday", "option": "first"}},
+            {"answer": {"match": "Saturday", "option": True}},
+            {"answer": {"match": "Saturday", "dismiss": False}},
+            {"answer": {"match": "", "option": 0}},
+            {"answer": {"match": 1, "option": 0}},
+            {"answer": {"option": 0}},
+            {"parallel": []},
+            {"parallel": [{"restart": True}]},
+            {"parallel": [{"gui": {"action": "click", "role": "button", "name": "x"}}]},
+            {"parallel": [{"wait": "settled"}]},
+            {"parallel": [{"parallel": [{"request": "x"}]}]},
+            {"parallel": [{"request": "x", "event": {"app": "a"}}]},
+            {"parallel": ["request"]},
+        )
+        for step in invalid:
+            with self.subTest(step=step):
+                self._broken_case(steps=[{"request": "Synthetic request"}, step])
+                with pytest.raises(ValidationProblem):
+                    load_reservoir(self.root)
+
     def test_new_predicate_shapes(self) -> None:
         valid: tuple[dict[str, Any], ...] = (
             {"status": {"path": "workers.refusals", "value": 0}},
@@ -474,6 +518,12 @@ class ReservoirTests(unittest.TestCase):
             {"order": {"before": {}, "after": {"ledger": {}}}},
             {"order": {"before": {"ledger": {}}, "after": {"nope": {}}}},
             {"order": {"before": {"ledger": {}}, "after": ["ledger"]}},
+            {
+                "order": {
+                    "before": {"ledger": {"kind": "decision", "count": "==2"}},
+                    "after": {"ledger": {}},
+                }
+            },
         )
         for predicate in invalid:
             with self.subTest(predicate=predicate):
