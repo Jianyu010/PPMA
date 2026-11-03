@@ -106,8 +106,8 @@ new cases added with this document or still open.
 | Group | Scope | State |
 |---|---|---|
 | G1 envelope and payloads | P01 round-trips, P02 shape refusals, P03 version/type, no payload echo, retryable table | implemented |
-| G2 lifecycle | full matrix, refusal echo, L01-L04/L12/L13, `possibly_live` | implemented |
-| G2b replay safety | applying one action twice never moves the pair (616 cells) | implemented |
+| G2 lifecycle | full matrix, refusal echo, L01/L03/L12/L13, `possibly_live`; the L02/L04 guards live in the status/control handling cases | implemented |
+| G2b replay safety | applying one action twice never moves the pair (448 cells) | implemented |
 | G3 records | schema version, unknown fields fail loudly, key routing | implemented |
 | G4 Core handling | 80+ cases across status, control, input, route, report, decision request | implemented |
 | G4b commit seam | a lost commit writes nothing and returns a transport failure; the retry commits once; a second delivery arriving mid-commit waits outside it and is answered from the receipt | implemented |

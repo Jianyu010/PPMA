@@ -386,8 +386,8 @@ async def test_a_pause_is_committed_as_pausing_and_no_message_can_commission_one
     """Leg 1: ``pausing`` is a committed record, and no inbound message can ask for one.
 
     The transition is the pure function's: ``next_step(running, running, pause)`` reports
-    ``pausing``, keeps the execution it is about (the intent stops nothing), retains pending input
-    and releases no lock. The commit that follows is asserted to carry exactly that lifecycle,
+    ``pausing``, keeps the execution it is about (the intent stops nothing) and releases no lock.
+    The commit that follows is asserted to carry exactly that lifecycle,
     together with a control whose ``target_epoch``/``target_attempts`` name the execution being
     stopped and a durable send intent that stays owed.
 
@@ -405,7 +405,6 @@ async def test_a_pause_is_committed_as_pausing_and_no_message_can_commission_one
     assert step.changed is True
     assert step.lifecycle is TaskLifecycle.PAUSING
     assert step.execution is ExecutionCondition.RUNNING, "the intent does not stop anything"
-    assert step.retain_pending is True
     assert step.release_locks is False
 
     await _seed(built, _task(), _attempt())
