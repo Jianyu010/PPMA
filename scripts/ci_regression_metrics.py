@@ -1046,21 +1046,34 @@ def _persist_reference(history: Path | None, key: dict[str, Any], payload: dict[
         ref_dir.mkdir(parents=True, exist_ok=True)
         ref_file = ref_dir / f"{_digest(key)}.json"
         with _history_lock(history):
-            cutoff, _ = _reset_cutoff(history, key)
-            if cutoff is not None:
-                # If the payload was derived from any cohort invalidated by the reset, skip write
+            cutoff, excluded = _reset_cutoff(history, key)
+            if cutoff is not None or excluded:
+                # Reject payload derived from cohorts invalidated by reset (cutoff or identity)
                 for rev in payload.get("revisions", []):
                     for c in rev.get("cohorts", []):
                         f_at = c.get("finished_at")
-                        if f_at and _timestamp(f_at) <= cutoff:
+                        if f_at and cutoff is not None and _timestamp(f_at) <= cutoff:
+                            return
+                        c_id = _digest({"run_id": c.get("run_id"), "sha": c.get("sha"), "key": key})
+                        if c_id in excluded:
                             return
                     conf_c = rev.get("confirmation_cohort")
-                    if (
-                        conf_c
-                        and conf_c.get("finished_at")
-                        and _timestamp(conf_c["finished_at"]) <= cutoff
-                    ):
-                        return
+                    if conf_c:
+                        if (
+                            conf_c.get("finished_at")
+                            and cutoff is not None
+                            and _timestamp(conf_c["finished_at"]) <= cutoff
+                        ):
+                            return
+                        conf_id = _digest(
+                            {
+                                "run_id": conf_c.get("run_id"),
+                                "sha": conf_c.get("sha"),
+                                "key": key,
+                            }
+                        )
+                        if conf_id in excluded:
+                            return
 
             if ref_file.exists():
                 try:
@@ -1071,6 +1084,32 @@ def _persist_reference(history: Path | None, key: dict[str, Any], payload: dict[
                         and existing_stamp
                         and _timestamp(existing_stamp) <= cutoff
                     )
+                    if not existing_pre_reset and excluded:
+                        for rev in existing.get("revisions", []):
+                            for c in rev.get("cohorts", []):
+                                c_id = _digest(
+                                    {
+                                        "run_id": c.get("run_id"),
+                                        "sha": c.get("sha"),
+                                        "key": key,
+                                    }
+                                )
+                                if c_id in excluded:
+                                    existing_pre_reset = True
+                                    break
+                            conf_c = rev.get("confirmation_cohort")
+                            if conf_c:
+                                conf_id = _digest(
+                                    {
+                                        "run_id": conf_c.get("run_id"),
+                                        "sha": conf_c.get("sha"),
+                                        "key": key,
+                                    }
+                                )
+                                if conf_id in excluded:
+                                    existing_pre_reset = True
+                            if existing_pre_reset:
+                                break
                     if existing.get("state") == "CONFIRMED" and not existing_pre_reset:
                         if existing.get("revision", 0) > payload.get("revision", 0):
                             return
@@ -1904,7 +1943,12 @@ def _compare_from_snapshot(
         elif percent is None:
             if b_metric.get("zero_allowance") is not None:
                 zero_allowance = float(b_metric["zero_allowance"])
-                state = "OK" if float(current) <= zero_allowance else "WARN"
+                if direction == "higher":
+                    state = "OK" if float(current) >= zero_allowance else "WARN"
+                else:
+                    state = "OK" if float(current) <= zero_allowance else "WARN"
+            elif direction == "higher":
+                state = "OK" if delta >= 0 else "WARN"
             else:
                 state = "WARN" if delta != 0 else "OK"
         elif direction == "higher":

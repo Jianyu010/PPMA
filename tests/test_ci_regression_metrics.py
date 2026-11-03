@@ -2312,6 +2312,62 @@ class TestRegressionMetrics(unittest.TestCase):
         assert persisted2 is not None
         assert persisted2["metrics"]["input_tokens"]["reference"] == 200.0
 
+        # Simulate racing compare whose cohorts have future timestamps but are in excluded:
+        future_stale = {
+            "state": "CONFIRMED",
+            "cohort_count": 6,
+            "revision": 3,
+            "revisions": [
+                {
+                    "revision": 3,
+                    "cohorts": [
+                        {
+                            "sha": SHA,
+                            "run_id": f"run-{i}",
+                            "finished_at": "2099-01-01T00:00:00Z",
+                        }
+                        for i in range(1, 6)
+                    ],
+                    "confirmation_cohort": {
+                        "sha": SHA,
+                        "run_id": "run-6",
+                        "finished_at": "2099-01-01T00:01:00Z",
+                    },
+                    "metrics": {
+                        "input_tokens": {
+                            "reference": 80.0,
+                            "limit": 84.0,
+                            "tolerance": 0.05,
+                            "direction": "lower",
+                        }
+                    },
+                }
+            ],
+            "metrics": {
+                "input_tokens": {
+                    "reference": 80.0,
+                    "limit": 84.0,
+                    "tolerance": 0.05,
+                    "direction": "lower",
+                }
+            },
+        }
+        _persist_reference(self.history, key, future_stale)
+        persisted_after_race = _load_persisted_reference(self.history, key)
+        assert persisted_after_race is not None
+        assert persisted_after_race["metrics"]["input_tokens"]["reference"] == 200.0
+
+    def test_f35_comparator_zero_reference_higher_is_better_metric(self) -> None:
+        """Accuracy score with zero best-verified reference treats positive candidate as OK."""
+        cand = extract(run(20), SHA)[0]
+        cand["medians"]["accuracy_score"] = 0.90
+        records = [extract(run(i), SHA)[0] for i in range(1, 6)]
+        for rec in records:
+            rec["medians"]["accuracy_score"] = 0.0
+
+        rep = _compare_from_snapshot(cand, records, (None, set()), bridges=[], history=None)
+        assert rep["metrics"]["accuracy_score"]["state"] == "OK"
+
 
 class TestScenarioComparison(unittest.TestCase):
     """Per-scenario trends keep each case's own baseline (#1287).
