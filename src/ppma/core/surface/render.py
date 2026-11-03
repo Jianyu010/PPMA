@@ -4,7 +4,8 @@ The split is a derived view, never stored. An entry renders as its id, category,
 confidence, tier, ``until``, links, ``challenged`` (#1143), ``unplaced`` (#262), ``holder``
 (ADR-0039), ``handles`` (ADR-0046), open work, evidence count and times: never the evidence
 list (spec §14 rule 6). The rendering is JSON text, one entry per line, in ascending creation
-order (then id).
+order (then id). A caller that carries each open record's answer once in its own block renders
+the entry's open work as a pointer instead (``answers=False``, #2296).
 """
 
 import json
