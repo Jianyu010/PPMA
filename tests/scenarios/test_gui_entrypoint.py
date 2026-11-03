@@ -295,11 +295,13 @@ def test_journey_case_runs_both_locales_through_the_gateway_double(
     case = _journey_case()
     visited: list[str] = []
     seen: dict[str, Any] = {}
+    spawns = [0]
 
     @contextmanager
     def proxy_server(*, fake_script: Any = None) -> Iterator[str]:
         assert fake_script == gui_seed.JOURNEY_SCRIPT
         seen["proxy"] = True
+        spawns[0] += 1
         yield "http://127.0.0.1:12345"
 
     @contextmanager
@@ -333,6 +335,7 @@ def test_journey_case_runs_both_locales_through_the_gateway_double(
     monkeypatch.setattr(gui_browser, "run", browser)
     receipt = gui_entrypoint.run_case(case, _context(tmp_path))
     assert seen == {"proxy": True, "stub": True}
+    assert spawns[0] == 2  # F1: each locale gets its own untouched backend
     assert visited == ["en", "zh"]
     assert receipt["hard_invariants"] is True
     assert all(receipt["steps"] + receipt["predicates"])

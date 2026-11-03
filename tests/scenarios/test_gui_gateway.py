@@ -166,6 +166,41 @@ def test_proxy_serves_settings_and_forwards_the_rest() -> None:
         inner_thread.join(timeout=5)
 
 
+def test_bodyless_post_to_test_runs_the_probe_instead_of_422() -> None:
+    """F2: fetch POSTs an empty body as Content-Length: 0; the test route must still run."""
+    proxy, proxy_thread, inner, inner_thread = _proxy_fixture()
+    try:
+        port = proxy.server_address[1]
+
+        def post(path: str) -> Any:
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            # body=None sends Content-Length: 0, exactly what the GUI's test fetch does.
+            connection.request("POST", path)
+            response = connection.getresponse()
+            payload = json.loads(response.read())
+            connection.close()
+            return response.status, payload
+
+        with stub_gateway() as gateway:
+            put = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            body = json.dumps({"kind": "openai", "base_url": gateway, "model": "ppma-journey"})
+            put.request("PUT", "/_local/engines/main", body=body)
+            saved_response = put.getresponse()
+            assert saved_response.status == 200
+            saved_response.read()
+            put.close()
+            status, tested = post("/_local/engines/main/test")
+            assert status == 200
+            assert tested["status"] == "works"
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        proxy_thread.join(timeout=5)
+        inner.shutdown()
+        inner.server_close()
+        inner_thread.join(timeout=5)
+
+
 def test_proxy_streams_the_childs_answer_without_buffering() -> None:
     proxy, proxy_thread, inner, inner_thread = _proxy_fixture()
     gate = threading.Event()

@@ -115,19 +115,20 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     checked_case = checked.model_dump(mode="json", exclude_none=True)
     spawn = gui_browser.isolated_proxy_server if use_gateway else gui_browser.isolated_fake_server
     successful = True
-    with (
-        spawn(fake_script=script) as origin,
-        gui_gateway.stub_gateway() if use_gateway else _no_gateway() as gateway,
-    ):
+    # The stateless stub may serve both locales, but each language gets its own disposable
+    # backend: the fake agent's script and the gateway double's settings are per-server state,
+    # and the second locale must start as untouched as the first (F1, opencode #2302).
+    with gui_gateway.stub_gateway() if use_gateway else _no_gateway() as gateway:
         for language in ("en", "zh"):
-            result = gui_browser.run(
-                origin,
-                checked_case,
-                output / language,
-                language=language,
-                gateway=gateway,
-                strict_console=strict_console,
-            )
+            with spawn(fake_script=script) as origin:
+                result = gui_browser.run(
+                    origin,
+                    checked_case,
+                    output / language,
+                    language=language,
+                    gateway=gateway,
+                    strict_console=strict_console,
+                )
             successful = _verified(result, checked_case, language) and successful
     # A PASS means gui_browser.run executed every declared action and checked all
     # declared predicates in *both* languages. Any failed action/route is a FAIL.

@@ -1480,9 +1480,11 @@ export function renderModel(root) {
   const statusPill = (view, slot) => {
     const draft = isDirty(slot);
     const status = draft ? "untested" : (view?.status ?? "not_configured");
-    // role=status: the pill is the slot's live verdict ("Connected" / "未连接"), so a reader
-    // and the GUI scenario journey (#2046) can name it without scraping the class list.
-    return h("span", { class: `status status-${status}`, role: "status", "data-engine-status": slot }, h("span", { class: "light" }), h("span", { class: "engine-status-label" }, draft ? t("Not saved") : (STATUS_TEXT[status] ?? status)));
+    // role=status names the slot's live verdict for readers and the GUI journey (#2046); a
+    // status's accessible name comes from the author, so it is labelled explicitly rather
+    // than left for the content to provide.
+    const label = draft ? t("Not saved") : (STATUS_TEXT[status] ?? status);
+    return h("span", { class: `status status-${status}`, role: "status", "aria-label": label, "data-engine-status": slot }, h("span", { class: "light" }), h("span", { class: "engine-status-label" }, label));
   };
 
   const messageFor = (slot) =>

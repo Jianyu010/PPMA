@@ -77,7 +77,11 @@ class GuiLedgerError(GuiCaseError):
         super().__init__(
             f"ledger {spec['kind']}/{spec['type']}: expected {spec['count']}, found {found}"
         )
-        self.predicate = {key: spec[key] for key in ("kind", "type", "count")}
+        # Keep every filter the case declared: a status-filtered outcome that fails must name
+        # that status in the evidence, not a weaker predicate than the case's (#2302 F5).
+        self.predicate = {
+            key: spec[key] for key in ("kind", "type", "count", "status") if key in spec
+        }
         self.found = found
 
 

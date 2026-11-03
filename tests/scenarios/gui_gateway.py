@@ -381,8 +381,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ forwarding to the child
     def _body(self) -> dict[str, Any]:
+        # A bodyless POST/PUT arrives as Content-Length: 0 (fetch sends an empty body for a
+        # null payload), which is no payload at all, not a malformed one: the test route is
+        # exactly such a POST (#2302 F2).
         length = self.headers.get("Content-Length")
-        if length is None:
+        if length is None or int(length) == 0:
             return {}
         raw = self.rfile.read(int(length))
         try:
@@ -611,13 +614,15 @@ def main(argv: list[str] | None = None) -> int:
     script = root / "fake-script.json"
     if script.is_file():
         command += ["--fake-script", str(script)]
+    # The child stays in this process's group: the launcher tears the session down with a
+    # group kill, and a child in its own session would outlive the SIGTERM that never runs
+    # this process's finally block (#2302 F4). The finally below remains the non-POSIX path.
     child = subprocess.Popen(
         command,
         env=env,
         cwd=str(root),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        start_new_session=True,
     )
     try:
         server.serve_forever(poll_interval=0.1)

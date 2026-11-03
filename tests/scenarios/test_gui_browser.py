@@ -1812,6 +1812,11 @@ def test_ledger_counts_support_exact_and_outcome_status(monkeypatch: Any) -> Non
         gui_browser._check_ledger(
             "http://127.0.0.1:8765", {"kind": "outcome", "type": "ui.ask", "count": "==1"}
         )
+    # F5: a status-filtered failure names the status in its structured predicate.
+    status_spec = {"kind": "outcome", "type": "ui.ask", "status": "executed", "count": "==2"}
+    with pytest.raises(gui_browser.GuiLedgerError) as raised:
+        gui_browser._check_ledger("http://127.0.0.1:8765", status_spec)
+    assert raised.value.predicate == status_spec
     with pytest.raises(GuiCaseError, match="only an outcome"):
         gui_browser._validate_ledger_spec(
             {"kind": "event", "type": "user.request", "count": "==1", "status": "executed"}
