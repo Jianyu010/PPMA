@@ -288,6 +288,45 @@ def test_weekly_memory_edge_cases_rehearse_on_the_fake_row(
     assert receipt["calls_used"] == 0
 
 
+# #2041 (review F1): the correction anchors' feed facts can only be carried by the final
+# question's answer — user.request events and no-action user.correction events start no
+# answer turn (only the request box writes answer items, src/ppma/api/inbox.py). The fake
+# row's "ok" answer fails exactly the text predicates, which is the refusal substrate; the
+# mechanics around it — every step, exactly one request card, exactly one answer, the
+# provenance counts — must hold exactly.
+@pytest.mark.parametrize(
+    ("case_id", "steps", "ledger_types"),
+    [
+        ("newer-word-supersedes", 6, {"user.request": 2, "user.correction": 1}),
+        (
+            "edit-affects-next-answer",
+            8,
+            {"notes.page_saved": 2, "user.correction": 1, "user.request": 1},
+        ),
+    ],
+)
+def test_correction_anchors_isolate_the_final_answer_on_the_fake_row(
+    tmp_path: Path, case_id: str, steps: int, ledger_types: dict[str, int]
+) -> None:
+    _, case = _checked_in(case_id)
+    context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+    receipt = live.run_case(case.model_dump(mode="json"), context)
+    assert receipt["steps"] == [True] * steps
+    expected = [not ("feed" in p and "text" in p["feed"]) for p in case.predicates]
+    assert receipt["predicates"] == expected
+    feed = json.loads((tmp_path / "feed.json").read_text())
+    assert sorted((item["kind"], item["status"]) for item in feed) == [
+        ("answer", "delivered"),
+        ("request", "done"),
+    ]
+    ledger = json.loads((tmp_path / "ledger.json").read_text())
+    for type_, wanted in ledger_types.items():
+        found = sum(
+            1 for entry in ledger if entry.get("kind") == "event" and entry.get("type") == type_
+        )
+        assert found == wanted, (type_, found)
+
+
 def _answer_feed(*bodies: str) -> list[dict[str, Any]]:
     """Answer items as ``/_local/feed`` returns them, with only the matcher fields set."""
     return [
@@ -361,6 +400,22 @@ def test_grounded_answer_predicates_refuse_the_wrong_language() -> None:
     assert live.evaluate(predicates, [], _answer_feed(translated)) == [False] * len(predicates)
     grounded = "天琴项目的评审安排在星期五上午十点，地点是二号会议室。"  # noqa: RUF001
     assert live.evaluate(predicates, [], _answer_feed(grounded)) == [True] * len(predicates)
+
+
+def test_grounded_answer_predicates_accept_valid_paraphrases() -> None:
+    """#2041 (review F2): the fact predicates tolerate the live paraphrases and abbreviations
+    a correct answer may use — "Thurs"/"3 PM", 周五, case shifts, singular/plural slides."""
+    paraphrases = [
+        ("english-request", "The review is now on Thurs at 3 PM."),
+        ("chinese-request", "评审在周五上午十点于二号会议室进行。"),
+        ("synthetic-note", "Atlas: the next step is a reading Outline."),
+        ("import-fact-required", "Borealis owes two SLIDES on the launch plan by Monday."),
+        ("edit-affects-next-answer", "Your runs sit on Thursday evenings at 18:00."),
+    ]
+    for case_id, body in paraphrases:
+        predicates = _text_predicates(case_id)
+        results = live.evaluate(predicates, [], _answer_feed(body))
+        assert results == [True] * len(predicates), case_id
 
 
 def test_the_exactly_one_answer_count_refuses_a_double_or_missing_answer() -> None:

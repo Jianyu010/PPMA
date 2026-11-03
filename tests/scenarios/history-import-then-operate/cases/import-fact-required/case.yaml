@@ -29,9 +29,10 @@ steps:
 predicates:
   - feed: {kind: answer, count: "==1"}
   - feed: {kind: request, status: done, count: "==1"}
-  # The distinguishing facts the question leaves unstated: the slides and the day.
-  - feed: {kind: answer, text: "~slide", count: ">=1"}
-  - feed: {kind: answer, text: "~Monday", count: ">=1"}
+  # The distinguishing facts the question leaves unstated: the slides and the day;
+  # case-insensitive and singular/plural tolerant (review F2).
+  - feed: {kind: answer, text: "~(?i)slides?", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)monday", count: ">=1"}
   - ledger: {kind: event, type: import.finished, count: "==1"}
   - ledger: {kind: decision, count: ">=1"}
 source_tests: [tests/soak/test_night.py, tests/api/test_imports.py, tests/scenarios/test_live_entrypoint.py]

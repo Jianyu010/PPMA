@@ -41,7 +41,7 @@ predicates:
   # The correction itself is on the ledger once, with its provenance.
   - ledger: {kind: event, type: user.correction, count: "==1"}
   # The next answer carries the user's own words; an answer repeating the old record fails.
-  - feed: {kind: answer, text: "~(?i)thursday", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)thurs(?:day)?", count: ">=1"}
   - feed: {kind: request, status: done, count: "==1"}
   - ledger: {kind: decision, count: ">=3"}
 source_tests:

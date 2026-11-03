@@ -33,9 +33,10 @@ predicates:
   - feed: {kind: answer, count: "==1"}
   # The request was decided, not left working.
   - feed: {kind: request, status: done, count: "==1"}
-  # Both seeded facts, absent from the question, reach the answer's text.
-  - feed: {kind: answer, text: "~(?i)thursday", count: ">=1"}
-  - feed: {kind: answer, text: "~15:00", count: ">=1"}
+  # Both seeded facts, absent from the question, reach the answer's text. The alternations
+  # tolerate live paraphrase: "Thurs" for "Thursday", "3 PM" for "15:00" (review F2).
+  - feed: {kind: answer, text: "~(?i)thurs(?:day)?", count: ">=1"}
+  - feed: {kind: answer, text: "~((15:00)|(3(:00)?\\s?[Pp][Mm]))", count: ">=1"}
   # The seed itself is on the ledger with its provenance.
   - ledger: {kind: event, type: notes.page_saved, count: "==1"}
   - ledger: {kind: decision, count: ">=2"}
