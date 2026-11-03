@@ -140,7 +140,16 @@ def test_render_entry_can_leave_the_answer_to_the_asks_open_work_block() -> None
             "since": at(3).isoformat(),
         }
     ]
-    assert render_entry(entries["low"], work)["open_work"][0]["answer"] == answer
+    assert render_entry(entries["low"], work)["open_work"] == [
+        {
+            "kind": "dispatch",
+            "id": "d1",
+            "title": "look",
+            "status": "answered",
+            "answer": answer,
+            "since": at(3).isoformat(),
+        }
+    ]
 
 
 def test_render_surface_can_render_open_work_as_a_pointer() -> None:
