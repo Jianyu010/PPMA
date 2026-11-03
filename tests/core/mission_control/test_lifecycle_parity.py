@@ -545,10 +545,56 @@ SETTLEMENT_ROWS: tuple[SettlementRow, ...] = (
         ExecutionCondition.FAILED,
         DispatchOutcome.FAILED,
     ),
+    SettlementRow(
+        "a reviewed failure on a paused task keeps the failure it proved",
+        TaskLifecycle.PAUSED,
+        ExecutionCondition.UNKNOWN,
+        False,
+        TaskLifecycle.PAUSED,
+        ExecutionCondition.FAILED,
+        DispatchOutcome.FAILED,
+    ),
+    SettlementRow(
+        "a reviewed deliverable never overwrites the end the record already proved",
+        TaskLifecycle.PAUSED,
+        ExecutionCondition.FAILED,
+        False,
+        TaskLifecycle.PAUSED,
+        ExecutionCondition.FAILED,
+    ),
+    SettlementRow(
+        "a reviewed failure never relabels a stop the record already proved",
+        TaskLifecycle.PAUSED,
+        ExecutionCondition.STOPPED,
+        False,
+        TaskLifecycle.PAUSED,
+        ExecutionCondition.STOPPED,
+        DispatchOutcome.FAILED,
+    ),
+    SettlementRow(
+        "a reviewed stop keeps the stop the record already proved",
+        TaskLifecycle.PAUSED,
+        ExecutionCondition.STOPPED,
+        False,
+        TaskLifecycle.PAUSED,
+        ExecutionCondition.STOPPED,
+        DispatchOutcome.STOPPED,
+    ),
+    SettlementRow(
+        "a reviewed cancellation on a paused task records the stop it proves",
+        TaskLifecycle.PAUSED,
+        ExecutionCondition.UNKNOWN,
+        False,
+        TaskLifecycle.PAUSED,
+        ExecutionCondition.STOPPED,
+        DispatchOutcome.STOPPED,
+    ),
 )
 
 
-async def _settle_reviewed(harness: Harness, row: SettlementRow) -> dict[str, object] | None:
+async def _settle_reviewed(
+    harness: Harness, row: SettlementRow, *, bound_elsewhere: bool = False
+) -> dict[str, object] | None:
     """Seed one reviewed terminal execution and let the settlement decide the pair."""
     from dataclasses import asdict
     from datetime import timedelta
@@ -557,6 +603,7 @@ async def _settle_reviewed(harness: Harness, row: SettlementRow) -> dict[str, ob
     from ppma.core.mission_control.plan import MissionCommit, MissionWrite
     from ppma.core.mission_control.settlement import settle_result
     from ppma.core.mission_control.watch import WatchSpec
+    from ppma_contracts.ids import new_ulid
     from tests.core.workers import helpers
 
     watch = (
@@ -571,16 +618,32 @@ async def _settle_reviewed(harness: Harness, row: SettlementRow) -> dict[str, ob
         if row.watching
         else None
     )
+    binding = _binding(status=row.execution)
+    if bound_elsewhere:
+        # A resume allocated the next attempt while the review was still in flight: the same
+        # owner epoch, a binding that no longer names the reviewed execution (#1519 F12).
+        binding = binding.model_copy(
+            update={"attempt_id": SECOND_ATTEMPT_ID, "dispatch_id": new_ulid()}
+        )
     task = await harness.task(
         lifecycle=row.lifecycle,
         execution=row.execution,
-        binding=_binding(status=row.execution),
+        binding=binding,
         watch=watch,
         source_dispatch_id=DISPATCH_ID,
     )
     await harness.seed(
         task, await harness.attempt(condition=ExecutionCondition.RUNNING), _lock(TASK_ID)
     )
+    if bound_elsewhere:
+        await harness.seed(
+            await harness.attempt(
+                attempt_id=SECOND_ATTEMPT_ID,
+                dispatch_id=str(binding.dispatch_id),
+                status_sequence=0,
+                start_revision=1,
+            )
+        )
     await harness.committer.commit_mission(
         SPACE,
         MissionCommit(
@@ -645,7 +708,7 @@ async def test_a_reviewed_failure_settles_task_binding_and_attempt_together() ->
     from ppma.core.mission_control import keys as mission_keys
 
     harness = Harness()
-    task = await _settle_reviewed(harness, SETTLEMENT_ROWS[-1])
+    task = await _settle_reviewed(harness, SETTLEMENT_ROWS[5])
     assert task is not None
     assert task["lifecycle"] == TaskLifecycle.FAILED.value
     assert task["execution"] == ExecutionCondition.FAILED.value
@@ -694,5 +757,31 @@ async def test_a_refused_completion_records_the_reviewed_end_below_the_owners_fe
     assert not await harness.absent(LOCK_KEY), "the lock is the pause's and the start's to release"
     attempt = await harness.stored(mission_keys.attempt_key(ATTEMPT_ID))
     assert attempt["condition"] == ExecutionCondition.STOPPED.value, "the review ended it"
+    staged = await harness.stored("staged_mission_results/" + ATTEMPT_ID)
+    assert staged["reviewed"] is True, "the review is archived, not re-applied"
+
+
+@pytest.mark.anyio
+async def test_a_reviewed_attempt_ends_even_when_the_binding_already_moved_on() -> None:
+    """The reviewed execution's own record ends, though the task is no longer bound to it.
+
+    A resume can allocate the next attempt between the review's own commit and the settlement.
+    Ending nothing would leave the reviewed dispatch final beside an attempt that may still be
+    live — the ``dispatch_final_attempt_live`` hold — on the task the resume just started. Only an
+    attempt the owner has fenced (an older epoch) is left alone (#1519 F12).
+    """
+    from ppma.core.mission_control import keys as mission_keys
+
+    harness = Harness()
+    task = await _settle_reviewed(harness, SETTLEMENT_ROWS[0], bound_elsewhere=True)
+    assert task is not None
+    assert task["lifecycle"] == TaskLifecycle.RUNNING.value, "the resumed task is not ours to move"
+    assert task["execution"] == ExecutionCondition.RUNNING.value
+    binding = task["binding"]
+    assert isinstance(binding, dict)
+    assert binding["attempt_id"] == SECOND_ATTEMPT_ID, "the resume keeps the binding it published"
+    assert task["task_revision"] == 0
+    attempt = await harness.stored(mission_keys.attempt_key(ATTEMPT_ID))
+    assert attempt["condition"] == ExecutionCondition.STOPPED.value, "the reviewed attempt ended"
     staged = await harness.stored("staged_mission_results/" + ATTEMPT_ID)
     assert staged["reviewed"] is True, "the review is archived, not re-applied"

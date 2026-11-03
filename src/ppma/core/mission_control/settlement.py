@@ -16,6 +16,7 @@ from ppma.core.mission_control.models import (
     MissionTask,
 )
 from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+from ppma.hyper_agent.ports.harness import DispatchOutcome
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.ids import new_ulid
 
@@ -51,15 +52,22 @@ async def settle_result(
     terminalized = False
     task_advanced = False
     # The reviewed dispatch is terminal, so the execution it settles ends in the condition the
-    # review settles it in: ``stopped`` for a deliverable, ``failed`` for a failure. The task, its
-    # binding and the attempt record then all carry it, or consistency reports the settlement's own
-    # task as a binding/attempt disagreement (#1519 F2).
-    ended = wire.ExecutionCondition.STOPPED
-    if (
-        task.binding is not None
-        and task.binding.attempt_id == attempt_id
-        and task.owner_epoch == attempt.owner_epoch
-    ):
+    # review itself proves: a failure — or a budget or timeout end — is a failure, a cancelled run
+    # is the stop it was, and a completed deliverable ends the execution it settled (#1519 F11).
+    # An end the record already proved is never overwritten, either way: a stop the host confirmed
+    # stays the stop the Host still reconciles it by, and a `failed` execution keeps its failure
+    # beside a deliverable. The task, its binding and the attempt record then all carry it, or
+    # consistency reports the settlement's own task as a binding/attempt disagreement (#1519 F2).
+    reviewed = (
+        wire.ExecutionCondition.STOPPED
+        if result.outcome in (DispatchOutcome.COMPLETED, DispatchOutcome.STOPPED)
+        else wire.ExecutionCondition.FAILED
+    )
+    ended = task.execution if execution_ended(task.execution) else reviewed
+    binding = task.binding
+    same_epoch = task.owner_epoch == attempt.owner_epoch
+    bound = same_epoch and binding is not None and binding.attempt_id == attempt_id
+    if bound:
         # Which pair that leaves is the one lifecycle authority's question, not a second table
         # here (#1519): the completion step records the ended execution — and settles a committed
         # pause — and a cycle that does not keep the task then accepts the reviewed outcome.
@@ -98,19 +106,32 @@ async def settle_result(
             released = releases and bool(task.resource_locks)
             task_advanced = step.changed or task.checkpoint_ref != key or released
             moved = True
-        changed.append(
-            task.model_copy(
-                update={
-                    "lifecycle": step.lifecycle if moved else task.lifecycle,
-                    "execution": ended,
-                    "task_revision": task.task_revision + int(task_advanced),
-                    "binding": task.binding.model_copy(update={"status": ended}),
-                    "checkpoint_ref": key if moved else task.checkpoint_ref,
-                    "resource_locks": () if releases else task.resource_locks,
-                    "updated_at": now,
-                }
+        if binding is not None:
+            changed.append(
+                task.model_copy(
+                    update={
+                        "lifecycle": step.lifecycle if moved else task.lifecycle,
+                        "execution": ended,
+                        "task_revision": task.task_revision + int(task_advanced),
+                        "binding": binding.model_copy(update={"status": ended}),
+                        "checkpoint_ref": key if moved else task.checkpoint_ref,
+                        "resource_locks": () if releases else task.resource_locks,
+                        "updated_at": now,
+                    }
+                )
             )
-        )
+        if releases:
+            deletes = tuple(
+                record.key
+                for record in await state.list(space, prefix=keys.LOCKS_PREFIX)
+                if record.value.get("task_id") == task.task_id
+            )
+    if same_epoch and not attempt.fenced:
+        # The reviewed execution's own record ends whether or not the task still binds it: a
+        # resume can allocate the next attempt between the review's commit and this settlement,
+        # and a final dispatch beside an attempt that may still be live is the hold consistency
+        # reports on the task the resume just started (#1519 F12). A fenced attempt is an older
+        # epoch's evidence, which ADR-0044 keeps exactly as it was found.
         changed.insert(
             0,
             attempt.model_copy(
@@ -121,12 +142,6 @@ async def settle_result(
                 }
             ),
         )
-        if releases:
-            deletes = tuple(
-                record.key
-                for record in await state.list(space, prefix=keys.LOCKS_PREFIX)
-                if record.value.get("task_id") == task.task_id
-            )
     extra = [
         MissionWrite(key, {**staged.value, "reviewed": True}),
         MissionWrite(

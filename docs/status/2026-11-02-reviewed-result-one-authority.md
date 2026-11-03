@@ -24,7 +24,12 @@
   pause still commits at the revision its control was planned against. A pause of a task whose
   execution already reads ended — `stopped` or `failed` — is itself a verified end: the step
   releases the dead execution's lock, keeping the recorded condition, instead of leaving the
-  resource held by a task that is not running. Because a reviewed failure now settles the task's
-  execution as `failed`, the workspace sweeps read every ended condition as a finished execution
-  whose workspace can go, instead of requiring `stopped`. The parity table drives the settlement
+  resource held by a task that is not running, and that state is not a dead end — a paused task
+  whose execution is proven over may be resumed or started again, while a pause that never
+  proved its stop stays refused. The condition a review records is the one it proves — a
+  cancelled run is the stop the Host reconciles it by, a failure is a failure — and it never
+  overwrites an end the record already proved, so a paused task keeps the failure or stop its
+  own evidence recorded. Because a reviewed failure now settles the task's execution as
+  `failed`, the workspace sweeps read every ended condition as a finished execution whose
+  workspace can go, instead of requiring `stopped`. The parity table drives the settlement
   entry point over the same committed state as the owner and protocol entries.

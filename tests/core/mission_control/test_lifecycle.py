@@ -465,6 +465,23 @@ def test_l03_a_pause_of_an_ended_execution_releases_its_locks() -> None:
     assert never_started.release_locks is False, "nothing ran, so there is no lock to release"
 
 
+def test_l01_a_pause_after_a_proven_failure_can_resume_or_start_again() -> None:
+    """A failure ended the execution too, so the pause it leaves is a resumable one (L01).
+
+    ``_pause`` keeps the recorded end, which for a status line that proved a failure is
+    ``failed``. The start and resume rules must read that as ended, or the pause it just wrote is
+    a pair no owner operation accepts again (#1519 F10).
+    """
+    assert possibly_live(TaskLifecycle.PAUSED, ExecutionCondition.FAILED) is False
+    for action in (LifecycleAction.RESUME, LifecycleAction.START):
+        step = next_step(TaskLifecycle.PAUSED, ExecutionCondition.FAILED, action)
+        assert step.accepted is True, f"{action.value} accepts a paused task that failed"
+        assert step.lifecycle is TaskLifecycle.RUNNING
+    assert possibly_live(TaskLifecycle.PAUSED, ExecutionCondition.UNKNOWN) is True, (
+        "an unconfirmed stop still blocks a fresh start"
+    )
+
+
 @pytest.mark.parametrize("lifecycle", _TERMINAL_LIFECYCLES)
 def test_l03_pause_on_terminal_is_refused(lifecycle: TaskLifecycle) -> None:
     """L03: a terminal task cannot be paused."""

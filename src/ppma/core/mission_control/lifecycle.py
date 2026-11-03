@@ -91,10 +91,11 @@ def terminal(lifecycle: TaskLifecycle) -> bool:
 def possibly_live(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> bool:
     """Whether an execution may still be running for this pair (§13.2).
 
-    ``unknown`` counts as possibly live, so an unconfirmed stop blocks a fresh start; a
-    confirmed stop, a terminal lifecycle, or a ``ready`` task that never started does not.
+    ``unknown`` counts as possibly live, so an unconfirmed stop blocks a fresh start; an ended
+    execution — a stop or a failure — a terminal lifecycle, or a ``ready`` task that never started
+    does not.
     """
-    if execution is ExecutionCondition.STOPPED:
+    if execution_ended(execution):
         return False
     if _is_terminal(lifecycle):
         return False
@@ -297,8 +298,10 @@ def _resume(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> L
     if lifecycle is TaskLifecycle.PAUSING:
         return _refused(lifecycle, execution, "resume during pausing")
     if lifecycle is TaskLifecycle.PAUSED:
-        if execution is not ExecutionCondition.STOPPED:
-            return _refused(lifecycle, execution, "pause not confirmed stopped")
+        if not execution_ended(execution):
+            # A pause that kept a proven end — a stop or a failure — is resumable; one whose
+            # execution was never proven over is not (#1519 F10).
+            return _refused(lifecycle, execution, "pause not confirmed ended")
         return _step(
             TaskLifecycle.RUNNING,
             ExecutionCondition.STARTING,
