@@ -143,6 +143,26 @@ def test_a_distilled_draft_is_accepted_by_the_reservoir(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
+    # `check` also validates the #2039 coverage manifest.
+    (root / "coverage.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "version": 1,
+                "capabilities": [
+                    {
+                        "id": "core-demo-capability",
+                        "title": "Demo capability",
+                        "description": "Synthetic coverage for distilled draft test",
+                        "cadence": "weekly",
+                        "proof_kind": ["fake"],
+                        "rows": [{"platform": "linux", "backend": "fake"}],
+                        "in_suite": ["tests/scenarios/test_distill.py"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
     draft = distill(
         _recording(tmp_path), case_id="long-trace", scenario="core-demo", synthetic=True
     )

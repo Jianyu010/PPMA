@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from scripts.ci_gate import GitHub
-from scripts.ci_release import TAG_PREFIX, _text, proved, released
+from scripts.ci_release import TAG_PREFIX, _newest_jobs, _text, proved, released
 
 BASE_REF = "refs/heads/main"
 
@@ -85,6 +85,36 @@ def next_tag(newest: tuple[int, int, int] | None) -> str:
     return f"{TAG_PREFIX}{major}.{minor}.{patch + 1}"
 
 
+def check_gui_evidence(needs: dict[str, Any], jobs: list[dict[str, Any]]) -> tuple[bool, str]:
+    """Ensure required GUI/product evidence ran, was not skipped, and did not fail (#2039)."""
+    gui_needs = {name: job for name, job in needs.items() if "gui" in name.lower()}
+    for name, job in sorted(gui_needs.items()):
+        if job.get("result") == "skipped":
+            return False, f"GUI evidence is skipped: {name} was skipped"
+        if job.get("result") != "success":
+            return False, f"the night is red: {name} did not succeed"
+
+    gui_prefixes = ("gui-fake", "gui controls", "gui-report", "gui /")
+    gui_jobs = [
+        job
+        for job in _newest_jobs(jobs)
+        if any(prefix in str(job.get("name")).lower() for prefix in gui_prefixes)
+    ]
+    if not gui_jobs and not gui_needs:
+        return False, "GUI evidence is absent: nightly requires GUI controls evidence"
+    for job in gui_jobs:
+        if job.get("conclusion") == "skipped":
+            return False, f"GUI evidence is skipped: {job.get('name')} was skipped"
+        if job.get("conclusion") in ("failure", "cancelled"):
+            return False, f"the night is red: {job.get('name')} did not succeed"
+        for step in job.get("steps") or []:
+            if step.get("conclusion") == "skipped":
+                return False, f"GUI evidence is skipped: step {step.get('name')} was skipped"
+            if step.get("conclusion") in ("failure", "cancelled"):
+                return False, f"the night is red: step {step.get('name')} did not succeed"
+    return True, ""
+
+
 def decide(
     *,
     ref: str,
@@ -98,6 +128,9 @@ def decide(
     and ``compare(tag)`` is the compare API's status of ``tag...sha``."""
     if ref != BASE_REF:
         return Decision(None, f"not main ({ref})")
+    gui_ok, gui_reason = check_gui_evidence(needs, jobs)
+    if not gui_ok:
+        return Decision(None, gui_reason)
     failed = sorted(name for name, job in needs.items() if job.get("result") != "success")
     if failed:
         return Decision(None, f"the night is red: {', '.join(failed)} did not succeed")

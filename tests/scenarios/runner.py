@@ -31,11 +31,15 @@ from tests.scenarios.schema import (
     BACKENDS,
     TIERS,
     Case,
+    CoverageManifest,
     Scenario,
     ValidationProblem,
+    load_coverage,
     load_impact,
     load_reservoir,
+    validate_performance_pack,
 )
+from tests.scenarios.vote import evaluate_coverage
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 LANE = re.compile(r"[a-z0-9][a-z0-9_./-]{0,79}\Z")
@@ -1053,6 +1057,24 @@ def run(
             selected = [row for row in rows if f"{row[0].id}/{row[1].id}" in chosen]
             shadow_rows = [row for row in rows if f"{row[0].id}/{row[1].id}" in shadow]
         repeats = report["repeats_per_case"]
+
+        coverage_manifest: CoverageManifest | None = None
+        coverage_digest: str | None = None
+        pack_cases: set[str] = set()
+        pack_valid: bool = False
+        try:
+            coverage_manifest, coverage_digest = load_coverage(selected_root, entries)
+            pack_valid, pack_cases = validate_performance_pack(coverage_manifest, entries)
+        except Exception:
+            pass
+        report["coverage_manifest_sha256"] = coverage_digest
+        report["performance_pack_valid"] = pack_valid
+
+        def case_repeats(sc_id: str, c_id: str) -> int:
+            if tier == "nightly" and pack_valid and f"{sc_id}/{c_id}" in pack_cases:
+                return 3
+            return int(repeats)
+
         # Nightly reserves its one predicate retry per case (spec §7.2); the checked-in nightly
         # budget already counts twice each case. Reserving it here keeps the hard cap honest.
         retry_reserve = 1 if tier == "nightly" else 0
@@ -1062,11 +1084,14 @@ def run(
         budget = (
             0
             if backend == "fake"
-            else sum(case.budget.calls * (repeats + retry_reserve) for _, case, _ in selected)
+            else sum(
+                case.budget.calls * (case_repeats(sc.id, case.id) + retry_reserve)
+                for sc, case, _ in selected
+            )
             + sum(case.budget.calls for _, case, _ in shadow_rows)
         )
         report["selected_cases"] = len(selected)
-        report["planned_attempts"] = len(selected) * repeats
+        report["planned_attempts"] = sum(case_repeats(sc.id, case.id) for sc, case, _ in selected)
         report["reserved_call_ceiling"] = budget
         if not selected or budget > max_calls:
             report["attempts_skipped"] = report["planned_attempts"]
@@ -1127,7 +1152,8 @@ def run(
                 report["cancelled"] = True
                 break
             passes = hard_failures = decided = 0
-            for repeat in range(1, repeats + 1):
+            this_case_repeats = case_repeats(scenario.id, case.id)
+            for repeat in range(1, this_case_repeats + 1):
                 if stop():
                     report["cancelled"] = True
                     break
@@ -1295,6 +1321,46 @@ def run(
             )
             else "NOT_VERIFIED"
         )
+        if coverage_manifest is not None:
+            cov_result = evaluate_coverage(
+                coverage_manifest,
+                tier=tier,
+                case_verdicts={f"{v['scenario_id']}/{v['case_id']}": v for v in verdicts},
+                attempts=decisions,
+                candidate_sha=sha,
+            )
+            report["required_coverage_verdict"] = cov_result.state
+            report["required_coverage_reason"] = cov_result.reason
+            report["required_coverage"] = cov_result.details
+        else:
+            report["required_coverage_verdict"] = "BLOCKED"
+            report["required_coverage_reason"] = "coverage manifest unavailable"
+            report["required_coverage"] = {}
+
+        report["recovery_verdict"] = "BLOCKED"
+        report["performance_verdict"] = (
+            "PASS"
+            if (pack_valid and report["required_coverage_verdict"] == "PASS")
+            else ("NO_BASELINE" if not pack_valid else "BLOCKED")
+        )
+        report["legacy_rollout_state"] = "REPORT_ONLY"
+
+        if rate_bar:
+            functional_verdict = (
+                "PASS"
+                if len(decisions) == report["planned_attempts"]
+                and (report["counted_passes"] >= 1 or not counted)
+                else "FAIL"
+            )
+        else:
+            functional_verdict = (
+                "PASS"
+                if len(decisions) == report["planned_attempts"]
+                and all(item["state"] in ("OBSERVED_PASS", "NOT_COMPARABLE") for item in decisions)
+                else "FAIL"
+            )
+        report["functional_verdict"] = functional_verdict
+
         if report["cancelled"]:
             # Fail closed: a cancelled run never reports success, even when the signal
             # arrived after the last planned slot was decided, because the operator asked

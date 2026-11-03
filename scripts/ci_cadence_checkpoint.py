@@ -81,6 +81,7 @@ def _manifest(
     nightly_run_id: int,
     nightly_attempt: int,
     artifacts: Mapping[str, Any],
+    coverage_manifest_sha256: str | None = None,
 ) -> str:
     """One canonical digest binding the tag to the exact evidence that was verified."""
     payload = {
@@ -90,6 +91,7 @@ def _manifest(
             "nightly_run_id": nightly_run_id,
             "sha": candidate,
         },
+        "coverage_manifest_sha256": coverage_manifest_sha256,
         "source": {"attempt": source_attempt, "run_id": source_run_id, "sha": source_sha},
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
@@ -246,6 +248,12 @@ def advance(
         "created": False,
         "biweekly_candidate": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
+        "coverage_manifest_sha256": None,
+        "required_coverage_verdict": None,
+        "recovery_verdict": None,
+        "performance_verdict": None,
+        "legacy_rollout_state": None,
+        "full_cadence_contract": "NOT_AUTHORIZED",
     }
     try:
         rows_ran, rows_blocked, rows_not_configured, rows_not_proven = _row_accounting(
@@ -310,6 +318,12 @@ def advance(
         return result
 
     report = inspect(gh, download, repo=repo, run_id=run_id, attempt=attempt, sha=sha)
+    result["coverage_manifest_sha256"] = report.get("coverage_manifest_sha256")
+    result["required_coverage_verdict"] = report.get("required_coverage_verdict")
+    result["recovery_verdict"] = report.get("recovery_verdict")
+    result["performance_verdict"] = report.get("performance_verdict")
+    result["legacy_rollout_state"] = report.get("legacy_rollout_state")
+    result["full_cadence_contract"] = report.get("full_cadence_contract", "NOT_AUTHORIZED")
     if report.get("state") != "OBSERVED_PASS":
         return block(
             f"Weekly proof not authenticated ({_flat(report.get('state'))}: "
@@ -395,6 +409,7 @@ def advance(
         nightly_run_id=nightly_run_id,
         nightly_attempt=nightly_attempt,
         artifacts=artifacts,
+        coverage_manifest_sha256=result["coverage_manifest_sha256"],
     )
     proof = weekly(
         {

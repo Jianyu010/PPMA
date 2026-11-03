@@ -62,6 +62,24 @@ class ReservoirTests(unittest.TestCase):
             self.root / "impact.yaml",
             {"version": 1, "entries": [{"paths": ["src/*"], "scenarios": ["case-family"]}]},
         )
+        # `check` also validates the checked-in coverage manifest (#2039).
+        self._write(
+            self.root / "coverage.yaml",
+            {
+                "version": 1,
+                "capabilities": [
+                    {
+                        "id": "case-family-capability",
+                        "title": "Family capability",
+                        "description": "Synthetic coverage for reservoir schema tests",
+                        "cadence": "weekly",
+                        "proof_kind": ["fake"],
+                        "rows": [{"platform": "linux", "backend": "fake"}],
+                        "in_suite": ["tests/scenarios/test_schema.py"],
+                    }
+                ],
+            },
+        )
         fixture = self.case_path.parent / "fixtures" / "data.json"
         fixture.parent.mkdir(parents=True)
         fixture.write_text(json.dumps({"synthetic": True}), encoding="utf-8")

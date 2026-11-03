@@ -542,6 +542,31 @@ class WeeklyCheckpointTests(unittest.TestCase):
 
         assert digest(1) != digest(2)
 
+    def test_manifest_digest_binds_coverage_manifest_sha256(self) -> None:
+        def digest(cov_hash: str | None) -> str:
+            return _manifest(
+                source_run_id=RUN_ID,
+                source_attempt=ATTEMPT,
+                source_sha=A,
+                candidate=B,
+                nightly_run_id=NIGHTLY_RUN_ID,
+                nightly_attempt=NIGHTLY_ATTEMPT,
+                artifacts={"weekly": "0" * 64},
+                coverage_manifest_sha256=cov_hash,
+            )
+
+        assert digest(None) != digest("c" * 64)
+        assert digest("c" * 64) != digest("d" * 64)
+
+    def test_advance_propagates_separated_coverage_states(self) -> None:
+        result = self.assess()
+        assert "coverage_manifest_sha256" in result
+        assert "required_coverage_verdict" in result
+        assert "recovery_verdict" in result
+        assert "performance_verdict" in result
+        assert "legacy_rollout_state" in result
+        assert "full_cadence_contract" in result
+
     def test_nightly_must_still_be_green_for_the_candidate(self) -> None:
         for field, value in (("conclusion", "failure"), ("head_sha", A), ("head_branch", "dev")):
             with self.subTest(field=field):

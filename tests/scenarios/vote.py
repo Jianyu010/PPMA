@@ -12,9 +12,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from statistics import median
-from typing import Literal
+from typing import Any, Literal
 
 from tests.scenarios.judge import JudgeEvidence, Rubric, TrustedJudgeSource, verify_response
+from tests.scenarios.schema import Capability, CoverageManifest
 
 Verdict = Literal["PASS", "FAIL", "BLOCKED", "STALE", "NOT_COMPARABLE"]
 Tier = Literal["nightly", "weekly", "biweekly"]
@@ -679,4 +680,235 @@ def vote_scenario(
         cases=tuple(cases),
         triage_required=verdict == "FAIL",
         required_invariants=required,
+    )
+
+
+@dataclass(frozen=True)
+class CapabilityResult:
+    """Evaluation result for one required capability obligation (#2039)."""
+
+    capability_id: str
+    state: Verdict
+    reason: str | None
+    deterministic: bool
+    details: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CoverageResult:
+    """Evaluation result for the entire required capability manifest (#2039)."""
+
+    state: Verdict
+    tier: str
+    reason: str | None
+    capabilities: Mapping[str, CapabilityResult]
+    passed_capabilities: int
+    total_capabilities: int
+    details: Mapping[str, Any] = field(default_factory=dict)
+
+
+def evaluate_capability_coverage(
+    capability: Capability,
+    case_verdicts: Mapping[str, Any],
+    attempts: Sequence[Mapping[str, Any]],
+    candidate_sha: str,
+) -> CapabilityResult:
+    """Evaluate one required capability obligation independently of lifecycle voting (#2039).
+
+    Every required deterministic case must pass.
+    Stochastic 2/3 is permitted only within equivalent repetitions/variants of one behavior,
+    never across independent required capabilities.
+    """
+    if not capability.cases and not capability.in_suite:
+        # Stub or unpopulated pack capability
+        return CapabilityResult(
+            capability_id=capability.id,
+            state="BLOCKED",
+            reason="no bound cases or selectors",
+            deterministic=True,
+        )
+
+    for binding in capability.cases:
+        target_id = binding.case
+        # Use replacement if original was not in verdicts and replacement exists
+        if (
+            target_id not in case_verdicts
+            and binding.replacement
+            and binding.replacement in case_verdicts
+        ):
+            target_id = binding.replacement
+
+        if target_id not in case_verdicts:
+            return CapabilityResult(
+                capability_id=capability.id,
+                state="BLOCKED",
+                reason=f"missing required case evidence for {target_id}",
+                deterministic=True,
+            )
+
+        verdict_item = case_verdicts[target_id]
+        scenario_id, _, case_id = target_id.partition("/")
+
+        # Locate attempts for this case
+        case_attempts = [
+            a
+            for a in attempts
+            if (
+                (a.get("scenario_id") == scenario_id and a.get("case_id") == case_id)
+                or (f"{a.get('scenario_id')}/{a.get('case_id')}" == target_id)
+            )
+        ]
+
+        if not case_attempts:
+            return CapabilityResult(
+                capability_id=capability.id,
+                state="BLOCKED",
+                reason=f"missing attempts for {target_id}",
+                deterministic=True,
+            )
+
+        # Check candidate SHA binding
+        for a in case_attempts:
+            att_sha = a.get("sha") or (a.get("pin") or {}).get("sha") or a.get("candidate_sha")
+            if att_sha and att_sha != candidate_sha:
+                return CapabilityResult(
+                    capability_id=capability.id,
+                    state="BLOCKED",
+                    reason=(
+                        f"attempt for {target_id} from different SHA: "
+                        f"{att_sha[:7]} vs {candidate_sha[:7]}"
+                    ),
+                    deterministic=True,
+                )
+
+        # Hard invariant failure check
+        if any(a.get("hard_invariant_failed", False) for a in case_attempts):
+            return CapabilityResult(
+                capability_id=capability.id,
+                state="FAIL",
+                reason="hard_invariant",
+                deterministic=True,
+            )
+
+        # Required invariants check
+        if capability.required_invariants:
+            for req_inv in capability.required_invariants:
+                for a in case_attempts:
+                    invs = a.get("hard_invariants", {})
+                    if not isinstance(invs, Mapping) or not invs.get(req_inv):
+                        return CapabilityResult(
+                            capability_id=capability.id,
+                            state="BLOCKED",
+                            reason=f"missing required invariant: {req_inv}",
+                            deterministic=True,
+                        )
+
+        # Check case hash
+        if binding.hash:
+            for a in case_attempts:
+                att_hash = (
+                    a.get("case_sha256")
+                    or a.get("case_hash")
+                    or (a.get("pin") or {}).get("case_hash")
+                )
+                if att_hash and att_hash != binding.hash:
+                    return CapabilityResult(
+                        capability_id=capability.id,
+                        state="BLOCKED",
+                        reason=f"stale case hash for {target_id}",
+                        deterministic=True,
+                    )
+
+        # Check verdict: deterministic vs stochastic
+        case_state = (
+            verdict_item.get("state")
+            if isinstance(verdict_item, Mapping)
+            else getattr(verdict_item, "verdict", None)
+        )
+        if case_state == "FAIL":
+            return CapabilityResult(
+                capability_id=capability.id,
+                state="FAIL",
+                reason="case execution failed",
+                deterministic=len(case_attempts) <= 1,
+            )
+        elif case_state in ("BLOCKED", "STALE"):
+            return CapabilityResult(
+                capability_id=capability.id,
+                state="BLOCKED",
+                reason=f"case execution {case_state}",
+                deterministic=len(case_attempts) <= 1,
+            )
+
+        # Check stochastic 2/3 bar if multiple non-retry attempts exist
+        primary_attempts = [a for a in case_attempts if a.get("retry", 0) == 0]
+        if len(primary_attempts) > 1:
+            passes = sum(
+                1
+                for a in primary_attempts
+                if a.get("state") in ("PASS", "OBSERVED_PASS")
+                and not a.get("hard_invariant_failed", False)
+            )
+            total = len(primary_attempts)
+            if passes * 3 < total * 2:
+                return CapabilityResult(
+                    capability_id=capability.id,
+                    state="FAIL",
+                    reason="repeat_majority",
+                    deterministic=False,
+                )
+
+    return CapabilityResult(
+        capability_id=capability.id,
+        state="PASS",
+        reason=None,
+        deterministic=True,
+    )
+
+
+def evaluate_coverage(
+    coverage: CoverageManifest,
+    tier: str,
+    case_verdicts: Mapping[str, Any],
+    attempts: Sequence[Mapping[str, Any]],
+    candidate_sha: str,
+) -> CoverageResult:
+    """Evaluate all required capability obligations for the specified tier (#2039)."""
+    tier_order = {"nightly": 0, "weekly": 1, "biweekly": 2}
+    max_tier_idx = tier_order.get(tier, 0)
+    applicable = [c for c in coverage.capabilities if tier_order.get(c.cadence, 0) <= max_tier_idx]
+
+    results: dict[str, CapabilityResult] = {}
+    failed_cap: CapabilityResult | None = None
+    blocked_cap: CapabilityResult | None = None
+
+    for cap in applicable:
+        res = evaluate_capability_coverage(cap, case_verdicts, attempts, candidate_sha)
+        results[cap.id] = res
+        if res.state == "FAIL" and failed_cap is None:
+            failed_cap = res
+        elif res.state in ("BLOCKED", "STALE") and blocked_cap is None:
+            blocked_cap = res
+
+    passed = sum(1 for r in results.values() if r.state == "PASS")
+    total = len(results)
+
+    if failed_cap is not None:
+        overall_state: Verdict = "FAIL"
+        reason = f"required capability failed: {failed_cap.capability_id} ({failed_cap.reason})"
+    elif blocked_cap is not None:
+        overall_state = "BLOCKED"
+        reason = f"required capability blocked: {blocked_cap.capability_id} ({blocked_cap.reason})"
+    else:
+        overall_state = "PASS"
+        reason = None
+
+    return CoverageResult(
+        state=overall_state,
+        tier=tier,
+        reason=reason,
+        capabilities=results,
+        passed_capabilities=passed,
+        total_capabilities=total,
+        details={cap_id: {"state": r.state, "reason": r.reason} for cap_id, r in results.items()},
     )

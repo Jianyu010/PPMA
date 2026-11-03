@@ -265,6 +265,12 @@ def inspect(
         "latest_weekly_pass": "NOT_AUTHORIZED",
         "biweekly_candidate": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
+        "coverage_manifest_sha256": None,
+        "required_coverage_verdict": None,
+        "recovery_verdict": None,
+        "performance_verdict": None,
+        "legacy_rollout_state": None,
+        "full_cadence_contract": "NOT_AUTHORIZED",
     }
 
     def block(reason: str, *, state: str = "BLOCKED") -> dict[str, Any]:
@@ -306,6 +312,7 @@ def inspect(
         verdict_steps: dict[str, str] = {}
         verdict_attempts = 0
         verdict_counted = 0
+        weekly_scenario: Mapping[str, Any] = {}
         for job_name, required_steps in JOBS.items():
             matches = [j for j in jobs if isinstance(j, Mapping) and j.get("name") == job_name]
             if len(matches) != 1:
@@ -496,6 +503,7 @@ def inspect(
                         + _name_failures([item for item in verdicts if item["hard_failures"]])
                     )
                 if job_name == "weekly":
+                    weekly_scenario = scenario
                     result["pass_rate"] = rate
                     result["pass_rate_warning"] = warning
                     # Every case's repeats are validated, so these are the lane's own counts.
@@ -503,6 +511,11 @@ def inspect(
                     verdict_counted = sum(item["attempts"] for item in counted)
                     result["environment_digest"] = scenario.get("environment_digest")
                     result["environment_drift"] = scenario.get("environment_drift", False)
+                    result["coverage_manifest_sha256"] = scenario.get("coverage_manifest_sha256")
+                    result["required_coverage_verdict"] = scenario.get("required_coverage_verdict")
+                    result["recovery_verdict"] = scenario.get("recovery_verdict")
+                    result["performance_verdict"] = scenario.get("performance_verdict")
+                    result["legacy_rollout_state"] = scenario.get("legacy_rollout_state")
                     # #2100: what the checkpoint froze, for the manifest the observer publishes.
                     # The backend comes from the authenticated scenario receipt; the version and
                     # the model name travel in the lane's own receipt in the same artifact.
@@ -548,6 +561,18 @@ def inspect(
             "attempts": verdict_attempts,
             "counted_attempts": verdict_counted,
         }
+        recovery_sha = weekly_scenario.get("recovery_sha", nightly_sha)
+        performance_sha = weekly_scenario.get("performance_sha", nightly_sha)
+        sha_valid = recovery_sha in (nightly_sha, sha) and performance_sha in (nightly_sha, sha)
+        if (
+            sha_valid
+            and result["required_coverage_verdict"] == "PASS"
+            and result["recovery_verdict"] == "PASS"
+            and result["performance_verdict"] == "PASS"
+        ):
+            result["full_cadence_contract"] = "PASS"
+        else:
+            result["full_cadence_contract"] = "NOT_AUTHORIZED"
         return block(
             "all source artifacts and required steps verified; "
             "Weekly full-suite release authorization not yet established",

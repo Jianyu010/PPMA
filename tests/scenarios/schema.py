@@ -169,6 +169,10 @@ class Case(StrictModel):
     # #2098: cases whose validity depends on the exact execution environment (GUI, performance,
     # install). When the environment drifts, these cases are marked NOT_COMPARABLE.
     env_sensitive: bool = False
+    # #2039: repeat count declared by the case (1 default; 3 for pack cases).
+    repeats: int = 1
+    # #2039: performance metrics fed by this case (e.g. wall_seconds, cost_usd).
+    metrics: list[str] = Field(default_factory=list)
 
     @field_validator("id")
     @classmethod
@@ -280,6 +284,113 @@ class ImpactMap(StrictModel):
     entries: list[ImpactEntry] = Field(min_length=1)
 
 
+class RequiredRow(StrictModel):
+    """A required execution platform and backend row for a capability."""
+
+    platform: Literal["linux", "macos", "windows"]
+    backend: Literal["any", "openai-compat", "claude-code", "jiuwenswarm", "fake"]
+
+
+class CaseBinding(StrictModel):
+    """Binding of one scenario case to a required capability."""
+
+    case: str
+    hash: str | None = None
+    replacement: str | None = None
+
+    @field_validator("case", "replacement")
+    @classmethod
+    def valid_case_slug(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        scenario_id, sep, case_id = value.partition("/")
+        if not sep or not scenario_id or not case_id:
+            raise ValueError(f"case must be 'scenario_id/case_id', got {value!r}")
+        slug(scenario_id)
+        slug(case_id)
+        return value
+
+    @field_validator("hash")
+    @classmethod
+    def valid_hash(cls, value: str | None) -> str | None:
+        if value is not None and not (
+            isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+        ):
+            raise ValueError(f"case hash must be a 64-char hex sha256, got {value!r}")
+        return value
+
+
+class Capability(StrictModel):
+    """One declared capability obligation (#2039, regression-scenarios §17)."""
+
+    id: str
+    title: str = Field(min_length=1, max_length=100)
+    description: str = Field(min_length=1)
+    cadence: Literal["nightly", "weekly", "biweekly"]
+    critical: bool = False
+    proof_kind: list[str] = Field(min_length=1)
+    rows: list[RequiredRow] = Field(min_length=1)
+    cases: list[CaseBinding] = Field(default_factory=list)
+    in_suite: list[str] = Field(default_factory=list)
+    required_invariants: list[str] = Field(default_factory=list)
+    required_metrics: list[str] = Field(default_factory=list)
+    expected_outcome: str = "PASS"
+
+    @field_validator("id")
+    @classmethod
+    def valid_id(cls, value: str) -> str:
+        return slug(value)
+
+    @field_validator("cases", mode="before")
+    @classmethod
+    def normalize_cases(cls, value: Any) -> Any:
+        if isinstance(value, list):
+            normalized = []
+            for item in value:
+                if isinstance(item, str):
+                    normalized.append({"case": item})
+                else:
+                    normalized.append(item)
+            return normalized
+        return value
+
+    @field_validator("proof_kind")
+    @classmethod
+    def valid_proof_kind(cls, value: list[str]) -> list[str]:
+        valid_kinds = {"F", "L", "R", "M", "fake", "live", "real_provider", "manual"}
+        for k in value:
+            if k not in valid_kinds:
+                raise ValueError(f"proof_kind must be in {sorted(valid_kinds)}, got {k!r}")
+        return value
+
+    @model_validator(mode="after")
+    def validate_capability_invariants(self) -> Capability:
+        if self.critical and self.cadence != "nightly":
+            raise ValueError(f"critical capability requires nightly cadence, got {self.cadence}")
+        if self.id != "short-task-performance-pack" and not self.cases and not self.in_suite:
+            raise ValueError("capability must declare at least one case or in-suite selector")
+        case_ids = [b.case for b in self.cases]
+        if len(case_ids) != len(set(case_ids)):
+            raise ValueError(f"duplicate case selector in capability {self.id!r}")
+        if len(self.in_suite) != len(set(self.in_suite)):
+            raise ValueError(f"duplicate in-suite selector in capability {self.id!r}")
+        return self
+
+
+class CoverageManifest(StrictModel):
+    """The reviewed required-capability manifest (tests/scenarios/coverage.yaml, #2039)."""
+
+    version: Literal[1]
+    capabilities: list[Capability] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_manifest(self) -> CoverageManifest:
+        ids = [cap.id for cap in self.capabilities]
+        if len(ids) != len(set(ids)):
+            raise ValueError("duplicate capability IDs in coverage manifest")
+        return self
+
+
 class ValidationProblem(ValueError):
     """Malformed, missing or unsafe reservoir input."""
 
@@ -357,6 +468,165 @@ def load_impact(
     return mapping, hashlib.sha256(raw).hexdigest()
 
 
+def validate_performance_pack(
+    coverage: CoverageManifest,
+    entries: list[tuple[Scenario, list[tuple[Case, str]]]],
+) -> tuple[bool, set[str]]:
+    """Validate whether the short-task-performance-pack capability is valid
+    and return pack case identities."""
+    cap = next((c for c in coverage.capabilities if c.id == "short-task-performance-pack"), None)
+    if cap is None or not cap.cases:
+        return False, set()
+    cases_by_id = {
+        f"{scenario.id}/{case.id}": (case, scenario)
+        for scenario, cases in entries
+        for case, _ in cases
+    }
+    pack_cases: set[str] = set()
+    for binding in cap.cases:
+        target_id = binding.case
+        if target_id not in cases_by_id:
+            return False, set()
+        case, scenario = cases_by_id[target_id]
+        if (
+            case.tier != "nightly"
+            or not ("linux" in case.platforms and bool(LIVE_ROW_BACKENDS & set(case.backends)))
+            or fake_only(case)
+            or getattr(case, "repeats", 1) != 3
+            or not getattr(case, "metrics", [])
+            or case.status == "retired"
+            or scenario.status == "retired"
+        ):
+            return False, set()
+        pack_cases.add(target_id)
+    return True, pack_cases
+
+
+def load_coverage(
+    root: Path,
+    entries: list[tuple[Scenario, list[tuple[Case, str]]]] | None = None,
+    *,
+    require_active: bool = False,
+) -> tuple[CoverageManifest, str]:
+    """Read and validate tests/scenarios/coverage.yaml against the reservoir (#2039)."""
+    cov_path = (
+        root / "coverage.yaml"
+        if (root / "coverage.yaml").is_file()
+        else (
+            root / "tests" / "scenarios" / "coverage.yaml"
+            if (root / "tests" / "scenarios" / "coverage.yaml").is_file()
+            else root / "coverage.yaml"
+        )
+    )
+    try:
+        raw = cov_path.read_bytes()
+    except OSError as exc:
+        raise ValidationProblem(f"{cov_path}: {exc}") from exc
+    try:
+        manifest = CoverageManifest.model_validate(_read_yaml(cov_path))
+    except ValidationError as exc:
+        raise ValidationProblem(f"{cov_path}: {exc}") from exc
+
+    if entries is None:
+        entries = load_reservoir(cov_path.parent)
+
+    cases_map: dict[str, tuple[Case, str, Scenario]] = {
+        f"{scenario.id}/{case.id}": (case, digest, scenario)
+        for scenario, cases in entries
+        for case, digest in cases
+    }
+
+    problems: list[str] = []
+    repo_root = root
+    for candidate in (root, root.parent, root.parent.parent, Path(__file__).resolve().parents[2]):
+        if (candidate / "pyproject.toml").is_file():
+            repo_root = candidate
+            break
+
+    for cap in manifest.capabilities:
+        has_nightly_anchor = False
+
+        for binding in cap.cases:
+            target_id = binding.case
+            if target_id not in cases_map:
+                problems.append(f"{cap.id}: unknown case {target_id!r}")
+                continue
+            case, actual_hash, scenario = cases_map[target_id]
+
+            if case.implementation == "documented":
+                problems.append(
+                    f"{cap.id}: case {target_id!r} is documented-only and cannot provide coverage"
+                )
+                continue
+
+            if not case.entrypoint:
+                problems.append(
+                    f"{cap.id}: case {target_id!r} lacks an entrypoint and is unexecutable"
+                )
+                continue
+
+            if binding.hash is not None and binding.hash != actual_hash:
+                problems.append(
+                    f"{cap.id}: stale hash for case {target_id!r} "
+                    f"(expected {binding.hash[:16]}, got {actual_hash[:16]})"
+                )
+
+            effective_case = case
+            if (
+                case.status in ("probation", "quarantined", "retired")
+                or scenario.status == "retired"
+            ):
+                if require_active and not binding.replacement:
+                    problems.append(
+                        f"{cap.id}: case {target_id!r} is {case.status} "
+                        "without a reviewed replacement"
+                    )
+                elif binding.replacement:
+                    repl_id = binding.replacement
+                    if repl_id not in cases_map:
+                        problems.append(f"{cap.id}: replacement case {repl_id!r} unknown")
+                    else:
+                        repl_case, _, repl_scenario = cases_map[repl_id]
+                        if repl_case.status != "active" or repl_scenario.status != "active":
+                            problems.append(
+                                f"{cap.id}: replacement case {repl_id!r} is "
+                                f"{repl_case.status}, must be active"
+                            )
+                        elif repl_case.implementation == "documented" or not repl_case.entrypoint:
+                            problems.append(
+                                f"{cap.id}: replacement case {repl_id!r} is documented/unexecutable"
+                            )
+                        else:
+                            effective_case = repl_case
+
+            for row in cap.rows:
+                if row.platform not in effective_case.platforms or not backend_applies(
+                    effective_case.backends, row.backend
+                ):
+                    problems.append(
+                        f"{cap.id}: unsupported row {row.platform}/{row.backend} "
+                        f"for case {target_id!r}"
+                    )
+
+            if effective_case.tier == "nightly" and effective_case.status != "retired":
+                has_nightly_anchor = True
+
+        for selector in cap.in_suite:
+            file_part, _, _ = selector.partition("::")
+            if not (repo_root / file_part).is_file():
+                problems.append(f"{cap.id}: in-suite selector file {file_part!r} does not exist")
+            else:
+                has_nightly_anchor = True
+
+        if cap.critical and not has_nightly_anchor:
+            problems.append(f"critical capability {cap.id!r} lacks a nightly anchor")
+
+    if problems:
+        raise ValidationProblem(f"{cov_path}: " + "; ".join(problems))
+
+    return manifest, hashlib.sha256(raw).hexdigest()
+
+
 def _within(root: Path, source: Path, name: str) -> Path:
     """Prevent paths from leaking private data outside the checked-in tree."""
     candidate = (source / name).resolve()
@@ -422,6 +692,9 @@ def _semantic_hash(
         "anchor",
         # #2098: env_sensitive marks environmental sensitivity, not case execution steps.
         "env_sensitive",
+        # #2039: repeats and metrics are execution and reporting metadata, not behaviour.
+        "repeats",
+        "metrics",
     }
     if without_identity:
         # A second case is not independent merely because its label, cadence,
@@ -530,16 +803,6 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
                     raise ValidationProblem(f"{identity}: same semantic hash as a sibling case")
                 hashes.add(fingerprint)
                 entries.append((case, digest))
-                if (
-                    scenario.status != "retired"
-                    and case.status != "retired"
-                    and case.tier == "nightly"
-                ):
-                    if fake_only(case):
-                        fake_minutes += 2 * case.budget.minutes
-                    else:
-                        nightly_calls += 2 * case.budget.calls
-                        nightly_minutes += 2 * case.budget.minutes
             checklists = list(scenario_path.parent.glob("cases/*/case.md"))
             roles = {path: _manual_case_role(path) for path in checklists}
             manual = [path for path in checklists if roles[path] == "counted"]
@@ -589,6 +852,32 @@ def load_reservoir(root: Path) -> list[tuple[Scenario, list[tuple[Case, str]]]]:
             errors.append(f"{scenario_path}: {exc}")
     if not result and not errors:
         errors.append(f"{root}: no scenarios found")
+
+    pack_cases: set[str] = set()
+    cov_file = root / "coverage.yaml"
+    if cov_file.is_file():
+        try:
+            cov = CoverageManifest.model_validate(_read_yaml(cov_file))
+            is_valid, pack_cases = validate_performance_pack(cov, result)
+            if not is_valid:
+                pack_cases = set()
+        except Exception:
+            pack_cases = set()
+
+    for scenario, case_entries in result:
+        if scenario.status == "retired":
+            continue
+        for case, _ in case_entries:
+            if case.status != "retired" and case.tier == "nightly":
+                is_pack = f"{scenario.id}/{case.id}" in pack_cases
+                r = 3 if is_pack else 1
+                reserve = r + 1
+                if fake_only(case):
+                    fake_minutes += reserve * case.budget.minutes
+                else:
+                    nightly_calls += reserve * case.budget.calls
+                    nightly_minutes += reserve * case.budget.minutes
+
     if nightly_calls > NIGHTLY_CALL_BUDGET or nightly_minutes > NIGHTLY_MINUTE_BUDGET:
         calls = f"{nightly_calls}/{NIGHTLY_CALL_BUDGET}"
         minutes = f"{nightly_minutes}/{NIGHTLY_MINUTE_BUDGET}"

@@ -28,15 +28,19 @@ GREEN = {
     "check": {"result": "success"},
     "soak": {"result": "success"},
     "live": {"result": "success"},
+    "gui-fake": {"result": "success"},
 }
+GUI_STEP = {"name": "GUI controls browser report", "conclusion": "success"}
 FULL: list[dict[str, Any]] = [
     {"name": "check / check", "conclusion": "success", "steps": []},
     {"name": "soak", "steps": [{"name": "Soak night (make soak)", "conclusion": "success"}]},
     {"name": "live", "steps": [{"name": "Live tests (make live)", "conclusion": "success"}]},
+    {"name": "gui-fake", "conclusion": "success", "steps": [GUI_STEP]},
 ]
 OFF: list[dict[str, Any]] = [
     {"name": "soak", "steps": [{"name": "The soak is off", "conclusion": "success"}]},
     {"name": "live", "steps": [{"name": "The live tests are off", "conclusion": "success"}]},
+    {"name": "gui-fake", "conclusion": "success", "steps": [GUI_STEP]},
 ]
 
 
@@ -88,6 +92,46 @@ def test_a_partial_night_tags_nothing() -> None:
     found = _decide(jobs=OFF)
     assert found.tag is None
     assert "partial" in found.reason
+
+
+def test_absent_gui_evidence_refuses_tag() -> None:
+    no_gui_needs = {
+        "check": {"result": "success"},
+        "soak": {"result": "success"},
+        "live": {"result": "success"},
+    }
+    no_gui_jobs = [j for j in FULL if j["name"] != "gui-fake"]
+    decision = _decide(needs=no_gui_needs, jobs=no_gui_jobs)
+    assert decision.tag is None
+    assert "absent" in decision.reason
+
+
+def test_skipped_gui_evidence_refuses_tag() -> None:
+    skipped_needs = {**GREEN, "gui-fake": {"result": "skipped"}}
+    decision = _decide(needs=skipped_needs)
+    assert decision.tag is None
+    assert "skipped" in decision.reason
+
+    skipped_jobs = [j for j in FULL if j["name"] != "gui-fake"] + [
+        {"name": "gui-fake", "conclusion": "skipped", "steps": []}
+    ]
+    decision_jobs = _decide(jobs=skipped_jobs)
+    assert decision_jobs.tag is None
+    assert "skipped" in decision_jobs.reason
+
+
+def test_red_gui_evidence_refuses_tag() -> None:
+    red_needs = {**GREEN, "gui-fake": {"result": "failure"}}
+    decision = _decide(needs=red_needs)
+    assert decision.tag is None
+    assert "gui-fake did not succeed" in decision.reason or "red" in decision.reason
+
+    red_jobs = [j for j in FULL if j["name"] != "gui-fake"] + [
+        {"name": "gui-fake", "conclusion": "failure", "steps": []}
+    ]
+    decision_jobs = _decide(jobs=red_jobs)
+    assert decision_jobs.tag is None
+    assert "did not succeed" in decision_jobs.reason or "red" in decision_jobs.reason
 
 
 def test_a_commit_already_tagged_is_left_alone() -> None:
