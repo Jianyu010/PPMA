@@ -35,6 +35,7 @@ from ppma.core import records
 from ppma.core.core import Core, ResumedDispatch
 from ppma.core.decisions import ActivationDecision, DispatchRequest
 from ppma.core.mission_control.framing import MISSION_ANSWER_SCHEMA, MISSION_FRAMING
+from ppma.core.mission_control.locks import ENDED_EXECUTION_VALUES
 from ppma.core.triggers import DispatchResultTrigger
 from ppma.core.workers.keys import parse_worker, worker_record_key
 from ppma.core.workers.replay import history
@@ -290,7 +291,7 @@ class DispatchRunner:
             ):
                 if task.value.get("managed") and (
                     task.value.get("lifecycle") not in ("completed", "failed", "revoked")
-                    or task.value.get("execution") != "stopped"
+                    or task.value.get("execution") not in ENDED_EXECUTION_VALUES
                 ):
                     source = task.value.get("source_dispatch_id")
                     if isinstance(source, str):

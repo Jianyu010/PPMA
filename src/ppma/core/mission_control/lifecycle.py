@@ -91,10 +91,11 @@ def terminal(lifecycle: TaskLifecycle) -> bool:
 def possibly_live(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> bool:
     """Whether an execution may still be running for this pair (§13.2).
 
-    ``unknown`` counts as possibly live, so an unconfirmed stop blocks a fresh start; a
-    confirmed stop, a terminal lifecycle, or a ``ready`` task that never started does not.
+    ``unknown`` counts as possibly live, so an unconfirmed stop blocks a fresh start; an ended
+    execution — a stop or a failure — a terminal lifecycle, or a ``ready`` task that never started
+    does not.
     """
-    if execution is ExecutionCondition.STOPPED:
+    if execution_ended(execution):
         return False
     if _is_terminal(lifecycle):
         return False
@@ -212,14 +213,18 @@ def _pause(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> Li
             changed=True,
             retain_pending=True,
         )
-    if execution is ExecutionCondition.STOPPED:
-        # Already confirmed dead: no need to pass through ``pausing``.
+    if execution_ended(execution):
+        # Already confirmed dead: no need to pass through ``pausing``. The end this skips is
+        # still a verified end — a failure as much as a stop — so the dead execution's locks go
+        # here rather than waiting for a resume or a revoke that may never come, and the
+        # condition stays the one the record already carries (#1519).
         return _step(
             TaskLifecycle.PAUSED,
-            ExecutionCondition.STOPPED,
-            "pause with a confirmed stop",
+            execution,
+            "pause after a proven end",
             changed=True,
             retain_pending=True,
+            release_locks=True,
         )
     return _step(
         TaskLifecycle.PAUSING,
@@ -293,8 +298,10 @@ def _resume(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> L
     if lifecycle is TaskLifecycle.PAUSING:
         return _refused(lifecycle, execution, "resume during pausing")
     if lifecycle is TaskLifecycle.PAUSED:
-        if execution is not ExecutionCondition.STOPPED:
-            return _refused(lifecycle, execution, "pause not confirmed stopped")
+        if not execution_ended(execution):
+            # A pause that kept a proven end — a stop or a failure — is resumable; one whose
+            # execution was never proven over is not (#1519 F10).
+            return _refused(lifecycle, execution, "pause not confirmed ended")
         return _step(
             TaskLifecycle.RUNNING,
             ExecutionCondition.STARTING,
@@ -341,8 +348,16 @@ def _execution_completed(
             TaskLifecycle.WAITING,
             ExecutionCondition.STOPPED,
             "execution completed, awaiting acceptance",
-            changed=True,
+            # A result that arrives after the pair already reads ``waiting``/``stopped`` — the
+            # status path proved the end first — reports nothing new (§13.2, #1519).
+            changed=(
+                lifecycle is not TaskLifecycle.WAITING
+                or execution is not ExecutionCondition.STOPPED
+            ),
             retain_pending=True,
+            # The step records the execution as ended, so the lock it held may go: waiting for
+            # an acceptance nobody may ever send would block the resource forever.
+            release_locks=True,
         )
     if lifecycle is TaskLifecycle.PAUSING:
         return _step(

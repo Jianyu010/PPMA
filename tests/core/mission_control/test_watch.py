@@ -267,8 +267,8 @@ async def test_continuing_watch_receipt_reports_the_committed_revision() -> None
     )
     task = await harness.task(
         watch=watch,
-        lifecycle=wire.TaskLifecycle.WAITING,
-        execution=wire.ExecutionCondition.STOPPED,
+        lifecycle=wire.TaskLifecycle.RUNNING,
+        execution=wire.ExecutionCondition.RUNNING,
         binding=wire.ExecutionBinding(
             dispatch_id=DISPATCH_ID,
             attempt_id=ATTEMPT_ID,
@@ -311,6 +311,153 @@ async def test_continuing_watch_receipt_reports_the_committed_revision() -> None
     assert updated.lifecycle is wire.TaskLifecycle.WAITING
     assert updated.task_revision == task.task_revision + 1
     assert settled.receipt.task_revision == updated.task_revision
+
+
+async def _settle_a_reviewed_waiting_cycle(
+    *, checkpoint_ref: str | None, held_lock: bool = False
+) -> tuple[Any, Any, Any, Any]:
+    """Settle one reviewed result on a task a status line already left waiting/stopped.
+
+    Returns the task the settlement was given, the task record it wrote, the receipt it settled
+    and the harness, so a test can compare the revision the receipt reports with the one
+    committed and check what happened to a lock record.
+    """
+    from dataclasses import asdict
+
+    from ppma.common import mission_protocol as wire
+    from ppma.core import records
+    from ppma.core.mission_control.models import MissionReceipt, MissionTask
+    from ppma.core.mission_control.plan import MissionCommit, MissionWrite
+    from ppma.core.mission_control.settlement import settle_result
+    from ppma_contracts.ids import new_ulid
+    from tests.core.facade.test_mission_messages import (
+        AT,
+        ATTEMPT_ID,
+        DISPATCH_ID,
+        SPACE,
+        TASK_ID,
+        Harness,
+        _lock,
+    )
+    from tests.core.workers import helpers
+
+    harness = Harness()
+    watch = WatchSpec.model_validate(
+        {
+            "owner_entry": "situation",
+            "until": NOW + timedelta(days=8),
+            "review_at": NOW + timedelta(days=2),
+            "matcher": {"clauses": [{"app": "notes", "event_type": "notes.page_saved"}]},
+        }
+    )
+    # A status line already proved this execution ended, so the pair the review settles is
+    # ``waiting``/``stopped`` and only the completion report is left to record.
+    locks = ("code:repo/A:pr/1",) if held_lock else ()
+    task = await harness.task(
+        watch=watch,
+        lifecycle=wire.TaskLifecycle.WAITING,
+        execution=wire.ExecutionCondition.STOPPED,
+        checkpoint_ref=checkpoint_ref,
+        resource_locks=locks,
+        binding=wire.ExecutionBinding(
+            dispatch_id=DISPATCH_ID,
+            attempt_id=ATTEMPT_ID,
+            status=wire.ExecutionCondition.STOPPED,
+            status_sequence=1,
+            start_revision=0,
+        ),
+        source_dispatch_id=DISPATCH_ID,
+    )
+    message_id = new_ulid()
+    receipt = MissionReceipt(
+        sender_key="task:" + TASK_ID,
+        message_id=message_id,
+        payload_type="dispatch.result",
+        body_hash="0" * 64,
+        receipt=wire.SubmitReceipt(message_id=message_id, status=wire.SubmitStatus.RECORDED),
+        recorded_at=AT,
+    )
+    await harness.seed(
+        task,
+        await harness.attempt(condition=wire.ExecutionCondition.STOPPED),
+        receipt,
+        *(_lock(TASK_ID) for _ in range(int(held_lock))),
+    )
+    await harness.committer.commit_mission(
+        SPACE,
+        MissionCommit(
+            extra=(
+                MissionWrite(
+                    "staged_mission_results/" + ATTEMPT_ID,
+                    {"result": asdict(helpers.result(DISPATCH_ID)), "reviewed": False},
+                ),
+                MissionWrite(records.dispatch_key(DISPATCH_ID), {"status": "completed"}),
+            )
+        ),
+        trigger="test.seed",
+    )
+
+    commit = await settle_result(harness.state, SPACE, task, ATTEMPT_ID, message_id, now=NOW)
+
+    assert commit is not None
+    updated = next(record for record in commit.records if isinstance(record, MissionTask))
+    settled = next(record for record in commit.records if isinstance(record, MissionReceipt))
+    return task, updated, settled, commit
+
+
+@pytest.mark.anyio
+async def test_a_reviewed_cycle_that_moves_nothing_keeps_the_revision() -> None:
+    """A pair that already reads waiting/stopped is not advanced again by its review (#1519)."""
+    from ppma.common import mission_protocol as wire
+    from tests.core.facade.test_mission_messages import ATTEMPT_ID
+
+    task, updated, settled, _ = await _settle_a_reviewed_waiting_cycle(
+        checkpoint_ref="staged_mission_results/" + ATTEMPT_ID
+    )
+    assert updated.lifecycle is wire.TaskLifecycle.WAITING
+    assert updated.execution is wire.ExecutionCondition.STOPPED
+    assert updated.task_revision == task.task_revision
+    assert settled.receipt.task_revision == task.task_revision
+
+
+@pytest.mark.anyio
+async def test_a_reviewed_cycle_that_records_a_checkpoint_moves_the_revision() -> None:
+    """Recording the settled checkpoint is a change the revision fence has to report (#1519).
+
+    ``task_revision`` is what an owner control or a decision request is checked against, so a
+    settlement that rewrites the record at the same revision lets a request planned before it
+    look current and act on a task it never saw.
+    """
+    from ppma.common import mission_protocol as wire
+    from tests.core.facade.test_mission_messages import ATTEMPT_ID
+
+    task, updated, settled, _ = await _settle_a_reviewed_waiting_cycle(checkpoint_ref=None)
+    assert updated.lifecycle is wire.TaskLifecycle.WAITING
+    assert updated.checkpoint_ref == "staged_mission_results/" + ATTEMPT_ID
+    assert updated.task_revision == task.task_revision + 1
+    assert settled.receipt.task_revision == updated.task_revision
+
+
+@pytest.mark.anyio
+async def test_a_reviewed_cycle_that_only_releases_a_lock_moves_the_revision() -> None:
+    """Dropping the task's locks rewrites the record, so the fence has to move with it (#1519).
+
+    A status line proves the end without releasing anything, so the task can still hold a lock
+    when its review settles. Clearing that list is a change like any other: a control planned at
+    the old revision must not look current afterwards.
+    """
+    from ppma.common import mission_protocol as wire
+    from ppma.core.mission_control import keys as mission_keys
+    from tests.core.facade.test_mission_messages import ATTEMPT_ID
+
+    task, updated, settled, commit = await _settle_a_reviewed_waiting_cycle(
+        checkpoint_ref="staged_mission_results/" + ATTEMPT_ID, held_lock=True
+    )
+    assert updated.lifecycle is wire.TaskLifecycle.WAITING
+    assert updated.task_revision == task.task_revision + 1
+    assert settled.receipt.task_revision == updated.task_revision
+    assert updated.resource_locks == ()
+    assert mission_keys.lock_key("thesis") in commit.deletes
 
 
 @pytest.mark.anyio

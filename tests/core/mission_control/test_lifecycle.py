@@ -444,6 +444,44 @@ def test_l03_pause_with_nothing_to_stop_is_directly_paused() -> None:
     assert already_dead.execution is ExecutionCondition.STOPPED
 
 
+def test_l03_a_pause_of_an_ended_execution_releases_its_locks() -> None:
+    """L03: the verified stop a pause skips ``pausing`` for is still a verified stop.
+
+    A status line can prove the end while the task keeps running (#1519), and the status path
+    deliberately records evidence without releasing anything. Pausing that pair is the step that
+    settles it, so the dead execution's lock goes with it — otherwise the resource stays locked by
+    a task that is not running, and nothing but a resume or a revoke would ever free it. A failure
+    is as ended as a stop, and the step keeps the condition the record already carries, so a pause
+    never relabels a failure as a stop (#1519 F9).
+    """
+    step = next_step(TaskLifecycle.RUNNING, ExecutionCondition.STOPPED, LifecycleAction.PAUSE)
+    assert step.lifecycle is TaskLifecycle.PAUSED
+    assert step.release_locks is True
+    failed = next_step(TaskLifecycle.RUNNING, ExecutionCondition.FAILED, LifecycleAction.PAUSE)
+    assert failed.lifecycle is TaskLifecycle.PAUSED, "a failure ended the execution too"
+    assert failed.execution is ExecutionCondition.FAILED, "the recorded end stays what it was"
+    assert failed.release_locks is True
+    never_started = next_step(TaskLifecycle.READY, None, LifecycleAction.PAUSE)
+    assert never_started.release_locks is False, "nothing ran, so there is no lock to release"
+
+
+def test_l01_a_pause_after_a_proven_failure_can_resume_or_start_again() -> None:
+    """A failure ended the execution too, so the pause it leaves is a resumable one (L01).
+
+    ``_pause`` keeps the recorded end, which for a status line that proved a failure is
+    ``failed``. The start and resume rules must read that as ended, or the pause it just wrote is
+    a pair no owner operation accepts again (#1519 F10).
+    """
+    assert possibly_live(TaskLifecycle.PAUSED, ExecutionCondition.FAILED) is False
+    for action in (LifecycleAction.RESUME, LifecycleAction.START):
+        step = next_step(TaskLifecycle.PAUSED, ExecutionCondition.FAILED, action)
+        assert step.accepted is True, f"{action.value} accepts a paused task that failed"
+        assert step.lifecycle is TaskLifecycle.RUNNING
+    assert possibly_live(TaskLifecycle.PAUSED, ExecutionCondition.UNKNOWN) is True, (
+        "an unconfirmed stop still blocks a fresh start"
+    )
+
+
 @pytest.mark.parametrize("lifecycle", _TERMINAL_LIFECYCLES)
 def test_l03_pause_on_terminal_is_refused(lifecycle: TaskLifecycle) -> None:
     """L03: a terminal task cannot be paused."""
@@ -655,6 +693,33 @@ def test_l13_execution_completion_is_not_acceptance() -> None:
         assert step.execution is ExecutionCondition.STOPPED
         assert step.retain_pending is True
         assert step.retire_routes is False
+
+
+def test_l13_a_completion_already_recorded_changes_nothing() -> None:
+    """A repeated completion report moves nothing, as a repeated control does not (#1519)."""
+    step = next_step(
+        TaskLifecycle.WAITING, ExecutionCondition.STOPPED, LifecycleAction.EXECUTION_COMPLETED
+    )
+    assert (step.accepted, step.changed) == (True, False)
+    assert step.lifecycle is TaskLifecycle.WAITING
+    assert step.execution is ExecutionCondition.STOPPED
+    assert step.reason
+
+
+def test_l13_a_completed_execution_releases_its_locks() -> None:
+    """The step settles the execution as ended, so its lock goes now, not at acceptance.
+
+    A watch that keeps the task keeps it as a review cycle, not as a second owner of a resource
+    whose execution is already over (§13.2, #1519).
+    """
+    for lifecycle, execution in (
+        (TaskLifecycle.RUNNING, ExecutionCondition.RUNNING),
+        (TaskLifecycle.WAITING, ExecutionCondition.WAITING),
+        (TaskLifecycle.WAITING, ExecutionCondition.STOPPED),
+        (TaskLifecycle.PAUSING, ExecutionCondition.RUNNING),
+    ):
+        step = next_step(lifecycle, execution, LifecycleAction.EXECUTION_COMPLETED)
+        assert step.release_locks is True, (lifecycle, execution)
 
 
 @pytest.mark.parametrize(

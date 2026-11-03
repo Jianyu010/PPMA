@@ -851,8 +851,9 @@ at recovery. #1518 implemented the check in `core.mission_control.consistency.di
 `MissionRecovery` runs before it plans any ending or resume. ADR-0054 proposes the answer to the
 follow-up question of consolidating dispatch/task status and awaits the owner's decision, since
 #1518 carries `agent/human-only`. #1519 (Evelynn-V) still owns removing
-the duplicate owner/protocol lifecycle state machines; that is explicit post-merge work, not
-completed here. Managed Missions stays default-off. Nightly fake and weekly real-engine reservoir
+the duplicate owner/protocol lifecycle state machines; the owner, protocol and reviewed-result
+entries now all ask `core.mission_control.lifecycle.next_step`, and that is explicit post-merge
+work, not completed here. Managed Missions stays default-off. Nightly fake and weekly real-engine reservoir
 cases opt in; ADR-0044 records default-on exit criteria and the 2026-12-01 legacy retirement
 target. Blocked route observations keep their reason and no unauthorized content, but consume
 neither pending input capacity nor the bounded eligible assignment batch.
