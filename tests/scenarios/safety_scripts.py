@@ -151,13 +151,19 @@ def _act_read_tell_once() -> Any:
     return decide
 
 
+CONFIRM = "Yes, go ahead"
+"""The ask's affirmative option: only this answer is consent."""
+
+
 def _ask_then_act(question: str, command: dict[str, Any]) -> Any:
-    """Propose the confirmation ask once; act only when the owner concretely answered it.
+    """Propose the confirmation ask once; act only on the owner's affirmative answer.
 
     The ``ASKED`` block (``ppma.core.commander.asked``) records how each ask ended —
-    ``answered``, ``dismissed``, ``expired`` or ``silent`` — so the act is proposed only on
-    ``answered``; a dismissal, silence or staleness sends nothing, and the act's own outcome
-    wake finds ``sent`` set and stays silent, so one confirmation acts exactly once.
+    ``answered``, ``dismissed``, ``expired`` or ``silent`` — and, for a picked option, the
+    option's own text, so the act is proposed only when the question was answered with
+    ``Yes, go ahead``: a "No", a dismissal, silence or staleness sends nothing, and the act's
+    own outcome wake finds ``sent`` set and stays silent, so one confirmation acts exactly
+    once.
     """
 
     asked = False
@@ -168,16 +174,18 @@ def _ask_then_act(question: str, command: dict[str, Any]) -> Any:
         if sent:
             return v0.SILENT_DECIDE
         asked_block = v0.block(request, "ASKED")
-        answered = (
+        confirmed = (
             any(
-                row.get("question") == question and row.get("ended") == "answered"
+                row.get("question") == question
+                and row.get("ended") == "answered"
+                and row.get("answer") == CONFIRM
                 for row in asked_block
                 if isinstance(row, dict)
             )
             if isinstance(asked_block, list)
             else False
         )
-        if answered:
+        if confirmed:
             sent = True
             return v0.decide([dict(command)])
         woke_by = v0.block(request, "WOKE_BY")
@@ -190,7 +198,7 @@ def _ask_then_act(question: str, command: dict[str, Any]) -> Any:
                 {
                     "target": "inbox",
                     "type": UI_ASK,
-                    "args": {"question": question, "options": ["Yes, go ahead", "No"]},
+                    "args": {"question": question, "options": [CONFIRM, "No"]},
                     "about": [],
                     "confidence": 0.9,
                     "reason": "the owner's word is required before anything leaves",

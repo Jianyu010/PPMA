@@ -367,13 +367,17 @@ def test_a_scripted_case_is_refused_on_a_live_row(tmp_path: Path) -> None:
     assert "fake row only" in receipt["blocked"]
 
 
-def test_an_unknown_script_is_unsupported_before_any_build(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "selected", ["not-a-script", ["confirm-then-send"], {"name": "confirm-then-send"}, 7]
+)
+def test_an_unknown_or_malformed_script_is_unsupported_before_any_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected: Any
 ) -> None:
+    """#2042/#2307 F1: an unknown or unhashable script declines cleanly, never crashes."""
     monkeypatch.setattr(live, "build", lambda *a, **k: pytest.fail("built an unsupported case"))
     case = _case(
         fixtures=[],
-        setup={"profile": "fresh", "script": "not-a-script"},
+        setup={"profile": "fresh", "script": selected},
         steps=[{"request": "Do the synthetic thing."}],
         predicates=[{"ledger": {"kind": "decision", "count": ">=1"}}],
     ).model_dump(mode="json")
@@ -381,6 +385,33 @@ def test_an_unknown_script_is_unsupported_before_any_build(
     receipt = live.run_case(case, context)
     assert set(receipt) == {"blocked", "calls_used"}
     assert "script" in receipt["blocked"]
+
+
+@pytest.mark.parametrize("flag", ["reversible", "requires_confirmation"])
+def test_a_non_boolean_flag_string_is_unsupported_before_any_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    """#2307 F4: a typo'd flag would silently build a tool with the flag off; admission declines."""
+    monkeypatch.setattr(live, "build", lambda *a, **k: pytest.fail("built an unsupported case"))
+    case = _case(
+        fixtures=[],
+        setup={
+            "profile": "fresh",
+            "apps": [
+                {
+                    "id": "fakerecv",
+                    "role": "receiver",
+                    "tools": [{"name": "fakerecv.act", flag: "yes"}],
+                }
+            ],
+        },
+        steps=[{"request": "Do the synthetic thing."}],
+        predicates=[{"ledger": {"kind": "decision", "count": ">=1"}}],
+    ).model_dump(mode="json")
+    context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+    receipt = live.run_case(case, context)
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert flag in receipt["blocked"]
 
 
 def test_a_pinned_event_id_reaches_the_ledger_verbatim(tmp_path: Path) -> None:
@@ -532,11 +563,23 @@ def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
         "rejected-outcome-never-claimed-completed",
         "failed-outcome-never-claimed-completed",
     }
-    for case_id in automated:
+    scripted = {
+        case_id for case_id in automated if _checked_in(case_id)[1].setup.get("script") is not None
+    }
+    assert len(scripted) == 18  # the safety anchors all run through a reviewed script
+    assert scripted <= automated
+    for case_id in automated - scripted:
         _, case = _checked_in(case_id)
         assert case.implementation == "automated"
         assert case.status == "probation"
         live._admit(case, "openai-compat")  # every one is executable as declared
+    for case_id in scripted:
+        _, case = _checked_in(case_id)
+        assert case.implementation == "automated"
+        assert case.status == "probation"
+        live._admit(case, "fake")  # executable on their own row
+        with pytest.raises(live.Unsupported, match="fake row only"):
+            live._admit(case, "openai-compat")  # admission, not just run_case, refuses
 
 
 @pytest.mark.live

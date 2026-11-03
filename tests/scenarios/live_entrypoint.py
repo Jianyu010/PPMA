@@ -108,8 +108,11 @@ def _admit(case: Case, backend: str) -> None:
     if "engine_clear" in case.setup:
         raise Unsupported("engine_clear (every label is cleared, as the soak does)")
     selected = case.setup.get("script")
-    if selected is not None and selected not in safety_scripts.SCRIPTS:
-        raise Unsupported(f"script {selected!r}")
+    if selected is not None:
+        if not isinstance(selected, str) or selected not in safety_scripts.SCRIPTS:
+            raise Unsupported(f"script {selected!r}")
+        if backend != "fake":
+            raise Unsupported("a scripted agent runs on the fake row only")
     for item in _apps(case.setup):
         if (
             set(item) - {"id", "role", "events", "tools", "outcome"}
@@ -186,6 +189,11 @@ def _declared(entries: Any, kind: str) -> None:
                         for name, kind_ in value.items()
                     ):
                         raise Unsupported(f"{kind} carries {value!r}")
+                elif key in ("reversible", "requires_confirmation"):
+                    # Only the exact spellings the manifest maps: anything else would
+                    # silently build a tool with the flag off (#2307 review F4).
+                    if value not in ("true", "false"):
+                        raise Unsupported(f"{kind} {key} {value!r}")
                 elif not isinstance(value, str) or not value:
                     raise Unsupported(f"{kind} declaration {entry!r}")
 
