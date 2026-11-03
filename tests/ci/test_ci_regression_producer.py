@@ -241,6 +241,16 @@ def test_non_active_case_with_no_attempts_is_still_excluded(status: str) -> None
     assert [item["id"] for item in run["scenarios"][0]["cases"]] == ["weekly-trace"]
 
 
+@pytest.mark.parametrize("status", ["probation", "quarantined", "retired"])
+def test_non_active_case_missing_attempts_cannot_claim_zero_physical_spend(status: str) -> None:
+    # Missing evidence is not the same as an explicit empty list. The case
+    # would otherwise disappear from the baseline without accounting for spend.
+    excluded = case("shadow-case", status=status, attempts=[])
+    del excluded["attempts"]
+    with pytest.raises(MetricsError, match="missing attempt evidence"):
+        build([("core-confidence", report(cases=[case(), excluded]))])
+
+
 def test_an_unobserved_token_count_is_refused_not_zeroed() -> None:
     metrics = {
         "model_calls": 2,

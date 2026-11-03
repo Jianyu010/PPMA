@@ -95,7 +95,11 @@ def _pin_identity(pin: Any, sha: str) -> dict[str, str]:
 
 def _validated_attempts(row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """Refuse unaccounted retries even in cases excluded from the baseline."""
-    attempts = row.get("attempts", [])
+    # Absence is not evidence of zero physical calls, especially for a
+    # non-active case that is excluded from the published baseline.
+    if "attempts" not in row:
+        raise MetricsError("missing attempt evidence in scenario report")
+    attempts = row["attempts"]
     if not isinstance(attempts, list):
         raise MetricsError("invalid attempt evidence in scenario report")
     if any(not isinstance(attempt, Mapping) for attempt in attempts):
