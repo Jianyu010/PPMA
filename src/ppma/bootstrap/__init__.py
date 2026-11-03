@@ -685,6 +685,7 @@ def build(
     cassette_reuse: bool = False,
     auth: str = "dev",
     sleep: Sleeper | None = None,
+    clock: Callable[[], datetime] | None = None,
     agent_trust: str | None = None,
     agent_clear: Sequence[str] | None = None,
     engine_settings_path: Path | None = None,
@@ -722,7 +723,9 @@ def build(
     plug-in. ``calibration`` loads a per-command-type calibrated confidence TOML. ``auth`` is
     ``dev`` (any token) or ``strict`` (ADR-0030: the owner token from
     ``ppma.api.auth.owner_token`` and minted app tokens). ``sleep`` replaces the wall-clock
-    sleeper (tests). ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
+    sleeper (tests); ``clock`` replaces the wall clock the stores, the Core and the scheduler
+    read (tests; the scenario reservoir's plans/time row, #2043). ``agent_trust`` and
+    ``agent_clear`` are the engine's trust level and the
     sensitive labels it may see (ADR-0033; defaults per agent kind, ``bootstrap.trust``); a
     handed-in agent is ``local`` unless told otherwise. With ``agent="configured"`` they are the
     default of each engine slot the owner has not pinned in the app (#433). ``max_calls`` caps the
@@ -1148,6 +1151,7 @@ def build(
         sandbox_root,
         store=directory.store if directory is not None else None,
         files=files,
+        clock=clock or _utcnow,
         sleep=sleep,
         agent=core_agent,
         calibrator=calibrator,

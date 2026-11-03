@@ -58,12 +58,20 @@ STEP_KINDS = frozenset(
         "restart",
         "engine",
         "sync",
+        # The plans/time row (#2043): a controlled clock, owner pins, the interruption
+        # release poll and a mid-case assertion; ``plans_entrypoint`` executes them.
+        "clock",
+        "pin",
+        "poll",
+        "assert",
     }
 )
 NIGHTLY_CALL_BUDGET = 300
 NIGHTLY_MINUTE_BUDGET = 45
 # Fake-only cases run in their own parallel nightly job, outside the live budget (§13 D7).
-NIGHTLY_FAKE_MINUTE_BUDGET = 45
+# 60 minutes: the M6 nightly anchors (#2041-#2043) joined the fake lane; the lane is parallel,
+# so the growth is wall-clock there, not in the live rows.
+NIGHTLY_FAKE_MINUTE_BUDGET = 60
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 

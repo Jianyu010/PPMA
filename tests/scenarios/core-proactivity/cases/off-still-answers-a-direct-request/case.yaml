@@ -1,0 +1,25 @@
+id: off-still-answers-a-direct-request
+title: Off still decides on the user's own request
+# #2043 nightly: the dial holds unsolicited wakes, but a user request is the one kind Off
+# always decides on — the request reaches the Commander exactly once. (A request with nothing
+# to do answers silently; the count is the evidence the dial did not swallow the ask.) Fake
+# row (D7), zero calls.
+tier: nightly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 2}
+setup: {profile: fresh}
+steps:
+  - pin: {proactivity: 0.0}
+  - request: "What did I save about tennis?"
+  - wait: settled
+predicates:
+  - status: {path: engine_tasks.command_decide, value: 1}
+  - status: {path: proactivity_level, value: "off"}
+  - status: {path: proactivity_counts.held, value: 0}
+source_tests:
+  - tests/api/test_system_proactivity.py
+entrypoint: tests/scenarios/plans_entrypoint.py::run_case

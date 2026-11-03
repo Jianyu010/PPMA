@@ -10,6 +10,7 @@ same set as a top-level one (#1506).
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any
 
 # Engine kinds a case may switch the main engine to (bootstrap/wiring.py, engine_runtime.py),
@@ -99,15 +100,39 @@ def _positive_seconds(kind: str, value: Any) -> None:
         raise ShapeError(f"{kind} seconds must be a positive integer")
 
 
+def _pin_interruptions(kind: str, value: Any) -> None:
+    """The interruption budget pin: quiet hours (HH:MM endpoints) and/or a daily cap."""
+    setting = _mapping(kind, value, set(), {"quiet_hours", "cap"})
+    if not setting:
+        raise ShapeError(f"{kind} needs quiet_hours and/or cap")
+    if "quiet_hours" in setting:
+        hours = _mapping(f"{kind} quiet_hours", setting["quiet_hours"], {"start", "end"}, set())
+        for endpoint in ("start", "end"):
+            at = hours[endpoint]
+            if not isinstance(at, str) or re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", at) is None:
+                raise ShapeError(f"{kind} quiet_hours {endpoint} must be HH:MM")
+    if "cap" in setting:
+        cap = setting["cap"]
+        if isinstance(cap, bool) or not isinstance(cap, int) or not 0 <= cap <= 1000:
+            raise ShapeError(f"{kind} cap must be an integer in [0, 1000]")
+
+
 def validate_step(kind: str, value: Any) -> None:
     """Raise ``ShapeError`` when a ``restart``, ``engine``, ``wait`` or ``sync`` step is
     malformed."""
     if kind == "restart":
-        # ``restart: true`` is a graceful stop; ``{signal: kill}`` simulates a crash.
+        # ``restart: true`` is a graceful stop; ``{signal: kill}`` simulates a crash;
+        # ``{advance: <seconds>}`` (the plans/time row, #2043) moves the controlled clock
+        # while the server is down, so timers due in the down window recover as missed.
         if value is True:
             return
-        step = _mapping("restart", value, set(), {"signal"})
-        _choice("restart", "signal", step.get("signal", "term"), RESTART_SIGNALS)
+        step = _mapping("restart", value, set(), {"signal", "advance"})
+        if "signal" in step and "advance" in step:
+            raise ShapeError("restart takes either a signal or a clock advance")
+        if "advance" in step:
+            _positive_seconds("restart", step["advance"])
+        else:
+            _choice("restart", "signal", step.get("signal", "term"), RESTART_SIGNALS)
     elif kind == "engine":
         step = _mapping("engine", value, {"set"}, set())
         _choice("engine", "set", step["set"], ENGINE_MOVES)
@@ -116,6 +141,56 @@ def validate_step(kind: str, value: Any) -> None:
         # the webhook notification's offline equivalent (#2050).
         if value is not True:
             raise ShapeError("sync must be true")
+    elif kind == "clock":
+        # The plans/time row (#2043): move the entrypoint's controlled clock. ``advance``
+        # steps a number of seconds forward; ``set`` pins an absolute timezone-aware instant
+        # (the DST case). Exactly one form per step; the live-timer anchor case declares no
+        # clock step at all and runs on the wall clock.
+        step = _mapping("clock", value, set(), {"advance", "set"})
+        if ("advance" in step) == ("set" in step):
+            raise ShapeError("clock needs exactly one of advance or set")
+        if "advance" in step:
+            _positive_seconds("clock", step["advance"])
+        else:
+            at = step["set"]
+            if not isinstance(at, str):
+                raise ShapeError("clock set must be an ISO 8601 string")
+            try:
+                parsed = datetime.fromisoformat(at)
+            except ValueError as exc:
+                raise ShapeError("clock set must be an ISO 8601 string") from exc
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                raise ShapeError("clock set must carry a timezone")
+    elif kind == "pin":
+        # An owner pin through the real owner routes: the proactivity dial (a number in
+        # [0, 1]), the timezone, or the interruption budget (quiet hours and/or a daily cap).
+        step = _mapping("pin", value, set(), {"proactivity", "zone", "interruptions"})
+        if len(step) != 1:
+            raise ShapeError("pin needs exactly one of proactivity, zone, interruptions")
+        if "proactivity" in step:
+            raw = step["proactivity"]
+            if (
+                isinstance(raw, bool)
+                or not isinstance(raw, (int, float))
+                or not 0.0 <= float(raw) <= 1.0
+            ):
+                raise ShapeError("pin proactivity must be a number in [0, 1]")
+        elif "zone" in step:
+            if not isinstance(step["zone"], str) or not step["zone"]:
+                raise ShapeError("pin zone must be a nonempty IANA name")
+        else:
+            _pin_interruptions("pin interruptions", step["interruptions"])
+    elif kind == "poll":
+        # The desktop's release timer, poked by hand: ``POST /_local/interruptions/poll``
+        # re-evaluates quiet hours and the daily cap against the controlled clock (#2043).
+        if value is not True:
+            raise ShapeError("poll must be true")
+    elif kind == "assert":
+        # A mid-case predicate checked while the case runs (e.g. nothing fired before the
+        # due time), not only after the last step; it wraps exactly one predicate.
+        if not isinstance(value, dict) or len(value) != 1:
+            raise ShapeError("assert must wrap exactly one predicate")
+        validate_predicate(*next(iter(value.items())))
     elif kind == "wait":
         if value == "settled":
             return

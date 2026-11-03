@@ -9,18 +9,33 @@
 # when the map is missing, invalid, or a changed path matches no entry.
 version: 1
 entries:
-  # Core rules, event stores and the HTTP surface they are exercised through.
+  # Core rules, event stores and the HTTP surface they are exercised through; plans,
+  # proactivity and time boundaries live in the Core and surface through the API.
   - paths: [src/ppma/core/*, src/ppma/storage/*, src/ppma/api/*, src/ppma/cli.py]
-    scenarios: [core-confidence, core-event-integrity]
+    scenarios: [core-confidence, core-event-integrity, core-plans-and-time, core-proactivity]
 
   # Missions: dispatch, delegation and lifecycle control are separate scenarios because their
   # failure modes differ, and all three share this package.
   - paths: [src/ppma/missions/*]
     scenarios: [missions-delegation, missions-dispatch-kinds, missions-lifecycle-control]
 
-  # Runtime, bootstrap and install: the first note, the history import and a clean install.
+  # Plans and proactivity: the Commander's plan/decide logic and the owner's dial.
+  - paths: [src/ppma/core/commander/*]
+    scenarios: [core-plans-and-time, core-proactivity]
+
+  # The scheduler is the seam that fires committed plan timers; time behaviour lives there.
+  - paths: [src/ppma/runtime/timers/*]
+    scenarios: [core-plans-and-time]
+
+  # Runtime, bootstrap and install: the first note, the history import and a clean install;
+  # the scheduler and the lanes fire the committed plan timers.
   - paths: [src/ppma/runtime/*, src/ppma/bootstrap/*]
-    scenarios: [core-confidence, history-import-then-operate, install-clean]
+    scenarios:
+      - core-confidence
+      - core-plans-and-time
+      - core-proactivity
+      - history-import-then-operate
+      - install-clean
 
   # Shared plumbing is used by nearly every scenario, so it selects all of them.
   - paths: [src/ppma/common/*]
@@ -28,6 +43,8 @@ entries:
       - apps-sender-receiver-roundtrip
       - core-confidence
       - core-event-integrity
+      - core-plans-and-time
+      - core-proactivity
       - history-import-then-operate
       - missions-delegation
       - missions-dispatch-kinds
@@ -64,6 +81,8 @@ entries:
       - connector-calendar
       - core-confidence
       - core-event-integrity
+      - core-plans-and-time
+      - core-proactivity
       - gui-controls
       - history-import-then-operate
       - install-clean
