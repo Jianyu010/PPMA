@@ -10,3 +10,7 @@
   long answer can no longer make a small surface look over `DECIDE_SLICE_TOKENS` and slice it for
   nothing. Every other ask (the gate, the stages, a lookup) keeps the answer-bearing line, and so
   does the stable layout: its rebase rule and the labels its departed lines keep are built on it.
+  Because that line is the bigger one, the stable block is measured on its own text and falls back
+  to the pointer rendering past `DECIDE_SLICE_TOKENS` (and is then not stamped for the departed
+  lines it no longer carries), and the menu reading's details digests are taken of the pointer
+  line it renders rather than the answer-bearing one it never sends.

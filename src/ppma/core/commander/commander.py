@@ -112,7 +112,7 @@ class Commander:
         """
         now = self._clock()
         with self._profiling.profiler.span("commander.context", component=Component.COMMANDER):
-            space_view, part, blocks = await self._context(
+            space_view, part, blocks, stable = await self._context(
                 space,
                 woke_by,
                 now=now,
@@ -125,13 +125,14 @@ class Commander:
         try:
             # A label failure is a contained skipped decision, as before #861.
             # Rendered above: what the stable layout holds now is exactly what this ask carries.
-            # A sliced ask renders plain, so it holds no departed entry's old base line (#1387),
-            # and its stamp counts the entries the part carries, not every external entry
+            # A plain or sliced ask holds no departed entry's old base line (#1387), and neither
+            # does a whole surface the slice budget pushed out of the stable layout (#2296), and
+            # its stamp counts the entries the part carries, not every external entry
             # (#1244, review F1): a space with one uncleared entry must not make every wake
             # refuse a part that never held it.
             held = (
                 self._layouts.held(space, SURFACE_EXTERNAL, prompts.DECIDE_TASK)
-                if self._layouts is not None and part is None
+                if self._layouts is not None and stable
                 else frozenset()
             )
             labels = call.decide_labels(
@@ -292,8 +293,10 @@ class Commander:
         events: Sequence[Message],
         waking_requests: Sequence[str],
         receipt_text: str,
-    ) -> tuple[SpaceView, SurfaceRead | None, tuple[ContextBlock, ...]]:
-        """What the decide ask reads: the view, the surface or menu reading, and the blocks."""
+    ) -> tuple[SpaceView, SurfaceRead | None, tuple[ContextBlock, ...], bool]:
+        """What the decide ask reads: the view, the surface or menu reading, the blocks, and
+        whether the surface went through the stable layout (#677). Only then does the ask carry
+        the base's departed lines, which the stamp must cover (#1387)."""
         space_view = await call.view(
             self._state, self._registry, space, missions_enabled=self._missions_enabled and not fast
         )
@@ -311,8 +314,21 @@ class Commander:
             if self._menu_reading
             else call.surface_part(space_view, woke_by, now=now, layouts=self._layouts)
         )
+        # Rendered here when the ask reads the whole surface, so the caller learns whether it is
+        # the stable layout's: a stable block too large for the slice budget falls back to the
+        # pointer rendering, and the ask then holds none of the base's departed lines (#2296).
+        surface: tuple[ContextBlock, ...] | None = None
+        stable = False
+        if part is None:
+            surface, stable = call._surface_blocks(space_view, now=now, layouts=self._layouts)
         blocks = call.decide_blocks(
-            space_view, woke_by, now=now, fast=fast, layouts=self._layouts, part=part
+            space_view,
+            woke_by,
+            now=now,
+            fast=fast,
+            layouts=self._layouts,
+            part=part,
+            surface=surface,
         )
         if events:
             event_blocks = tuple(event_prompts.event_block(event) for event in events)
@@ -335,7 +351,7 @@ class Commander:
             from ppma.core.asking import text_block
 
             blocks = (*blocks, text_block("RESPONSE_RECEIPTS", receipt_text))
-        return space_view, part, blocks
+        return space_view, part, blocks, stable
 
     async def exit_check(self, space: str, entry_id: str) -> exit_check.ExitVerdict:
         """One ``command.exit_check`` ask for the entry whose ``until`` passed."""

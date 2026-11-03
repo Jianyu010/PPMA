@@ -21,7 +21,7 @@ from ppma.core.commander.reading import DETAILS_TOKENS, MENU_TOKENS, Reading
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.plugins.registry import PluginRegistry
-from ppma.core.retrieval.lookup import lookup_entries
+from ppma.core.retrieval.lookup import lookup_entries, render_digest
 from ppma.core.retrieval.types import MENU_FORMAT, OPTIONAL_PREFETCH_TOP_K, entry_version
 from ppma.core.surface.entry import Entry, EventSource, Lifecycle, Link, LinkKind, Origin, Times
 from ppma.core.surface.layout import (
@@ -503,6 +503,27 @@ def test_coverage_is_read_from_the_blocks_that_were_rendered() -> None:
     assert part.coverage.menu_versions.keys() == {"named", "other"}
     assert part.coverage.full_versions.keys() == {"named"}
     assert set(part.coverage.full_render_digests) == {"named"}
+
+
+def test_a_details_digest_is_the_pointer_text_the_ask_carries() -> None:
+    # #2296 review F2: the details block leaves the answers to OPEN_WORK, so the digest it
+    # records must be of the pointer line it renders, not of the answer-bearing one.
+    item = OpenWorkItem(
+        kind="dispatch",
+        id="d1",
+        title="look",
+        status="answered",
+        answer={"reply": "ANSWER-CARRIED-ONCE"},
+        since=at(-1),
+    )
+    view = _view([_plain(entry("named", "A named change"))], open_work={"named": [item]})
+
+    part = _read(view, _wake("named"))
+
+    entry_view = reading.entry_view(view)
+    digest = render_digest(view.entries["named"], entry_view, answers=False)
+    assert part.coverage.full_render_digests["named"] == digest
+    assert render_digest(view.entries["named"], entry_view) != digest, "not the line never sent"
 
 
 def _diet_manifest() -> AppManifest:

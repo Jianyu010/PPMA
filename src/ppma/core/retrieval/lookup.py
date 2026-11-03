@@ -27,6 +27,7 @@ def lookup_entries(
     view: EntryView,
     *,
     expected_versions: Mapping[str, int] | None = None,
+    answers: bool = True,
 ) -> DetailsBundle:
     """The entries ``entry_ids`` name, in that order, deduplicated, with what became of the rest.
 
@@ -36,7 +37,9 @@ def lookup_entries(
 
     Each returned entry carries a digest of exactly the text it would render as
     (``DetailsBundle.render_digests``), so a read set can say what it read rather than only which
-    ID it read, and a later render can be compared to it (#1767 §6.1).
+    ID it read, and a later render can be compared to it (#1767 §6.1). ``answers=False`` digests
+    the pointer rendering, for an ask that carries each open record's answer once in its own block
+    and whose details block is rendered the same way (#2296).
     """
     wanted = tuple(dict.fromkeys(entry_ids))
     entries: list[Entry] = []
@@ -61,17 +64,21 @@ def lookup_entries(
         missing=tuple(missing),
         not_allowed=tuple(not_allowed),
         stale=tuple(stale),
-        render_digests={entry.entry_id: render_digest(entry, view) for entry in entries},
+        render_digests={
+            entry.entry_id: render_digest(entry, view, answers=answers) for entry in entries
+        },
     )
 
 
-def render_digest(entry: Entry, view: EntryView) -> str:
+def render_digest(entry: Entry, view: EntryView, *, answers: bool = True) -> str:
     """A digest of exactly the text this entry renders as in this view (#1767 §6.1).
 
     The same canonical form the rest of the Core digests values with (``sort_keys``, no spaces,
     UTF-8), so the digest is the text and not the object: a read set that records it can compare a
-    later render against it without storing the text twice.
+    later render against it without storing the text twice. ``answers`` is the rendering the
+    caller's block uses: a details block leaves the answers to ``OPEN_WORK`` and digests the
+    pointer lines it carries (#2296).
     """
-    rendered = render_entry(entry, view.open_work_of(entry.entry_id))
+    rendered = render_entry(entry, view.open_work_of(entry.entry_id), answers=answers)
     canonical = json.dumps(rendered, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
