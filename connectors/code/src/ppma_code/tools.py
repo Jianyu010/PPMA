@@ -140,6 +140,29 @@ class RepositorySearch(ContractModel):
         return value
 
 
+class OpenIssue(ContractModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    repo: NonEmptyStr = Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", max_length=200)
+    title: NonEmptyStr = Field(max_length=1024)
+    body: str = Field(max_length=65536)
+    labels: list[NonEmptyStr] = Field(default_factory=list, max_length=100)
+
+    @field_validator("repo")
+    @classmethod
+    def _repo_not_dot_segments(cls, value: str) -> str:
+        if any(part in {".", ".."} for part in value.split("/")):
+            raise ValueError("repo must be owner/name")
+        return value
+
+    @field_validator("title")
+    @classmethod
+    def _title_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("title must not be blank")
+        return value
+
+
 _WORK = re.compile(r"^code://github/(?P<repo>[\w.-]+/[\w.-]+)/issues/(?P<number>[1-9]\d*)$")
 
 
@@ -182,6 +205,8 @@ class Tools:
                 return "executed", await self.claim(OnIssue.model_validate(args), command_id)
             if name == "release_claim":
                 return "executed", await self.release(OnIssue.model_validate(args))
+            if name == "open_issue":
+                return "executed", await self.open_issue(OpenIssue.model_validate(args))
             if name == "draft_review_comment":
                 return "executed", await self.draft(DraftComment.model_validate(args))
             if name == "discard_draft_review":
@@ -332,6 +357,20 @@ class Tools:
             args.query, min_stars=args.min_stars, sort=args.sort, limit=args.limit
         )
         return {"query": args.query, "count": len(repositories), "repositories": repositories}
+
+    async def open_issue(self, args: OpenIssue) -> dict[str, Any]:
+        try:
+            hit = await self.github.open_issue(
+                args.repo, args.title, args.body, args.labels or None
+            )
+        except GitHubError as exc:
+            raise Refused(str(exc)) from exc
+        number = int(hit["number"])
+        return {
+            "number": number,
+            "work": f"code://github/{args.repo}/issues/{number}",
+            "url": str(hit.get("html_url") or f"https://github.com/{args.repo}/issues/{number}"),
+        }
 
 
 def _work(args: OnIssue) -> str:

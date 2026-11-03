@@ -9,6 +9,7 @@ EXTERNAL = {
     "code.discard_draft_review": 0.7,
     "code.claim_issue": 0.8,
     "code.release_claim": 0.5,
+    "code.open_issue": 0.85,
 }
 """ADR-0045 re-check: this connector's external writes keep their own numbers, each below the
 0.85 effect default, so they still ask until PPMA has earned them on that tool."""

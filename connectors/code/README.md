@@ -197,12 +197,18 @@ OS; without it, a Mac shows its own dialog and other systems ask nobody (#1607).
   Which pending reviews are its own is saved state (`Tools.dump`/`load`), since GitHub shows them as
   the user's. Apart from claims and confirmed ready-for-review transitions, nothing is submitted,
   sent, merged, labelled, assigned, commented or closed.
-- **Issue reads** — `issue_status` (effect `none`) reads an issue's title, description, state,
-  labels and assignees by its work URI or repo and number. The sensor reports an item's title and
-  comments, never its description, so this is how a delegation learns what an issue asks for
-  before a mission is dispatched on it. The description is cut at 8000 characters and marked
-  `truncated`; a pull request's number is refused (`pr_status` is its tool), and nothing is
-  written.
+- **Issue operations** — creating and reading issues:
+  - `open_issue` (`effect: external`, threshold 0.85, irreversible): creates a new issue on GitHub
+    with the linked user's token. Requires `repo` (`owner/name`), `title`, and `body`, with
+    optional `labels`. Returns the created issue's `number`, its `work` URI
+    (`code://github/<owner>/<repo>/issues/<n>`), and `url`. Below threshold 0.85 it is held for
+    owner clearance like the connector's other external writes.
+  - `issue_status` (effect `none`) reads an issue's title, description, state,
+    labels and assignees by its work URI or repo and number. The sensor reports an item's title and
+    comments, never its description, so this is how a delegation learns what an issue asks for
+    before a mission is dispatched on it. The description is cut at 8000 characters and marked
+    `truncated`; a pull request's number is refused (`pr_status` is its tool), and nothing is
+    written.
 - **Repository directory/file reads** — `list_repository_files` and `read_repository_file`
   are read-only and use the user's token, not a public-only search. No GitHub write happens for a
   browse request. Paths are repo-relative and reject traversal or URL control characters;
@@ -219,7 +225,7 @@ OS; without it, a Mac shows its own dialog and other systems ask nobody (#1607).
 
 | Module | Job |
 |---|---|
-| `manifest.py` | events, the tools, thresholds (0.5 draft, 0.7 discard, 0.8 claim), `acts_as`, `personal` labels |
+| `manifest.py` | events, the tools, thresholds (0.5 draft, 0.7 discard, 0.8 claim, 0.85 open issue / ready for review), `acts_as`, `personal` labels |
 | `reflog.py` | find a repo's worktree logs, read new lines once (inode + offset), classify them |
 | `github.py` | the REST calls (search, PR, reviews, checks, comments, pending review) |
 | `changes.py` | two views of an item → events (pure) |

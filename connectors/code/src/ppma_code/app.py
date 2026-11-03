@@ -105,6 +105,7 @@ class CodeApp:
         runtime.tool(f"{APP}.read_repository_file")(self.read_repository_file)
         runtime.tool(f"{APP}.claim_issue")(self.claim_issue)
         runtime.tool(f"{APP}.release_claim")(self.release_claim)
+        runtime.tool(f"{APP}.open_issue")(self.open_issue)
         if tools is not None:
             sensor.claims = lambda: tools.claims
             sensor.acting = tools.acting_login
@@ -224,6 +225,9 @@ class CodeApp:
         return await self._run_tool(call)
 
     async def release_claim(self, call: ToolCall) -> Any:
+        return await self._run_tool(call)
+
+    async def open_issue(self, call: ToolCall) -> Any:
         return await self._run_tool(call)
 
     async def _run_tool(self, call: ToolCall) -> Any:

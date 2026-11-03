@@ -78,6 +78,7 @@ class FakeGitHub:
         self.next_id = 100
         self.fail_delete = False
         self.fail_comments = False
+        self.fail_open_issue = False
         self.fetched: list[int] = []
         """Items fetched by number (``/repos/o/r/issues/{n}``)."""
         self.closing: dict[int, list[dict[str, Any]]] = {}
@@ -279,6 +280,23 @@ class FakeGitHub:
             self.fetched.append(int(parts[4]))
             hit = next((h for h in self.hits if h["number"] == int(parts[4])), None)
             return httpx.Response(200, json=hit) if hit else httpx.Response(404)
+        if method == "POST" and len(parts) == 4 and parts[0] == "repos" and parts[3] == "issues":
+            if self.fail_open_issue:
+                return httpx.Response(403)
+            repo = f"{parts[1]}/{parts[2]}"
+            body = json.loads(request.content)
+            number = self.next_id
+            self.next_id += 1
+            hit = self.hit(
+                number,
+                pr=False,
+                title=body.get("title", ""),
+                body_text=body.get("body", ""),
+                labels=tuple(body.get("labels", ())),
+            )
+            hit["html_url"] = f"https://github.com/{repo}/issues/{number}"
+            self.writes.append(("open_issue", str(number), body))
+            return httpx.Response(201, json=hit)
         if len(parts) >= 5 and parts[3] == "pulls":
             number = int(parts[4])
             if len(parts) == 5:
