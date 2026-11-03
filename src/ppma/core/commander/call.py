@@ -288,7 +288,13 @@ class SurfaceRead(Protocol):
 def _surface_blocks(
     space_view: SpaceView, *, now: datetime, layouts: SurfaceLayouts | None
 ) -> tuple[ContextBlock, ...]:
-    """The decide ask's surface block: the stable layout when wired (#677), else plain."""
+    """The decide ask's surface block: the stable layout when wired (#677), else plain.
+
+    The plain rendering leaves each entry's open work as a pointer: ``OPEN_WORK`` carries every
+    answer once (#2296). The stable layout keeps the answer-bearing line it was built on: its
+    rebase rule and the labels its departed lines keep are built on it, and it is only reached
+    when the pointer rendering (``surface_part``'s measurement) is under ``DECIDE_SLICE_TOKENS``.
+    """
     if layouts is not None:
         return (
             prompts.stable_surface_block(
@@ -300,7 +306,7 @@ def _surface_blocks(
                 task=prompts.DECIDE_TASK,
             ),
         )
-    return (prompts.surface_block(space_view.external, space_view.open_work),)
+    return (prompts.surface_block(space_view.external, space_view.open_work, answers=False),)
 
 
 def surface_part(
@@ -323,7 +329,7 @@ def surface_part(
     surface either way: its answers are the ask's fixed material, and a refusal over them is
     never reduced away.
     """
-    plain = prompts.surface_block(space_view.external, space_view.open_work)
+    plain = prompts.surface_block(space_view.external, space_view.open_work, answers=False)
     # Measured on the block the ask would carry, which is then carried as it is: the budget is
     # about that block, and rendering the whole surface a second time to learn its size is a
     # cost every wake would pay (#1244, review F4).
@@ -363,7 +369,7 @@ def surface_part(
         kept = permitted({entry_id: every()[entry_id] for entry_id in shown}, allowed)
         external = [entry for entry in space_view.external if entry.entry_id in kept]
         return (
-            (prompts.surface_block(external, space_view.open_work),),
+            (prompts.surface_block(external, space_view.open_work, answers=False),),
             kept_labels(kept),
             withheld_of(shown, every(), kept),
         )

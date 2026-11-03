@@ -124,6 +124,22 @@ def test_surface_external_carries_each_entrys_open_work_and_no_evidence() -> Non
     assert {app["app"] for app in tools["apps"]} == {HEALTH, SHELL}
 
 
+def test_the_surface_leaves_each_works_answer_to_open_work() -> None:
+    # #2296: OPEN_WORK carries every open record once, answer and ``about`` included; each
+    # entry's open work is a pointer, so a record about hundreds of entries cannot repeat one
+    # answer on every one of them until the ask outgrows the model.
+    request = asyncio.run(_request())
+    (line,) = _block(request, "SURFACE_EXTERNAL")
+    item = next(item for item in line["open_work"] if item["id"] == "c1")
+    assert "answer" not in item
+    assert item["status"] == "answered"
+    assert next(i for i in _block(request, "OPEN_WORK") if i["id"] == "c1")["answer"] == {
+        "status": "executed"
+    }
+    context = "".join(block.content for block in request.context)
+    assert context.count('"executed"') == 1, "the answer rides the ask once, in OPEN_WORK"
+
+
 def test_woke_by_resolves_entries_work_plans_and_apps() -> None:
     woke_by = woke_by_from(
         [],

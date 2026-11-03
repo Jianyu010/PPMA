@@ -95,22 +95,33 @@ def split(
     return external, internal
 
 
-def _render_open_work(item: OpenWorkItem) -> JsonValue:
-    return {
+def _render_open_work(item: OpenWorkItem, answers: bool = True) -> JsonValue:
+    rendered: dict[str, JsonValue] = {
         "kind": item.kind,
         "id": item.id,
         "title": item.title,
         "status": item.status,
-        "answer": item.answer,
-        "since": item.since.isoformat(),
     }
+    if answers:
+        rendered["answer"] = item.answer
+    rendered["since"] = item.since.isoformat()
+    return rendered
 
 
 def render_entry(
-    entry: Entry, open_work: Sequence[OpenWorkItem] = (), challenge: Challenge | None = None
+    entry: Entry,
+    open_work: Sequence[OpenWorkItem] = (),
+    challenge: Challenge | None = None,
+    *,
+    answers: bool = True,
 ) -> dict[str, JsonValue]:
     """One entry as the model sees it: never the evidence, only its count. ``challenge`` is the
-    entry that prevails over it (``challenges`` over the entries shown with it)."""
+    entry that prevails over it (``challenges`` over the entries shown with it).
+
+    ``answers=False`` renders each open work item as a pointer (kind, id, title, status, since)
+    and leaves its answer to the ask's own open-work block (#2296): a record whose ``about``
+    names hundreds of entries would otherwise repeat one answer on every one of them.
+    """
     rendered: dict[str, JsonValue] = {
         "id": entry.entry_id,
         "category": entry.category,
@@ -141,7 +152,7 @@ def render_entry(
     if entry.handles:
         rendered["handles"] = [render_handle(handle) for handle in entry.handles]
     if open_work:
-        rendered["open_work"] = [_render_open_work(item) for item in open_work]
+        rendered["open_work"] = [_render_open_work(item, answers) for item in open_work]
     rendered["evidence_count"] = entry.evidence_count
     rendered["first_seen"] = entry.times.first_seen.isoformat()
     rendered["last_seen"] = entry.times.last_seen.isoformat()
@@ -203,20 +214,35 @@ def hold_note(holder: str, strength: str, handed_over: bool) -> str:
 
 
 def entry_line(
-    entry: Entry, open_work: Sequence[OpenWorkItem] = (), challenge: Challenge | None = None
+    entry: Entry,
+    open_work: Sequence[OpenWorkItem] = (),
+    challenge: Challenge | None = None,
+    *,
+    answers: bool = True,
 ) -> str:
     """One entry's rendered line: exactly the line ``render_surface`` writes for it."""
-    return json.dumps(render_entry(entry, open_work, challenge), ensure_ascii=False)
+    return json.dumps(
+        render_entry(entry, open_work, challenge, answers=answers), ensure_ascii=False
+    )
 
 
 def render_surface(
-    entries: Sequence[Entry], open_work: Mapping[str, Sequence[OpenWorkItem]]
+    entries: Sequence[Entry],
+    open_work: Mapping[str, Sequence[OpenWorkItem]],
+    *,
+    answers: bool = True,
 ) -> str:
-    """JSON lines in creation order: an added entry does not reorder earlier entries."""
+    """JSON lines in creation order: an added entry does not reorder earlier entries.
+
+    ``answers=False`` renders each entry's open work as a pointer, for a caller that carries the
+    answers once in its own open-work block (#2296, ``render_entry``).
+    """
     ordered = sorted(entries, key=lambda entry: (entry.times.first_seen, entry.entry_id))
     marks = challenges(ordered)
     lines = [
-        entry_line(entry, open_work.get(entry.entry_id, ()), marks.get(entry.entry_id))
+        entry_line(
+            entry, open_work.get(entry.entry_id, ()), marks.get(entry.entry_id), answers=answers
+        )
         for entry in ordered
     ]
     if not lines:

@@ -172,7 +172,35 @@ def test_a_sliced_surface_is_never_rendered_through_the_stable_layout() -> None:
     assert part is not None
     assert part.sliced is True
     chosen = _chosen(view, _wake("named"))
-    assert _shown(part) == render_surface([view.entries[item] for item in chosen], view.open_work)
+    assert _shown(part) == render_surface(
+        [view.entries[item] for item in chosen], view.open_work, answers=False
+    )
+
+
+def test_a_works_answer_rides_the_ask_once_and_not_per_entry() -> None:
+    # #2296: OPEN_WORK carries each open record once, with its answer; the surface's per-entry
+    # open work is a pointer. A record about several entries must not repeat its answer on each
+    # of them, or a few long answers can push a modest surface past the slice budget for good.
+    item = OpenWorkItem(
+        kind="dispatch",
+        id="d1",
+        title="look",
+        status="answered",
+        # One answer bigger than the whole slice, repeated on each of three entries: the surface
+        # would be sliced for nothing if the pointer lines carried it (#2296).
+        answer={"reply": "ANSWER-MUST-APPEAR-ONCE" + "x" * (4 * DECIDE_SLICE_TOKENS)},
+        since=at(-1),
+    )
+    work = {f"e{index}": [item] for index in range(3)}
+    view = _view([_plain(entry(f"e{index}", "A note")) for index in range(3)], open_work=work)
+
+    part = _part(view, _wake("e0"))
+
+    assert part is not None
+    assert part.sliced is False, "the pointer lines fit the budget; the answers are not in them"
+    shown = _shown(part)
+    assert "ANSWER-MUST-APPEAR-ONCE" not in shown
+    assert shown.count('"id": "d1"') == 3, "each entry still names the work hanging on it"
 
 
 def test_the_entry_the_wake_links_to_is_in_the_part() -> None:

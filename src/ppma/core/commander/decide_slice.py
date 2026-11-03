@@ -80,8 +80,9 @@ def blocks(
 ) -> tuple[ContextBlock, ...]:
     """The decide ask's blocks for a selection: ``SURFACE_EXTERNAL`` only. The slice never holds
     an internal entry (``surface`` above), so ``internal`` is always empty and rendered by
-    nothing."""
-    return (prompts.surface_block(external, open_work),)
+    nothing. The per-entry open work is a pointer: the ask's ``OPEN_WORK`` block carries each
+    record's answer once, and a record about hundreds of entries must not repeat it (#2296)."""
+    return (prompts.surface_block(external, open_work, answers=False),)
 
 
 def named(external: Sequence[Entry], woke_by: WokeBy) -> frozenset[str]:
@@ -198,4 +199,5 @@ def part(
         keep=keep,
         size=measured,
         render=blocks,
+        answers=False,
     )
