@@ -744,11 +744,11 @@ class CheckpointFallbackTests(unittest.TestCase):
             "rows_not_proven": [],
         }
 
-    def test_failed_fetch_or_script_still_uploads_a_blocked_receipt(self) -> None:
+    def test_a_failed_script_still_uploads_a_blocked_receipt(self) -> None:
         result = self.fallback(None, outcome="failure")
         assert result["checkpoint"]["state"] == "BLOCKED"
         assert result["checkpoint"]["reason"] == (
-            "checkpoint script or fetch failed; no trusted evidence"
+            "checkpoint script or tree read failed; no trusted evidence"
         )
         assert result["checkpoint"]["ref"] is None
         assert result["created"] is False

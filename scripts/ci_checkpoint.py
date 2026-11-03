@@ -24,9 +24,11 @@ The window follows the standard's tiers: a Weekly checkpoint is kept at least on
 candidate until two stable releases have shipped after it and never less than one year. Other tags
 are ``BLOCKED`` — a nightly is not a checkpoint.
 
-:func:`build` writes a manifest from a receipt the lane already records, so nothing here depends on
-a network call, and nothing here creates a ref, writes a tag or authorizes a release: the verifier
-never writes at all, and the release path ignores it until #1283's policy is approved.
+:func:`build` writes a manifest from a receipt the lane already records and the tag's own tree, and
+nothing here creates a ref, writes a tag or authorizes a release: the verifier never writes at all,
+and the release path ignores it until #1283's policy is approved. That tree is read either from a
+local clone (:func:`git_tree`) or through the REST API (:func:`api_tree`) for the lanes whose
+runners cannot reach github.com for git (#518); both answer the same digests.
 """
 
 from __future__ import annotations
@@ -37,6 +39,8 @@ import json
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -90,6 +94,27 @@ def _moment(value: Any) -> datetime | None:
     if parsed.utcoffset() != UTC.utcoffset(None):
         return None
     return parsed
+
+
+def _utc(value: Any) -> datetime | None:
+    """The UTC instant ISO text names, whatever offset it was written in.
+
+    A git commit records the committer's own offset, and a release must count towards a retention
+    window wherever its author's clock stood; :func:`_moment` keeps the strict UTC check the
+    manifest's own fields need.
+    """
+    moment = _moment(value)
+    if moment is not None:
+        return moment
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(UTC)
 
 
 def _positive_int(value: Any) -> bool:
@@ -146,18 +171,56 @@ def _git(root: Path, *args: str) -> str | None:
     return done.stdout if done.returncode == 0 else None
 
 
+def _selected(path: str, spec: str) -> bool:
+    """Whether ``path`` is the pathspec, or lies under it, as a checkpoint reads it.
+
+    Only the two shapes a checkpoint uses are understood: a plain path, and ``<head>/**/<tail>``
+    where ``**`` stands for zero or more components. Anything else raises: a pathspec this reader
+    does not understand must never hash a listing smaller than the one it names.
+    """
+    if "**" not in spec:
+        if any(char in spec for char in "*?["):
+            raise TreeUnreadable(f"unsupported pathspec {_flat(spec)}")
+        return path == spec or path.startswith(spec + "/")
+    head, sep, tail = spec.partition("/**/")
+    if not sep or not head or not tail or any(char in head + tail for char in "*?["):
+        raise TreeUnreadable(f"unsupported pathspec {_flat(spec)}")
+    if not path.startswith(head + "/"):
+        return False
+    parts = path[len(head) + 1 :].split("/")
+    tail_parts = tail.split("/")
+    size = len(tail_parts)
+    return any(parts[index : index + size] == tail_parts for index in range(len(parts)))
+
+
+def _digest(records: Sequence[str], paths: Sequence[str]) -> str:
+    """The digest of the listing records one of ``paths`` selects, in listing order.
+
+    A record is one ``ls-tree`` line — mode, type, object ID, a tab and the path — so the digest
+    covers content and layout without depending on a checkout, file times or line endings.
+    """
+    specs = [str(spec) for spec in paths]
+    kept = [
+        record
+        for record in records
+        if "\t" in record and any(_selected(record.partition("\t")[2], spec) for spec in specs)
+    ]
+    return hashlib.sha256("".join(f"{record}\0" for record in kept).encode("utf-8")).hexdigest()
+
+
 def tree_digest(root: Path, ref: str, paths: Sequence[str]) -> str:
     """A stable digest of the tracked entries under ``paths`` at ``ref``.
 
-    ``ls-tree`` prints one sorted line per blob — mode, type, blob ID and path — so the digest
-    covers content and layout without depending on a checkout, file times or line endings. A ref
-    git cannot read raises :class:`TreeUnreadable`: hashing an empty listing would be a digest of
-    nothing, which looks exactly like a sound one.
+    The whole tree is listed and the checkpoint's pathspecs are applied to that listing here, not
+    by ``ls-tree``: ``ls-tree`` does not expand wildcards (``tests/scenarios/**/fixtures`` selects
+    nothing there), and the fixture pin must cover the fixtures. A ref git cannot read raises
+    :class:`TreeUnreadable`: hashing an empty listing would be a digest of nothing, which looks
+    exactly like a sound one.
     """
-    listing = _git(root, "ls-tree", "-r", "-z", ref, "--", *paths)
+    listing = _git(root, "ls-tree", "-r", "-z", ref)
     if listing is None:
         raise TreeUnreadable(f"cannot read the tree at {_flat(ref)}")
-    return hashlib.sha256(listing.encode("utf-8")).hexdigest()
+    return _digest([record for record in listing.split("\0") if record], paths)
 
 
 class GitTree:
@@ -187,7 +250,7 @@ class GitTree:
             if not STABLE.fullmatch(name):
                 continue
             shown = _git(self.root, "log", "-1", "--format=%cI", name)
-            moment = _moment((shown or "").strip())
+            moment = _utc((shown or "").strip())
             if moment is not None:
                 found.append((name, moment))
         return tuple(sorted(found, key=lambda pair: pair[1]))
@@ -196,6 +259,168 @@ class GitTree:
 def git_tree(root: Path) -> Tree:
     """The repository at ``root`` as a :class:`Tree`."""
     return GitTree(root)
+
+
+class Api(Protocol):
+    """The one REST read a tree needs; ``scripts.ci_gate.GitHub`` satisfies it."""
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        """One REST call, returning parsed JSON."""
+
+
+_MODE = re.compile(r"[0-7]{6}\Z")
+
+
+class ApiTree:
+    """:class:`Tree` read through the GitHub REST API, for lanes that cannot run git (#518).
+
+    ``GET /git/trees/<sha>?recursive=1`` answers with the entries ``git ls-tree -r`` prints — mode,
+    type, object ID and path — so the digests are the ones :func:`tree_digest` computes from a
+    clone, without the clone and without a checkout. Entries are hashed in the order git prints
+    them (the raw bytes of the path) and a recursive listing the API truncated is refused: an
+    incomplete listing would hash to a confident digest of less than the tree.
+    """
+
+    def __init__(self, api: Api) -> None:
+        self.api = api
+        self._objects: dict[str, tuple[tuple[str, str, str, str], ...]] = {}
+        self._peeled: dict[str, tuple[str, str] | None] = {}
+
+    def _read(self, path: str) -> Any:
+        """One read; a 404 is an absent object, not a failure."""
+        try:
+            return self.api.call("GET", path)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise
+
+    def _peel(self, tag: str) -> tuple[str, str] | None:
+        """What a tag names, following annotated tags: ``(type, object ID)``."""
+        if tag in self._peeled:
+            return self._peeled[tag]
+        found: tuple[str, str] | None = None
+        ref = self._read(f"/git/ref/tags/{urllib.parse.quote(tag, safe='')}")
+        target = ref.get("object") if isinstance(ref, Mapping) else None
+        for _ in range(4):  # a tag of a tag of a tag is not a thing; a bound is still owed
+            if not isinstance(target, Mapping):
+                break
+            kind, ident = target.get("type"), target.get("sha")
+            if isinstance(ident, str) and SHA.fullmatch(ident) and kind in ("commit", "tree"):
+                found = (kind, ident)
+                break
+            if kind != "tag" or not isinstance(ident, str) or not SHA.fullmatch(ident):
+                break
+            peeled = self._read(f"/git/tags/{ident}")
+            target = peeled.get("object") if isinstance(peeled, Mapping) else None
+        self._peeled[tag] = found
+        return found
+
+    def _commit(self, ref: str) -> Mapping[str, Any] | None:
+        """The commit ``ref`` names — a full SHA or a tag name — or ``None``."""
+        if not isinstance(ref, str) or not ref:
+            return None
+        ident = ref
+        if not SHA.fullmatch(ref):
+            named = self._peel(ref)
+            if named is None or named[0] != "commit":
+                return None
+            ident = named[1]
+        found = self._read(f"/git/commits/{ident}")
+        return found if isinstance(found, Mapping) else None
+
+    def _entries(self, tree_sha: str) -> tuple[tuple[str, str, str, str], ...]:
+        """Every blob and submodule under ``tree_sha``, sorted as git lists them."""
+        cached = self._objects.get(tree_sha)
+        if cached is not None:
+            return cached
+        data = self._read(f"/git/trees/{tree_sha}?recursive=1")
+        listed = data.get("tree") if isinstance(data, Mapping) else None
+        if not isinstance(data, Mapping) or data.get("truncated") is not False:
+            raise TreeUnreadable("the API tree listing is incomplete")
+        if not isinstance(listed, list):
+            raise TreeUnreadable("the API tree listing is unreadable")
+        entries: list[tuple[str, str, str, str]] = []
+        for item in listed:
+            if not isinstance(item, Mapping):
+                raise TreeUnreadable("the API tree listing is unreadable")
+            mode, kind, path, ident = (
+                item.get("mode"),
+                item.get("type"),
+                item.get("path"),
+                item.get("sha"),
+            )
+            if kind == "tree":  # recursive listings flatten through them
+                continue
+            if (
+                not isinstance(mode, str)
+                or not _MODE.fullmatch(mode)
+                or kind not in ("blob", "commit")
+                or not isinstance(path, str)
+                or not path
+                or "\0" in path
+                or not isinstance(ident, str)
+                or not SHA.fullmatch(ident)
+            ):
+                raise TreeUnreadable("the API tree listing is unreadable")
+            entries.append((path, mode, kind, ident))
+        entries.sort(key=lambda entry: entry[0].encode("utf-8"))
+        found = tuple(entries)
+        self._objects[tree_sha] = found
+        return found
+
+    def _tree_sha(self, ref: str) -> str | None:
+        commit = self._commit(ref)
+        tree = commit.get("tree") if commit is not None else None
+        found = tree.get("sha") if isinstance(tree, Mapping) else None
+        return found if isinstance(found, str) and SHA.fullmatch(found) else None
+
+    def sha(self, tag: str) -> str | None:
+        commit = self._commit(tag)
+        found = commit.get("sha") if commit is not None else None
+        return found if isinstance(found, str) and SHA.fullmatch(found) else None
+
+    def digest(self, ref: str, paths: Sequence[str]) -> str:
+        tree_sha = self._tree_sha(ref)
+        if tree_sha is None:
+            raise TreeUnreadable(f"cannot read the tree at {_flat(ref)}")
+        records = [
+            f"{mode} {kind} {ident}\t{path}" for path, mode, kind, ident in self._entries(tree_sha)
+        ]
+        return _digest(records, paths)
+
+    def annotation(self, tag: str) -> str | None:
+        if not isinstance(tag, str) or SHA.fullmatch(tag):
+            return None
+        ref = self._read(f"/git/ref/tags/{urllib.parse.quote(tag, safe='')}")
+        target = ref.get("object") if isinstance(ref, Mapping) else None
+        if not isinstance(target, Mapping) or target.get("type") != "tag":
+            return None
+        ident = target.get("sha")
+        found = self._read(f"/git/tags/{ident}") if isinstance(ident, str) else None
+        message = found.get("message") if isinstance(found, Mapping) else None
+        return message if isinstance(message, str) else None
+
+    def stable_releases(self) -> tuple[tuple[str, datetime], ...]:
+        listed = self._read("/git/matching-refs/tags/ppma-v")
+        found: list[tuple[str, datetime]] = []
+        for item in listed if isinstance(listed, list) else []:
+            name = item.get("ref") if isinstance(item, Mapping) else None
+            short = name.removeprefix("refs/tags/") if isinstance(name, str) else ""
+            if not STABLE.fullmatch(short):
+                continue
+            commit = self._commit(short)
+            committer = commit.get("committer") if commit is not None else None
+            shown = committer.get("date") if isinstance(committer, Mapping) else None
+            moment = _utc(shown)
+            if moment is not None:
+                found.append((short, moment))
+        return tuple(sorted(found, key=lambda pair: pair[1]))
+
+
+def api_tree(api: Api) -> Tree:
+    """The repository behind ``api`` as a :class:`Tree`, read without git."""
+    return ApiTree(api)
 
 
 def canonical(manifest: Mapping[str, Any]) -> str:

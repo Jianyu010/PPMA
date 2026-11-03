@@ -631,6 +631,14 @@ anyone holding only the tag can check the document it names. It lives under
 `docs/status/checkpoints/<tag>.json` in the tag's own tree, or as a release asset of the same tag;
 it never carries secrets, raw transcripts or personal data.
 
+A tree digest hashes the `ls-tree` lines of the whole tree that the checkpoint's own pathspecs
+select, in listing order: the pathspecs are applied by the checkpoint, not by `ls-tree`, which
+expands no wildcard — handed `tests/scenarios/**/fixtures` it prints nothing, so the fixtures pin
+would cover no fixture. The reader accepts a plain path and `<head>/**/<tail>` (where `**` stands
+for zero or more components) and refuses any other pattern rather than hashing less than it names.
+The same selection runs over a clone and over the REST tree the lanes read, so both answer the
+same digest.
+
 `python -m scripts.ci_checkpoint verify <tag>` recomputes every digest from the tag's tree and
 answers `VERIFIED`, `STALE` (the tag names another commit, or the manifest, case tree, lock or
 fixtures changed under it) or `BLOCKED` (missing tag or manifest, malformed manifest, an artifact

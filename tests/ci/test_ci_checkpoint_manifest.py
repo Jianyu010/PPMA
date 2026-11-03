@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 import urllib.error
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -18,7 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import ci_checkpoint_manifest
+from scripts import ci_checkpoint, ci_checkpoint_manifest
 from scripts.ci_checkpoint_manifest import publish, receipt
 from scripts.ci_gate import GitHub
 
@@ -324,11 +325,49 @@ def test_the_workflow_publishes_from_the_tag_without_running_checkpoint_code() -
     assert "ci_checkpoint.py" in text
     assert "steps.checkpoint.outcome == 'success'" in text
     assert '--out "$RUNNER_TEMP/weekly-checkpoint-result/$tag.json"' in text
-    # Only the checkpoint tag is fetched, into a scratch repository, with the token off argv.
-    assert "fetch -q --depth=1 --no-tags" in text
-    assert '"refs/tags/$tag:refs/tags/$tag"' in text
-    assert "GIT_CONFIG_VALUE_0" in text
+    # #518: these runners cannot reach github.com for git, so the tree is read through the API
+    # (the script builds it itself) and the step never clones, fetches or checks anything out.
+    assert "git init" not in text
+    assert "git -C" not in text
+    assert "fetch -q" not in text
+    assert "--root" not in text
     assert "issues: write" in text
     assert text.index("issues: write") > text.index("jobs:")
     # The published manifest and its receipt travel with the checkpoint artifact.
     assert "path: ${{ runner.temp }}/weekly-checkpoint-result/" in text
+
+
+def test_the_command_reads_the_tag_through_the_api(tmp_path: Path, monkeypatch: Any) -> None:
+    """#518: the lane's runners cannot run git, so the default tree is the REST one."""
+    gh = FakeGH()
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    said = tmp_path / "checkpoint.json"
+    said.write_text(json.dumps(decision()), encoding="utf-8")
+    out = tmp_path / "result" / f"{TAG}.json"
+    asked: list[Any] = []
+
+    def api_tree(api: Any) -> FakeTree:
+        asked.append(api)
+        return FakeTree()
+
+    def upload(client: Any, *, release_id: int, name: str, data: bytes) -> Mapping[str, Any]:
+        gh.uploads.append((release_id, name, data))
+        asset = {"id": 5000 + len(gh.uploads), "name": name, "digest": None}
+        gh.assets[release_id].append(asset)
+        return asset
+
+    monkeypatch.setattr(sys, "argv", ["publish", "--decision", str(said), "--out", str(out)])
+    with (
+        patch.object(ci_checkpoint_manifest, "GitHub", return_value=cast(GitHub, gh)),
+        patch.object(ci_checkpoint, "api_tree", side_effect=api_tree),
+        patch.object(
+            ci_checkpoint,
+            "git_tree",
+            side_effect=AssertionError("the lane must not run git"),
+        ),
+        patch.object(ci_checkpoint_manifest, "_upload", side_effect=upload),
+    ):
+        assert ci_checkpoint_manifest.main() == 0
+    assert asked == [gh]
+    assert out.exists()

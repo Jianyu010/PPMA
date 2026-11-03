@@ -15,8 +15,9 @@ manifest offline, but nothing in the lanes called it. This module is that caller
    the asset repins that one comment instead of leaving a digest no file matches.
 
 Nothing here creates a ref, moves a tag, freezes a candidate or authorizes a stable release: it
-writes one local JSON file, one release asset and one comment. The workflow that runs it fetches
-only the tag into a scratch repository — it never checks out or executes checkpoint code.
+writes one local JSON file, one release asset and one comment. The tag's tree is read through the
+GitHub REST API (``GET /git/trees/<sha>``), so no checkout, no clone and no checkpoint code runs —
+the lane's runners cannot reach github.com for git (#518).
 """
 
 from __future__ import annotations
@@ -301,21 +302,26 @@ def main() -> int:
     """Build and publish the manifest for the decision file a checkpoint observer wrote."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--decision", type=Path, required=True)
-    parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--receipt", type=Path)
+    parser.add_argument(
+        "--root",
+        type=Path,
+        help="read the tag from this clone instead of the API (offline use; the lanes never do)",
+    )
     args = parser.parse_args()
     token, repo = os.environ.get("GITHUB_TOKEN", ""), os.environ.get("GITHUB_REPOSITORY", "")
     if not token or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise SystemExit("BLOCKED: missing GitHub token or repository")
     try:
         decision = json.loads(args.decision.read_text(encoding="utf-8"))
-        result = publish(
-            GitHub(repo, token),
-            decision=decision,
-            tree=ci_checkpoint.git_tree(args.root),
-            out=args.out,
+        gh = GitHub(repo, token)
+        tree = (
+            ci_checkpoint.git_tree(args.root)
+            if args.root is not None
+            else ci_checkpoint.api_tree(gh)
         )
+        result = publish(gh, decision=decision, tree=tree, out=args.out)
     except (OSError, ValueError, TypeError, RuntimeError) as err:
         print(f"BLOCKED: {' '.join(str(err).split())[:200]}")
         return 1

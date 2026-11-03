@@ -427,7 +427,9 @@ restore/rollback and best-verified historical performance bounds. M4 owns mechan
    `.github/workflows/weekly-checkpoint.yml` (#1284): a `workflow_run` observer that re-authenticates
    a finished `cadence-evidence.yml` run and its three ZIPs, then creates `weekly-YYYY-MM-DD` once.
    On a PASS it also publishes that checkpoint's durable manifest (#2100) as a `<tag>.json` release
-   asset on the tag — verified before it is attached — and records its digest on #1370. It holds
+   asset on the tag — verified before it is attached — and records its digest on #1370; the tag's
+   tree is read through the REST API (`/git/trees`), not git, which these runners cannot reach
+   (#518). It holds
    `contents: write` and `issues: write`, never checks out candidate or PR code and runs none of
    it, and cannot freeze a candidate, publish a software release or write a gate status. A second
    `workflow_run` observer, `.github/workflows/biweekly-candidate.yml`, freezes the release-week
