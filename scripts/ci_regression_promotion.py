@@ -275,11 +275,31 @@ def assess_complete_cadence(
                 if not isinstance(bar, Mapping) or name not in metrics or name not in baselines:
                     raise ValueError("missing_metric")
                 current, baseline = _number(metrics[name]), _number(baselines[name])
-                tolerance = _number(bar.get("tolerance"))
-                absolute = _number(bar.get("absolute_limit"))
+                tolerance = (
+                    _number(bar.get("tolerance")) if bar.get("tolerance") is not None else 0.05
+                )
                 direction = bar.get("direction")
-                # Zero and signed references require calibrated absolute allowances (#2053).
-                if baseline == 0:
+                # Signed references require calibrated absolute growth bounds (#2053).
+                # Check signed_growth before baseline == 0 because a signed baseline can be zero.
+                if direction == "signed_growth" or name == "rss_growth_bytes":
+                    growth_val = (
+                        bar.get("growth_limit")
+                        if bar.get("growth_limit") is not None
+                        else bar.get("absolute_limit")
+                    )
+                    if growth_val is None:
+                        raise ValueError("uncalibrated_metric")
+                    growth_limit = _number(growth_val)
+                    limit = baseline + growth_limit
+                    violation = current > limit and not math.isclose(
+                        current, limit, rel_tol=1e-12, abs_tol=1e-12
+                    )
+                    critical_limit = baseline + growth_limit * 1.2
+                    critical_change = current > critical_limit and not math.isclose(
+                        current, critical_limit, rel_tol=1e-12, abs_tol=1e-12
+                    )
+                # Zero references require calibrated absolute allowances (#2053).
+                elif baseline == 0:
                     if bar.get("zero_allowance") is None:
                         raise ValueError("uncalibrated_metric")
                     zero_allowance = _number(bar["zero_allowance"])
@@ -298,20 +318,11 @@ def assess_complete_cadence(
                         if limit > 0
                         else current > 0
                     )
-                elif direction == "signed_growth" or name == "rss_growth_bytes":
-                    if bar.get("growth_limit") is None and bar.get("absolute_limit") is None:
-                        raise ValueError("uncalibrated_metric")
-                    growth_limit = _number(bar.get("growth_limit", bar.get("absolute_limit")))
-                    limit = baseline + growth_limit
-                    violation = current > limit and not math.isclose(
-                        current, limit, rel_tol=1e-12, abs_tol=1e-12
-                    )
-                    critical_limit = baseline + growth_limit * 1.2
-                    critical_change = current > critical_limit and not math.isclose(
-                        current, critical_limit, rel_tol=1e-12, abs_tol=1e-12
-                    )
                 else:
-                    if baseline <= 0 or tolerance > 0.05 or direction not in ("lower", "higher"):
+                    if bar.get("absolute_limit") is None:
+                        raise ValueError("uncalibrated_metric")
+                    absolute = _number(bar.get("absolute_limit"))
+                    if baseline < 0 or tolerance > 0.05 or direction not in ("lower", "higher"):
                         raise ValueError("uncalibrated_metric")
                     if direction == "lower":
                         limit = min(baseline * (1 + tolerance), absolute)

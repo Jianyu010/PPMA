@@ -300,6 +300,46 @@ def test_zero_reference_is_blocked_until_absolute_calibration() -> None:
     assert result["reason"] == "uncalibrated_metric"
 
 
+def test_calibrated_zero_allowance_permits_zero_baseline() -> None:
+    required, measurement, reference = fixture()
+    reference["cases"][CASE]["metrics"]["cost_usd"] = 0
+    required[CASE]["metrics"]["cost_usd"] = {
+        "direction": "lower",
+        "zero_allowance": 0.05,
+    }
+    measurement["cases"][CASE]["metrics"]["cost_usd"] = 0.03
+    for attempt in measurement["cases"][CASE]["physical_attempts"]:
+        attempt["cost_usd"] = 0.01
+    measurement["cases"][CASE]["totals"]["cost_usd"] = 0.03
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+
+
+def test_signed_growth_limit_with_growth_limit_none_falls_back_to_absolute_limit() -> None:
+    required, measurement, reference = fixture()
+    reference["cases"][CASE]["metrics"]["rss_growth_bytes"] = 0
+    required[CASE]["metrics"]["rss_growth_bytes"] = {
+        "direction": "signed_growth",
+        "growth_limit": None,
+        "absolute_limit": 50000,
+    }
+    measurement["cases"][CASE]["metrics"]["rss_growth_bytes"] = 10000
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+
+
+def test_zero_reference_for_signed_growth_uses_growth_limit_not_zero_allowance() -> None:
+    required, measurement, reference = fixture()
+    reference["cases"][CASE]["metrics"]["rss_growth_bytes"] = 0
+    required[CASE]["metrics"]["rss_growth_bytes"] = {
+        "direction": "signed_growth",
+        "growth_limit": 50000,
+    }
+    measurement["cases"][CASE]["metrics"]["rss_growth_bytes"] = 10000
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+
+
 def test_metric_projection_cannot_disagree_with_physical_cost() -> None:
     required, measurement, reference = fixture()
     measurement["cases"][CASE]["metrics"]["cost_usd"] = 1.0

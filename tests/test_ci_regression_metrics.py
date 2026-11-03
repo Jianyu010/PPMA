@@ -233,6 +233,9 @@ class TestRegressionMetrics(unittest.TestCase):
                             candidate,
                             "reinitialize after a verified model change",
                             "test-maintainer",
+                            old_bound=100.0,
+                            new_bound=105.0,
+                            changed_scope="model change",
                         )
                     assert sentinel.read_text() == "external evidence must remain untouched"
                     assert not list(outside.glob("*.json"))
@@ -262,6 +265,9 @@ class TestRegressionMetrics(unittest.TestCase):
                     candidate,
                     "reinitialize after a verified model change",
                     "test-maintainer",
+                    old_bound=100.0,
+                    new_bound=105.0,
+                    changed_scope="model change",
                 ),
             ):
                 with pytest.raises(MetricsError, match="unsafe metric history path"):
@@ -879,7 +885,15 @@ class TestRegressionMetrics(unittest.TestCase):
         marker = (
             self.history
             / "resets"
-            / reset(self.history, candidate, "model backend intentionally changed", "maintainer")
+            / reset(
+                self.history,
+                candidate,
+                "model backend intentionally changed",
+                "maintainer",
+                old_bound=100.0,
+                new_bound=105.0,
+                changed_scope="model backend migration",
+            )
         )
         content = json.loads(marker.read_text())
         content["created_at"] = "2100-01-01T00:00:00+00:00"
@@ -899,7 +913,15 @@ class TestRegressionMetrics(unittest.TestCase):
         candidate["started_at"] = "2099-10-07T11:00:00Z"
         selected = extract(candidate, SHA)[0]
         assert compare(self.history, selected)["baseline_count"] == 5
-        reset(self.history, selected, "restart after calibrated scenario update", "maintainer")
+        reset(
+            self.history,
+            selected,
+            "restart after calibrated scenario update",
+            "maintainer",
+            old_bound=100.0,
+            new_bound=105.0,
+            changed_scope="calibrated scenario update",
+        )
         assert compare(self.history, selected)["state"] == "NO_BASELINE"
 
     def test_reset_lagging_candidate_clock_cannot_preserve_existing_history(self) -> None:
@@ -912,6 +934,9 @@ class TestRegressionMetrics(unittest.TestCase):
             extract(old, SHA)[0],
             "restart after slow-clock executor migration",
             "maintainer",
+            old_bound=100.0,
+            new_bound=105.0,
+            changed_scope="executor migration",
         )
         later = run(8)
         later["started_at"] = "2026-12-08T11:00:00Z"
@@ -929,6 +954,9 @@ class TestRegressionMetrics(unittest.TestCase):
             extract(run(7), SHA)[0],
             "restart after future-clock executor migration",
             "maintainer",
+            old_bound=100.0,
+            new_bound=105.0,
+            changed_scope="executor migration",
         )
         very_late = run(8)
         very_late["started_at"] = "2100-10-08T11:00:00Z"
@@ -953,6 +981,9 @@ class TestRegressionMetrics(unittest.TestCase):
                 extract(fast_candidate, SHA)[0],
                 "restart after future-dated worker evidence",
                 "maintainer",
+                old_bound=100.0,
+                new_bound=105.0,
+                changed_scope="worker evidence",
             )
         for i in range(8, 13):
             later = run(i)
@@ -974,6 +1005,9 @@ class TestRegressionMetrics(unittest.TestCase):
             extract(selected, SHA)[0],
             "restart and exclude selected candidate evidence",
             "maintainer",
+            old_bound=100.0,
+            new_bound=105.0,
+            changed_scope="candidate evidence",
         )
         assert self._ingest(selected)["inserted"] == 1
         future = run(8)
@@ -1002,8 +1036,34 @@ class TestRegressionMetrics(unittest.TestCase):
         self._five()
         candidate = extract(run(7), SHA)[0]
         with pytest.raises(MetricsError, match="specific reason"):
-            reset(self.history, candidate, "reset", "maintainer")
-        audit = reset(self.history, candidate, "backend kernel upgraded", "maintainer")
+            reset(
+                self.history,
+                candidate,
+                "reset",
+                "maintainer",
+                old_bound=100.0,
+                new_bound=105.0,
+                changed_scope="scope",
+            )
+        with pytest.raises(MetricsError, match="explicit old_bound"):
+            reset(
+                self.history,
+                candidate,
+                "backend kernel upgraded",
+                "maintainer",
+                old_bound=None,
+                new_bound=105.0,
+                changed_scope="scope",
+            )
+        audit = reset(
+            self.history,
+            candidate,
+            "backend kernel upgraded",
+            "maintainer",
+            old_bound=100.0,
+            new_bound=105.0,
+            changed_scope="kernel upgrade",
+        )
         assert (self.history / "resets" / audit).is_file()
         assert len(list((self.history / "records").glob("*.json"))) == 5
         assert compare(self.history, candidate)["state"] == "NO_BASELINE"
@@ -1316,10 +1376,219 @@ class TestRegressionMetrics(unittest.TestCase):
 
         from scripts.ci_regression_metrics import export_confirmed_reference
 
-        ref_payload = export_confirmed_reference(self.history, ["core-confidence/respond-once"])
+        source_meta = {
+            "artifact_id": 1234,
+            "artifact_sha256": "f" * 64,
+            "workflow": ".github/workflows/nightly.yml",
+            "run_id": 5678,
+            "attempt": 1,
+            "sha": SHA,
+        }
+        with pytest.raises(MetricsError, match="explicit source_metadata"):
+            export_confirmed_reference(self.history, ["core-confidence/respond-once"])
+
+        ref_payload = export_confirmed_reference(
+            self.history, ["core-confidence/respond-once"], source_metadata=source_meta
+        )
         assert ref_payload["state"] == "CONFIRMED"
         assert ref_payload["cohort_count"] >= 6
         assert "core-confidence/respond-once" in ref_payload["cases"]
+
+    def test_f1_confirmation_failure_fails_closed_without_drifting_rolling_median(self) -> None:
+        """When 6th cohort fails confirmation, candidate evaluation returns NO_BASELINE."""
+        for i in range(1, 6):
+            self._ingest(run(i, 100))
+        # 6th cohort breaches variability
+        self._ingest(run(6, 160))
+        cand = run(20, 100)
+        rep = self._compare(cand)
+        assert rep["best_verified"]["state"] != "CONFIRMED"
+        assert rep["state"] == "NO_BASELINE"
+        assert rep["metrics"]["input_tokens"]["state"] == "NO_BASELINE"
+
+    def test_f2_unconfirmed_optional_metric_omitted_from_confirmed_reference(self) -> None:
+        """Optional metric that is absent or breaches during confirmation is omitted."""
+        from scripts.ci_regression_metrics import resolve_best_verified_reference
+
+        cohorts = []
+        for i in range(1, 6):
+            c = extract(run(i, 100), SHA)[0]
+            c["medians"]["cost_usd"] = 0.05
+            cohorts.append(c)
+        # 6th cohort confirms standard metrics, but omits cost_usd
+        c6 = extract(run(6, 100), SHA)[0]
+        c6["medians"]["cost_usd"] = None
+        cohorts.append(c6)
+
+        key = cohorts[0]["key"]
+        ref = resolve_best_verified_reference(self.history, key, cohorts)
+        assert ref["state"] == "CONFIRMED"
+        assert "input_tokens" in ref["metrics"]
+        assert "cost_usd" not in ref["metrics"]
+
+    def test_f3_inherited_envelope_applied_to_candidate_acceptance(self) -> None:
+        """Candidate breaching inherited envelope limit is flagged WARN/CRITICAL."""
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        key_a = extract(run(1), SHA)[0]["key"]
+
+        r_new = run(10, 102)
+        r_new["model"] = "bridged-model"
+        key_new = extract(r_new, SHA)[0]["key"]
+
+        from scripts.ci_regression_metrics import register_bridge
+
+        register_bridge(
+            self.history,
+            from_key=key_a,
+            to_key=key_new,
+            retained_workload="core-confidence/respond-once",
+            inherited_envelope={
+                "input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05}
+            },
+        )
+        for i in range(10, 16):
+            r = run(i, 102)
+            r["model"] = "bridged-model"
+            self._ingest(r)
+
+        # Candidate with 108 exceeds envelope limit 105 (even though 108 is within 6% of 102)
+        cand = run(30, 108)
+        cand["model"] = "bridged-model"
+        rep = self._compare(cand)
+        assert rep["metrics"]["input_tokens"]["state"] in ("WARN", "CRITICAL")
+
+    def test_f4_f5_f12_export_confirmed_reference_validation(self) -> None:
+        """export_confirmed_reference enforces single stratum, known cases, and metadata."""
+        from scripts.ci_regression_metrics import export_confirmed_reference
+
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+
+        valid_source_meta = {
+            "artifact_id": 1234,
+            "artifact_sha256": "f" * 64,
+            "workflow": ".github/workflows/nightly.yml",
+            "run_id": 5678,
+            "attempt": 1,
+            "sha": SHA,
+        }
+
+        # Unknown case
+        with pytest.raises(MetricsError, match="no records found in history for requested case"):
+            export_confirmed_reference(
+                self.history,
+                ["nonexistent-scenario/unknown-case"],
+                source_metadata=valid_source_meta,
+            )
+
+        # Missing source_metadata
+        with pytest.raises(MetricsError, match="explicit source_metadata"):
+            export_confirmed_reference(self.history, ["core-confidence/respond-once"])
+
+        # Multiple strata for same case without expected_key
+        r_other = run(20, 100)
+        r_other["model"] = "other-stratum-model"
+        self._ingest(r_other)
+        with pytest.raises(MetricsError, match="multiple strata"):
+            export_confirmed_reference(
+                self.history, ["core-confidence/respond-once"], source_metadata=valid_source_meta
+            )
+
+    def test_f6_cli_bridge_action(self) -> None:
+        """CLI bridge action registers a valid bridge record."""
+        from scripts.ci_regression_metrics import main
+
+        run_a = self.path / "run_a.json"
+        run_a.write_text(json.dumps(run(1, 100)))
+        run_b = self.path / "run_b.json"
+        rb = run(2, 102)
+        rb["model"] = "model-b"
+        run_b.write_text(json.dumps(rb))
+
+        env_file = self.path / "envelope.json"
+        env_file.write_text(
+            json.dumps({"input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05}})
+        )
+
+        main(
+            [
+                "bridge",
+                "--history",
+                str(self.history),
+                "--from-run",
+                str(run_a),
+                "--run",
+                str(run_b),
+                "--expected-sha",
+                SHA,
+                "--retained-workload",
+                "core-confidence/respond-once",
+                "--inherited-envelope",
+                str(env_file),
+                "--actor",
+                "bridge-maintainer",
+                "--reason",
+                "hardware migration to new runner",
+            ]
+        )
+        bridges = list((self.history / "bridges").glob("*.json"))
+        assert len(bridges) == 1
+        content = json.loads(bridges[0].read_text())
+        assert content["retained_workload"] == "core-confidence/respond-once"
+        assert content["inherited_envelope"]["input_tokens"]["limit"] == 105.0
+
+    def test_f10_reset_requires_bounds_and_scope(self) -> None:
+        """reset() fails closed when quantified bounds or scope are omitted."""
+        candidate = extract(run(1), SHA)[0]
+        with pytest.raises(MetricsError, match="explicit old_bound, new_bound, and changed_scope"):
+            reset(
+                self.history,
+                candidate,
+                "reinitialize after verified model upgrade",
+                "maintainer",
+                old_bound=None,
+                new_bound=105.0,
+                changed_scope="scope",
+            )
+        with pytest.raises(MetricsError, match="finite numeric"):
+            reset(
+                self.history,
+                candidate,
+                "reinitialize after verified model upgrade",
+                "maintainer",
+                old_bound="not-a-number",
+                new_bound=105.0,
+                changed_scope="scope",
+            )
+
+    def test_f11_corrupt_bridge_json_rejected(self) -> None:
+        """Corrupt bridge file in history/bridges is rejected."""
+        from scripts.ci_regression_metrics import _load_bridges
+
+        bridges_dir = self.history / "bridges"
+        bridges_dir.mkdir(parents=True, exist_ok=True)
+        bad_bridge = bridges_dir / "bad_bridge.json"
+        bad_bridge.write_text("{corrupt json")
+        with pytest.raises(MetricsError, match="unreadable JSON artifact"):
+            _load_bridges(self.history)
+
+    def test_f13_scenario_markdown_renders_blocked_state(self) -> None:
+        """scenario_markdown explicitly formats BLOCKED scenario state."""
+        report = {
+            "schema_version": 1,
+            "scenario_id": "core-confidence",
+            "state": "BLOCKED",
+            "basis": "deterministic_measurement",
+            "reason": "inherited envelope breached",
+            "candidate": {"sha": SHA},
+            "summary": {"cases": 0, "with_baseline": 0, "without_baseline": 0},
+            "cases": [],
+        }
+        md = scenario_markdown(report)
+        assert "## core-confidence — BLOCKED" in md
+        assert "SCENARIO BLOCKED: an inherited performance envelope was breached" in md
+        assert "No metric breached the advisory bar." not in md
 
 
 class TestScenarioComparison(unittest.TestCase):
@@ -1379,9 +1648,11 @@ class TestScenarioComparison(unittest.TestCase):
             candidate: dict[str, Any],
             records: list[dict[str, Any]],
             reset_info: tuple[datetime | None, set[str]],
+            *args: Any,
+            **kwargs: Any,
         ) -> dict[str, Any]:
             nonlocal called
-            result = original(candidate, records, reset_info)
+            result = original(candidate, records, reset_info, *args, **kwargs)
             called += 1
             if called == 1:
                 assert (
@@ -1421,9 +1692,11 @@ class TestScenarioComparison(unittest.TestCase):
             candidate: dict[str, Any],
             records: list[dict[str, Any]],
             reset_info: tuple[datetime | None, set[str]],
+            *args: Any,
+            **kwargs: Any,
         ) -> dict[str, Any]:
             nonlocal called
-            result = original(candidate, records, reset_info)
+            result = original(candidate, records, reset_info, *args, **kwargs)
             called += 1
             if called == 1:
                 reset(
@@ -1431,6 +1704,9 @@ class TestScenarioComparison(unittest.TestCase):
                     reset_target,
                     "calibrated backend revision changed",
                     "test-maintainer",
+                    old_bound=100.0,
+                    new_bound=105.0,
+                    changed_scope="calibrated backend revision",
                 )
             return result
 
