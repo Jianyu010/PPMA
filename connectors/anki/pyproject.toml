@@ -2,6 +2,7 @@
 name = "ppma-connector-anki"
 version = "0.1.0"
 description = "PPMA connector for a local Anki collection through AnkiConnect."
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
     "ppma-contracts",
