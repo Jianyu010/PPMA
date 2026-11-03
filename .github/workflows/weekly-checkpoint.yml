@@ -77,10 +77,10 @@ jobs:
             --policy-approved \
             --out "$RUNNER_TEMP/weekly-checkpoint-result/checkpoint.json"
 
-      # #2100: the durable record of what the tag froze. The tag is fetched into a scratch
-      # repository so the manifest's tree digests describe the commit the tag names; nothing is
-      # checked out or executed from it. A manifest the verifier does not accept is never
-      # published, and publishing one authorizes nothing.
+      # #2100: the durable record of what the tag froze. The tag's tree is read through the REST
+      # API (`/git/trees/<sha>`), the only way these runners can see it (#518: no git from
+      # github.com), so nothing is cloned, checked out or executed. A manifest the verifier does
+      # not accept is never published, and publishing one authorizes nothing.
       - name: Publish the checkpoint manifest (release asset, #2100)
         if: ${{ steps.checkpoint.outcome == 'success' }}
         shell: bash
@@ -102,26 +102,14 @@ jobs:
           tag=$(read_field ref)
           [[ "$tag" =~ ^weekly-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || {
             echo "::error::the PASS decision names no weekly checkpoint tag"; exit 2; }
-          tree="$RUNNER_TEMP/weekly-checkpoint-tree"
-          rm -rf "$tree"
-          mkdir -p "$tree"
-          git init -q "$tree"
-          # The bearer token must never appear in git's argv or logs.
-          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
-          echo "::add-mask::$auth"
-          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader
-          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
-          git -C "$tree" fetch -q --depth=1 --no-tags \
-            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$tag:refs/tags/$tag"
-          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
           cd "$RUNNER_TEMP/weekly-checkpoint"
           PYTHONPATH="$RUNNER_TEMP/weekly-checkpoint" PYTHONSAFEPATH=1 python3 \
             -m scripts.ci_checkpoint_manifest \
-            --decision "$decision" --root "$tree" \
+            --decision "$decision" \
             --out "$RUNNER_TEMP/weekly-checkpoint-result/$tag.json" \
             --receipt "$RUNNER_TEMP/weekly-checkpoint-result/manifest.json"
 
-      - name: Write fail-closed receipt even when the fetch or script fails
+      - name: Write fail-closed receipt even when the script fails
         id: fallback
         if: ${{ always() }}
         shell: bash
@@ -361,7 +349,7 @@ jobs:
                   "proven_nightly_attempt": None,
                   "checkpoint": {
                       "state": "BLOCKED",
-                      "reason": "checkpoint script or fetch failed; no trusted evidence",
+                      "reason": "checkpoint script or tree read failed; no trusted evidence",
                       "ref": None,
                   },
                   "proof_manifest_sha256": None,

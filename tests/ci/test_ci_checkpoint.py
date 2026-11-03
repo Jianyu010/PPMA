@@ -6,10 +6,15 @@ either an in-memory double or a throwaway local repository.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import subprocess
+import urllib.error
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -18,11 +23,13 @@ import pytest
 from scripts.ci_checkpoint import (
     MANIFEST_DIR,
     TreeUnreadable,
+    api_tree,
     build,
     digest_of,
     git_tree,
     main,
     tier_of,
+    tree_digest,
     verify,
     window,
 )
@@ -30,6 +37,7 @@ from scripts.ci_checkpoint import (
 A = "a" * 40
 B = "b" * 40
 WEEKLY = "weekly-2026-10-31"
+FIXTURE_GLOB = "tests/scenarios/**/fixtures"
 CANDIDATE = "biweekly-candidate-2026-11-03"
 CREATED = "2026-10-31T09:00:00+00:00"
 NOW = datetime(2026, 11, 1, tzinfo=UTC)
@@ -242,6 +250,11 @@ def _repository(root: Path) -> None:
     (root / "tests/scenarios/demo/case.yaml").write_text("id: demo\n", encoding="utf-8")
     (root / "tests/scenarios/demo/fixtures").mkdir()
     (root / "tests/scenarios/demo/fixtures/input.txt").write_text("hello\n", encoding="utf-8")
+    # Fixtures at another depth, and right under the case tree: the pin must cover every one.
+    (root / "tests/scenarios/other/deep/fixtures").mkdir(parents=True)
+    (root / "tests/scenarios/other/deep/fixtures/input.txt").write_text("deep\n", encoding="utf-8")
+    (root / "tests/scenarios/fixtures").mkdir()
+    (root / "tests/scenarios/fixtures/top.txt").write_text("top\n", encoding="utf-8")
     (root / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "case tree")
@@ -351,3 +364,201 @@ def test_a_manifest_that_is_not_utf8_is_blocked_not_a_crash(tmp_path: Path) -> N
     path.write_bytes(b'{"schema": "\xff\xfe"}')
     code = main(["verify", WEEKLY, "--manifest", str(path), "--root", str(tmp_path)])
     assert code == 3
+
+
+class RepoApi:
+    """A REST API answered by a local repository: the reads ``ApiTree`` makes, from git objects.
+
+    The point is that the API path and the clone path are compared against the *same* repository,
+    so the test proves the REST reader answers what ``git ls-tree -r -z`` prints.
+    """
+
+    def __init__(self, root: Path, *, truncated: bool = False) -> None:
+        self.root = root
+        self.truncated = truncated
+        self.calls: list[str] = []
+
+    def _git(self, *args: str) -> str | None:
+        done = subprocess.run(
+            ["git", "-C", str(self.root), *args], check=False, capture_output=True, text=True
+        )
+        return done.stdout if done.returncode == 0 else None
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        assert method == "GET"
+        self.calls.append(path)
+        missing = urllib.error.HTTPError(path, 404, "Not Found", Message(), None)
+        if path.startswith("/git/ref/tags/"):
+            tag = urllib.parse.unquote(path.removeprefix("/git/ref/tags/"))
+            ident = self._git("rev-parse", "--verify", "--quiet", f"refs/tags/{tag}")
+            kind = self._git("cat-file", "-t", f"refs/tags/{tag}")
+            if ident is None or kind is None:
+                raise missing
+            return {"object": {"type": kind.strip(), "sha": ident.strip()}}
+        if path.startswith("/git/tags/"):
+            ident = path.removeprefix("/git/tags/")
+            body_text = self._git("cat-file", "-p", ident)
+            if body_text is None:
+                raise missing
+            header, _, message = body_text.partition("\n\n")
+            fields = dict(line.split(" ", 1) for line in header.splitlines() if " " in line)
+            return {
+                "object": {"type": fields.get("type", ""), "sha": fields.get("object", "")},
+                "message": message,
+            }
+        if path.startswith("/git/commits/"):
+            ident = path.removeprefix("/git/commits/")
+            if self._git("cat-file", "-t", ident) != "commit\n":
+                raise missing
+            tree = (self._git("rev-parse", f"{ident}^{{tree}}") or "").strip()
+            shown = (self._git("log", "-1", "--format=%cI", ident) or "").strip()
+            # The API answers UTC; git prints the committer's own offset.
+            if shown:
+                shown = datetime.fromisoformat(shown).astimezone(UTC).isoformat()
+            return {"sha": ident, "tree": {"sha": tree}, "committer": {"date": shown}}
+        if path.startswith("/git/trees/"):
+            ident = path.removeprefix("/git/trees/").split("?", 1)[0]
+            listed = self._git("ls-tree", "-r", "-z", ident)
+            if listed is None:
+                raise missing
+            entries = []
+            for record in listed.split("\0"):
+                if not record:
+                    continue
+                head, _, name = record.partition("\t")
+                mode, kind, ident_sha = head.split(" ")
+                entries.append({"path": name, "mode": mode, "type": kind, "sha": ident_sha})
+            return {"tree": entries, "truncated": self.truncated}
+        if path == "/git/matching-refs/tags/ppma-v":
+            listed = self._git("for-each-ref", "--format=%(refname)", "refs/tags/ppma-v*")
+            return [{"ref": name} for name in (listed or "").split()]
+        raise AssertionError(f"unexpected {method} {path}")
+
+
+def _api_repository(root: Path) -> dict[str, str]:
+    """A repository shaped like the checkpoint's inputs, with a lightweight and an annotated tag."""
+    _repository(root)
+    _git(root, "tag", "-a", "ppma-v0.1.0", "-m", "stable one")
+    head = (
+        subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    ).strip()
+    return {"head": head, "tag": WEEKLY, "annotated": "ppma-v0.1.0"}
+
+
+def test_the_api_tree_hashes_what_a_clone_hashes(tmp_path: Path) -> None:
+    """#518: the lanes cannot run git, so the REST reader must answer git's own digests."""
+    named = _api_repository(tmp_path)
+    api = api_tree(RepoApi(tmp_path))
+    for paths in (["tests/scenarios"], ["uv.lock"], ["tests/scenarios/**/fixtures"]):
+        assert api.digest(named["head"], paths) == tree_digest(tmp_path, named["head"], paths)
+    # ...and the tag resolves to the commit and the annotation it names, as git does.
+    assert api.sha(named["tag"]) == named["head"]
+    assert api.sha("weekly-2026-01-01") is None
+    assert api.annotation(named["tag"]) is None
+    assert api.annotation(named["annotated"]) is not None
+    assert "stable one" in str(api.annotation(named["annotated"]))
+    assert [name for name, _ in api.stable_releases()] == ["ppma-v0.1.0"]
+
+
+def test_a_manifest_built_through_the_api_verifies_against_the_clone(tmp_path: Path) -> None:
+    """The publisher writes digests with the API; the verifier later recomputes them with git."""
+    named = _api_repository(tmp_path)
+    manifest = build(
+        named["tag"], tree=api_tree(RepoApi(tmp_path)), receipt=receipt(), sha=named["head"]
+    )
+    verdict = verify(named["tag"], tree=git_tree(tmp_path), manifest=manifest, today=NOW)
+    assert verdict.state == "VERIFIED", verdict.reason
+
+
+def test_an_api_listing_that_was_truncated_is_unreadable(tmp_path: Path) -> None:
+    """A partial listing would hash to a confident digest of less than the tree."""
+    named = _api_repository(tmp_path)
+    with pytest.raises(TreeUnreadable, match="incomplete"):
+        api_tree(RepoApi(tmp_path, truncated=True)).digest(named["head"], ["tests/scenarios"])
+
+
+def test_an_api_object_that_is_not_there_is_unreadable_not_stale(tmp_path: Path) -> None:
+    _api_repository(tmp_path)
+    tree = api_tree(RepoApi(tmp_path))
+    assert tree.sha("weekly-2026-01-01") is None
+    with pytest.raises(TreeUnreadable, match="cannot read the tree"):
+        tree.digest("0" * 40, ["tests/scenarios"])
+
+
+def test_a_pathspec_the_api_reader_does_not_understand_is_refused(tmp_path: Path) -> None:
+    named = _api_repository(tmp_path)
+    tree = api_tree(RepoApi(tmp_path))
+    for spec in ("tests/*", "tests/scenarios/**/**/fixtures", "**/fixtures"):
+        with pytest.raises(TreeUnreadable, match="unsupported pathspec"):
+            tree.digest(named["head"], [spec])
+
+
+def test_an_api_entry_the_reader_cannot_hash_makes_the_tree_unreadable(tmp_path: Path) -> None:
+    named = _api_repository(tmp_path)
+
+    class Broken(RepoApi):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            answer = super().call(method, path, body)
+            if path.startswith("/git/trees/"):
+                answer["tree"] = [{"path": "x", "mode": "100644", "type": "blob", "sha": "short"}]
+            return answer
+
+    with pytest.raises(TreeUnreadable, match="unreadable"):
+        api_tree(Broken(tmp_path)).digest(named["head"], ["tests/scenarios"])
+
+
+def _head(root: Path) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def test_the_fixtures_pin_covers_the_fixtures_ls_tree_would_miss(tmp_path: Path) -> None:
+    """``ls-tree`` expands no wildcard: handed the glob it prints nothing, and an empty pin
+    would claim the fixtures were covered when they were not."""
+    _repository(tmp_path)
+    head = _head(tmp_path)
+    shown = subprocess.run(
+        ["git", "-C", str(tmp_path), "ls-tree", "-r", "-z", head, "--", FIXTURE_GLOB],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    assert shown == ""
+    digest = tree_digest(tmp_path, head, [FIXTURE_GLOB])
+    assert digest != hashlib.sha256(b"").hexdigest()
+    # A fixture at another depth is in the pin...
+    (tmp_path / "tests/scenarios/other/deep/fixtures/input.txt").write_text(
+        "changed\n", encoding="utf-8"
+    )
+    _git(tmp_path, "commit", "-q", "-am", "deeper fixture")
+    deeper = tree_digest(tmp_path, _head(tmp_path), [FIXTURE_GLOB])
+    assert deeper != digest
+    # ...and so is one sitting right under the case tree (`**` covers zero components).
+    (tmp_path / "tests/scenarios/fixtures/top.txt").unlink()
+    _git(tmp_path, "commit", "-q", "-am", "no top fixture")
+    assert tree_digest(tmp_path, _head(tmp_path), [FIXTURE_GLOB]) != deeper
+
+
+def test_a_release_committed_in_another_offset_still_counts(tmp_path: Path) -> None:
+    """A commit records its author's offset; dropping it would shrink a retention window."""
+    _repository(tmp_path)
+    offset = {**os.environ, "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+08:00"}
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "commit", "-q", "--allow-empty", "-m", "release"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=offset,
+    )
+    _git(tmp_path, "tag", "ppma-v0.2.0")
+    releases = dict(git_tree(tmp_path).stable_releases())
+    assert releases["ppma-v0.2.0"] == datetime(2025, 12, 31, 16, 0, tzinfo=UTC)
