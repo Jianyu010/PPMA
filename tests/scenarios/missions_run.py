@@ -62,9 +62,12 @@ def execute(case: Case, directory: Path, *, live: bool) -> dict[str, Any]:
     """Run exactly the manifest entrypoint with an empty evidence directory and wall cap.
 
     ``exist_ok=True`` accepts a pre-created empty directory (the runner's attempt root layout);
-    a populated directory is the caller's guard to refuse, never this function's to overwrite.
+    a populated directory is refused, never overwritten, so a rerun can never score itself
+    against a previous attempt's stale ``missions.json`` (#2040 F7).
     """
     directory.mkdir(parents=True, exist_ok=True)
+    if any(directory.iterdir()):
+        raise FileExistsError(f"evidence directory is not empty: {directory}")
     entrypoint = case.setup["pytest_entrypoint"]
     if not isinstance(entrypoint, str):
         raise ValueError("missing pytest entrypoint")

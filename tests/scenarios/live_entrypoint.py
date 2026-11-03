@@ -614,8 +614,11 @@ class _Attempt:
             feed = await self._feed_items()
             rows = ledger if kind == "ledger" else feed
             if rows is not None:
-                other = feed if kind == "ledger" else ledger
-                if evaluate([until], rows, other if other is not None else [])[0]:
+                # ``evaluate`` takes (ledger, feed) in that order; only the predicate's own
+                # dataset must have read successfully — the other side never affects it.
+                ledger_rows = ledger if ledger is not None else []
+                feed_rows = feed if feed is not None else []
+                if evaluate([until], ledger_rows, feed_rows)[0]:
                     return True
             await asyncio.sleep(min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
         self.log.append(f"wait timed out after {window:g}s: {json.dumps(until, sort_keys=True)}")

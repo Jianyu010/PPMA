@@ -294,6 +294,58 @@ def test_a_wait_until_absence_never_passes_on_a_failed_read(
     assert receipt["steps"] == [True, True]
 
 
+def test_a_feed_wait_until_matches_feed_rows_not_ledger_rows(tmp_path: Path) -> None:
+    """#2040 F6: a feed until-predicate reads the feed; a ledger until-predicate reads the
+    ledger."""
+    case = _answer_case(
+        id="feed-wait",
+        title="A feed wait until reads feed rows",
+        steps=[
+            {"request": "Could you sort out Saturday?"},
+            {
+                "wait": {
+                    "until": {
+                        "feed": {"kind": "question", "status": "pending", "text": "~Saturday"}
+                    },
+                    "seconds": 30,
+                }
+            },
+            {"answer": {"match": "Which Saturday", "option": 1}},
+            {"wait": "settled"},
+        ],
+        predicates=[
+            {"ledger": {"kind": "outcome", "app": INBOX_APP, "where": {"status": "executed"}}},
+        ],
+    )
+    receipt = _attempt(tmp_path, case, _acting())
+    assert receipt["steps"] == [True] * 4
+    assert receipt["predicates"] == [True]
+
+
+def test_a_feed_absence_wait_never_passes_on_a_failed_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2040 F1/F6: a feed ``count: 0`` until must not pass while the feed read fails."""
+    case = _answer_case(
+        id="feed-absence-wait",
+        title="A feed absence wait never passes on a failed read",
+        steps=[
+            {"wait": {"until": {"feed": {"kind": "question", "count": 0}}, "seconds": 1}},
+            {"wait": "settled"},
+        ],
+        predicates=[{"ledger": {"kind": "event", "type": "fakeboth.note", "count": 0}}],
+    )
+    monkeypatch.setattr(live._Attempt, "_feed_items", lambda self: asyncio.sleep(0, None))
+    receipt = _attempt(tmp_path, case, _silent())
+    assert receipt["steps"] == [False, False]
+    assert "wait timed out" in (tmp_path / "evidence" / "log.txt").read_text()
+    monkeypatch.undo()
+    other = tmp_path / "readable"
+    other.mkdir()
+    receipt = _attempt(other, case, _silent())
+    assert receipt["steps"] == [True, True]
+
+
 def test_a_wall_wait_the_budget_cannot_honour_fails_its_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
