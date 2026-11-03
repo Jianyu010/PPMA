@@ -30,7 +30,9 @@
   cancelled run is the stop the Host reconciles it by, a failure is a failure — and it never
   overwrites an end the record already proved, on the accepted path as much as on the refused
   one: the completion step still decides the lifecycle, but its own condition — `stopped` for a
-  completion, `failed` for an accepted failure — is never written over the evidence. Because a
+  completion, `failed` for an accepted failure — is never written over the evidence. A reviewed
+  attempt the task no longer binds names its own end for the same reason — its record's proof,
+  else its review's — instead of the pair of whichever execution the task runs now. Because a
   reviewed failure now settles the task's execution as
   `failed`, the workspace sweeps read every ended condition as a finished execution whose
   workspace can go, instead of requiring `stopped`. The parity table drives the settlement

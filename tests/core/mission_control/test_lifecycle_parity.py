@@ -820,3 +820,32 @@ async def test_a_reviewed_attempt_ends_even_when_the_binding_already_moved_on() 
     assert attempt["condition"] == ExecutionCondition.STOPPED.value, "the reviewed attempt ended"
     staged = await harness.stored("staged_mission_results/" + ATTEMPT_ID)
     assert staged["reviewed"] is True, "the review is archived, not re-applied"
+
+
+@pytest.mark.anyio
+async def test_a_reviewed_attempt_names_its_own_end_when_the_binding_moved_on() -> None:
+    """The attempt write records the reviewed execution's evidence, not the task's (#1519 F14).
+
+    The same race F12 covers can leave a newer execution's condition on ``task.execution`` when
+    the settlement of the older, reviewed one runs. Writing that condition onto the reviewed
+    attempt falsifies its audit record — a failed execution recorded as a clean stop, or the
+    reverse — so the attempt keeps its own proved end, else the one its review proves.
+    """
+    from ppma.core.mission_control import keys as mission_keys
+
+    row = SettlementRow(
+        "a reviewed failure beside a task another attempt later stopped",
+        TaskLifecycle.RUNNING,
+        ExecutionCondition.STOPPED,
+        False,
+        TaskLifecycle.RUNNING,
+        outcome=DispatchOutcome.FAILED,
+    )
+    harness = Harness()
+
+    await _settle_reviewed(harness, row, bound_elsewhere=True)
+
+    attempt = await harness.stored(mission_keys.attempt_key(ATTEMPT_ID))
+    assert attempt["condition"] == ExecutionCondition.FAILED.value, "the review's own end"
+    second = await harness.stored(mission_keys.attempt_key(SECOND_ATTEMPT_ID))
+    assert second["condition"] == ExecutionCondition.RUNNING.value, "the next attempt is not ours"

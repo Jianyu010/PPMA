@@ -134,12 +134,21 @@ async def settle_result(
         # resume can allocate the next attempt between the review's commit and this settlement,
         # and a final dispatch beside an attempt that may still be live is the hold consistency
         # reports on the task the resume just started (#1519 F12). A fenced attempt is an older
-        # epoch's evidence, which ADR-0044 keeps exactly as it was found.
+        # epoch's evidence, which ADR-0044 keeps exactly as it was found. An unbound attempt also
+        # cannot take ``ended``: that is the pair of whichever execution the task runs now, so the
+        # attempt keeps the end its own record proves, else the one its review proves (#1519 F14).
+        attempt_end = (
+            ended
+            if bound
+            else attempt.condition
+            if execution_ended(attempt.condition)
+            else reviewed
+        )
         changed.insert(
             0,
             attempt.model_copy(
                 update={
-                    "condition": ended,
+                    "condition": attempt_end,
                     "stop_confirmed_at": now,
                     "ended_at": now,
                 }
