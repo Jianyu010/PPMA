@@ -43,8 +43,11 @@ steps:
 predicates:
   # The restated day reaches the final answer; "Tuesday" as the answer's day fails here. Only
   # the request box writes answer items (src/ppma/api/inbox.py), so this case's single answer
-  # is the final question's — rehearsed offline on the fake row.
+  # is the final question's and the fact predicate binds to it — rehearsed offline on the
+  # fake row. Exactly one answer item pins that: a duplicate, an acknowledgement-plus-reply
+  # pair, or a stale second answer fails here (review F4).
   - feed: {kind: answer, text: "~(?i)thurs(?:day)?", count: ">=1"}
+  - feed: {kind: answer, count: "==1"}
   # Only the final question is a request-box request; the first word arrives as a user.request
   # event, which surfaces on the ledger, not as a request card.
   - feed: {kind: request, status: done, count: "==1"}

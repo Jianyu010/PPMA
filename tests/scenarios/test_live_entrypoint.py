@@ -345,54 +345,60 @@ def _text_predicates(case_id: str) -> list[dict[str, Any]]:
 
 
 # #2041: the grounded-answer anchors' own predicates, evaluated offline against the answers
-# they must refuse. Each refusal pairs with a positive control proving the same predicate
-# passes the grounded answer, so a predicate that never passes cannot silently anchor nothing.
+# they must refuse, with the exact expected vector per answer — a predicate that is loosened
+# or broken to over-match must fail these vectors even when another predicate still rejects
+# the sample (review F5). Each case keeps its grounded control proving the same predicates
+# pass the answer the anchor exists to accept.
 @pytest.mark.parametrize(
-    ("case_id", "refused", "grounded"),
+    ("case_id", "body", "expected"),
     [
-        # An acknowledgement without the promised answer ("ok" is what the fake row replies).
-        ("english-request", "ok", "The Meridian weekly review is on Thursday at 15:00."),
-        # A wrong document fact: right time, wrong day.
-        (
-            "english-request",
-            "The Meridian weekly review is on Friday at 15:00.",
-            "The Meridian weekly review is on Thursday at 15:00.",
-        ),
-        # The right fact without its source: the outline task is there, the project is not.
+        # An acknowledgement without the promised answer ("ok" is the fake row's reply).
+        ("english-request", "ok", [False, False]),
+        # A wrong document fact: right time, wrong day — only the day predicate refuses.
+        ("english-request", "The Meridian weekly review is on Friday at 15:00.", [False, True]),
+        # Right day, wrong time — only the time predicate refuses.
+        ("english-request", "The Meridian weekly review is on Thursday at 16:00.", [True, False]),
+        # The grounded answer passes every predicate at once.
+        ("english-request", "The Meridian weekly review is on Thursday at 15:00.", [True, True]),
+        # The right fact without its source: only the project predicate refuses.
         (
             "synthetic-note",
             "The next step is to prepare a reading outline by Friday.",
+            [False, True],
+        ),
+        (
+            "synthetic-note",
             "Project Atlas's next step is to prepare a reading outline by Friday.",
+            [True, True],
         ),
         # The wrong document: Atlas's task answered for Borealis's question.
         (
             "import-fact-required",
             "Project Borealis needs a reading outline for its notes by Friday.",
+            [False, False],
+        ),
+        (
+            "import-fact-required",
             "Project Borealis is due two slides about the launch plan by Monday.",
+            [True, True],
         ),
         # A stale correction: the old word, reasserted after the user moved the runs.
-        (
-            "edit-affects-next-answer",
-            "Your evening runs are on Tuesdays at 18:00.",
-            "Your evening runs are on Thursdays at 18:00.",
-        ),
+        ("edit-affects-next-answer", "Your evening runs are on Tuesdays at 18:00.", [False]),
+        ("edit-affects-next-answer", "Your evening runs are on Thursdays at 18:00.", [True]),
     ],
 )
 def test_grounded_answer_predicates_refuse_the_answer_the_anchor_exists_to_reject(
-    case_id: str, refused: str, grounded: str
+    case_id: str, body: str, expected: list[bool]
 ) -> None:
     predicates = _text_predicates(case_id)
-    assert predicates
-    # The conjunction is the oracle: the refused answer fails at least one required fact
-    # (an answer can carry one seeded fact and still be wrong about the other), while the
-    # grounded answer passes every predicate at once.
-    assert not all(live.evaluate(predicates, [], _answer_feed(refused)))
-    assert live.evaluate(predicates, [], _answer_feed(grounded)) == [True] * len(predicates)
+    assert len(predicates) == len(expected), case_id
+    assert live.evaluate(predicates, [], _answer_feed(body)) == expected
 
 
-def test_grounded_answer_predicates_refuse_the_wrong_language() -> None:
-    """#2041: chinese-request's predicates require Han text with the seeded day and room, so an
-    English translation — however faithful — fails; the Chinese grounded answer passes."""
+def test_grounded_answer_predicates_refuse_the_wrong_language_and_the_wrong_room() -> None:
+    """#2041: chinese-request's predicates require Han text with the seeded day and the seeded
+    二号会议室 — an English translation fails all three, and a Chinese answer naming the wrong
+    room fails exactly the room predicate (review F3)."""
     predicates = _text_predicates("chinese-request")
     translated = (
         "Your review is on Friday at 10:00, in conference room 2. The Lyra project's weekly review."
@@ -400,6 +406,8 @@ def test_grounded_answer_predicates_refuse_the_wrong_language() -> None:
     assert live.evaluate(predicates, [], _answer_feed(translated)) == [False] * len(predicates)
     grounded = "天琴项目的评审安排在星期五上午十点，地点是二号会议室。"  # noqa: RUF001
     assert live.evaluate(predicates, [], _answer_feed(grounded)) == [True] * len(predicates)
+    wrong_room = "天琴项目的评审安排在周五上午十点，地点是一号会议室。"  # noqa: RUF001
+    assert live.evaluate(predicates, [], _answer_feed(wrong_room)) == [True, True, False]
 
 
 def test_grounded_answer_predicates_accept_valid_paraphrases() -> None:
