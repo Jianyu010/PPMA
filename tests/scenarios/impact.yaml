@@ -44,13 +44,14 @@ entries:
     scenarios: [core-confidence, gui-controls]
 
   # Connectors: a calendar change is the calendar scenario, an event-kit or Obsidian change
-  # is native linking, and any other connector still moves the send/receive path.
+  # is native linking, and any other connector still moves the send/receive path and the
+  # per-connector smoke row.
   - paths: [connectors/gcal/*]
     cases: [connector-calendar/gcal-revoked-grant-add-refused, connector-calendar/gcal-add-block-verified-upstream]
   - paths: [connectors/eventkit/*, connectors/obsidian/*]
     scenarios: [linking-native-app]
   - paths: [connectors/*]
-    scenarios: [apps-sender-receiver-roundtrip, connector-calendar]
+    scenarios: [apps-sender-receiver-roundtrip, connector-calendar, connector-smoke]
 
   # The contracts and conformance fixtures are what the core rules are stated against.
   - paths: [contracts/*, conformance/*]
@@ -62,6 +63,7 @@ entries:
       - apps-sender-receiver-roundtrip
       - backends-same-answer
       - connector-calendar
+      - connector-smoke
       - core-confidence
       - core-event-integrity
       - gui-controls
@@ -73,6 +75,11 @@ entries:
       - missions-lifecycle-control
       - runtime-delivery-recovery
       - runtime-engine-outage
+
+  # The connector-smoke entrypoint is reservoir plumbing plus per-connector wiring; a change
+  # to it only moves the smoke rows.
+  - paths: [tests/scenarios/connector_smoke_entrypoint.py]
+    scenarios: [connector-smoke]
 
   # A dependency bump can change any engine answer and the install path.
   - paths: [pyproject.toml, uv.lock]
