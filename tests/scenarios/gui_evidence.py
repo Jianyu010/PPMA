@@ -113,7 +113,10 @@ def main() -> int:
     except EvidenceError as error:
         print(f"GUI_SCENARIO_BLOCKED: {error}", file=sys.stderr)
         return 1
-    print("GUI_SCENARIO_OBSERVED_ONLY: exact SHA, all required cases, both languages, zero calls")
+    print(
+        "GUI_SCENARIO_OBSERVED_ONLY: exact SHA, all required cases, both languages, "
+        "zero model calls"
+    )
     return 0
 
 

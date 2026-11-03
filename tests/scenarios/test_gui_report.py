@@ -171,6 +171,9 @@ def test_fault_postprocessing_saves_screenshot_before_browser_close(
         def __exit__(self, *_args: Any) -> None:
             return None
 
+        def on(self, *_args: Any) -> None:
+            return None
+
         @property
         def chromium(self) -> Browser:
             return self
