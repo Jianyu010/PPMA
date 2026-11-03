@@ -202,6 +202,27 @@ token. The four §7.3 files plus `manifests.json`, `flow.json` and the `upstream
 are written before predicates are evaluated; unreadable or unwritable evidence returns the
 declined form (BLOCKED). Offline tests: `test_connector_entrypoint.py`.
 
+## The connector-smoke entrypoint (#2045)
+
+`connector_smoke_entrypoint.py::run_case` generalizes the #2050 pattern into one required-row
+nightly smoke per supported connector (#2045). One attempt serves a fresh strict-auth PPMA on
+loopback (the fake engine, zero model calls) and runs the real connector in-process against
+the connector's own checked-in stub upstream: gcal/gmail against the conformance fakes, anki
+against `connectors/anki/tests/fake_anki.py`, obsidian against a synthetic temp vault, feishu
+against `fake_feishu`, outlook against the FakeGraph in its `test_graph.py`, code against the
+FakeGitHub in its `conftest.py`. Sense rows (`sync` steps only) seed one synthetic upstream
+change and assert exactly one event across two syncs — the cursor dedupes; effect rows
+(outlook, code) script one command below the calibrated-confidence auto-execute threshold and
+assert the executed outcome against the actual upstream write. The `gmail` row with
+`grant: revoked` inverts its `sync` step: the step passes only when the connector's SDK
+refuses the provider's `401`, and the predicates prove the provider was asked while nothing
+landed — token revocation observed through the real SDK/PPMA boundary. EventKit is macOS-only
+and honestly outside the Linux row: it keeps an optional Mac manual checklist
+(`eventkit-macos-manual`), never a faked row. Every `upstream.json` carries
+`"synthetic": true`, so a receipt is never presentable as external-provider E2E; link/unlink
+stays with the tier-1 `make conformance-linking` gate and the `linking-native-app` scenario,
+cited in cases' `source_tests`. Offline tests: `test_connector_smoke_entrypoint.py`.
+
 ## Weekly execution adapter (#1284; report-only)
 
 The `run` CLI now accepts the pinned Nightly SHA in `CANDIDATE_SHA` and the

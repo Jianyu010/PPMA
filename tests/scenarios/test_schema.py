@@ -278,12 +278,29 @@ class ReservoirTests(unittest.TestCase):
         assert not backend_applies(["fake"], "openai-compat")
 
     def test_fake_only_cases_leave_the_live_budget(self) -> None:
-        # Twice 23 minutes breaks the live cap, but a fake-only case is not in that sum.
+        # A fake-only case is not in the live sum; the fake cap is 120 since #2045 (was 45),
+        # so three nightly fake cases at the 45-minute per-case bound exceed it (224 doubled).
         self._broken_case(backends=["fake"], budget={"calls": 151, "minutes": 22})
         assert load_reservoir(self.root)
-        self._broken_case(backends=["fake"], budget={"calls": 1, "minutes": 23})
-        with pytest.raises(ValidationProblem, match="nightly fake budget exceeded: 46/45"):
+        extras = []
+        for index in (2, 3):
+            extra = self.root / "case-family" / "cases" / f"nightly-fake-{index}" / "case.yaml"
+            extras.append(extra)
+            self._write(
+                extra,
+                {
+                    **_case(),
+                    "id": f"nightly-fake-{index}",
+                    "backends": ["fake"],
+                    "budget": {"calls": 1, "minutes": 45},
+                    "fixtures": [],
+                    "steps": [{"request": f"Another synthetic request {index}"}],
+                },
+            )
+        with pytest.raises(ValidationProblem, match="nightly fake budget exceeded: 224/120"):
             load_reservoir(self.root)
+        for extra in extras:
+            extra.unlink()
         # Weekly and biweekly fake cases are bounded by their own job timeouts, not summed.
         second = self.root / "case-family" / "cases" / "weekly-fake" / "case.yaml"
         self._write(

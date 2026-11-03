@@ -64,7 +64,14 @@ STEP_KINDS = frozenset(
 NIGHTLY_CALL_BUDGET = 300
 NIGHTLY_MINUTE_BUDGET = 45
 # Fake-only cases run in their own parallel nightly job, outside the live budget (§13 D7).
-NIGHTLY_FAKE_MINUTE_BUDGET = 45
+# 2026-11-04 (#2045, owner review in the PR): the M6 connector-smoke row adds one required
+# nightly case per supported connector plus one revoked-grant row (3 min each, doubled for
+# the one-retry reserve), so the fake job's admission cap moves 45 -> 120 — the coordinated
+# target the parallel M6 sessions agreed in the shared notes (#2041-#2046 all add nightly
+# fake rows; #2043 reserves 16 of the 75 added minutes, this PR 48). The job's wall-clock
+# stays minutes: each smoke runs in seconds (measured 2-35 s), well inside nightly.yml's
+# fake-lane timeout.
+NIGHTLY_FAKE_MINUTE_BUDGET = 120
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 
