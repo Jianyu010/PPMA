@@ -242,7 +242,9 @@ def _admit_predicate(kind: str, spec: Any) -> None:
         return
     if kind == "order":
         # §8.2: ``order`` reads ledger order, so both sides are ledger predicates here; a
-        # ``feed`` side is schema-valid but this row refuses it before spending (#2040).
+        # ``feed`` side is schema-valid but this row refuses it before spending (#2040). A
+        # side's ``count`` is refused too: order is positional and the matcher would silently
+        # ignore it (#2040 F8).
         if not isinstance(spec, dict) or set(spec) != {"before", "after"}:
             raise Unsupported("order predicate")
         for side in ("before", "after"):
@@ -252,6 +254,8 @@ def _admit_predicate(kind: str, spec: Any) -> None:
             nested_kind, nested_spec = next(iter(nested.items()))
             if nested_kind != "ledger":
                 raise Unsupported("order predicate")
+            if isinstance(nested_spec, dict) and "count" in nested_spec:
+                raise Unsupported("order predicate count")
             _admit_predicate("ledger", nested_spec)
         return
     raise Unsupported(f"predicate {kind}")

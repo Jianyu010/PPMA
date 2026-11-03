@@ -267,4 +267,14 @@ def validate_predicate(kind: str, value: Any) -> None:
             nested = value[side]
             if not isinstance(nested, dict) or len(nested) != 1:
                 raise ShapeError(f"order {side} must be one predicate")
-            validate_predicate(*next(iter(nested.items())))
+            nested_kind, nested_value = next(iter(nested.items()))
+            validate_predicate(nested_kind, nested_value)
+            # Order is positional: it says a before-match precedes an after-match, nothing
+            # about how many. A declared ``count`` in a side would be silently ignored by the
+            # matcher, so it is refused rather than mistaken for a checked bound (#2040 F8).
+            if (
+                nested_kind in ("ledger", "feed")
+                and isinstance(nested_value, dict)
+                and "count" in nested_value
+            ):
+                raise ShapeError(f"order {side} must not declare count")

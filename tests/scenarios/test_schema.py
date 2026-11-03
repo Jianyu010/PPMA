@@ -518,6 +518,12 @@ class ReservoirTests(unittest.TestCase):
             {"order": {"before": {}, "after": {"ledger": {}}}},
             {"order": {"before": {"ledger": {}}, "after": {"nope": {}}}},
             {"order": {"before": {"ledger": {}}, "after": ["ledger"]}},
+            {
+                "order": {
+                    "before": {"ledger": {"kind": "decision", "count": "==2"}},
+                    "after": {"ledger": {}},
+                }
+            },
         )
         for predicate in invalid:
             with self.subTest(predicate=predicate):
