@@ -725,6 +725,10 @@ def test_a_defeated_claim_is_carried_beside_the_entry_that_prevails_over_it() ->
     assert mark["by"] == "newer", "the mark names the entry that prevails"
     assert "prevails" in str(mark["note"])
     assert "challenged" not in details["newer"], "the prevailing claim is not the marked one"
+    for entry_id, rendered in details.items():
+        canonical = json.dumps(rendered, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+        assert part.coverage.full_render_digests[entry_id] == digest
 
 
 def test_a_path_or_a_query_is_not_a_reference_the_view_can_resolve() -> None:
