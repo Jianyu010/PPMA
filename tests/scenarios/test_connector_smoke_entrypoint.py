@@ -69,7 +69,7 @@ def test_the_gmail_revoked_case_runs_on_the_fake_row(tmp_path: Path) -> None:
     ledger = (tmp_path / "ledger.json").read_text(encoding="utf-8")
     assert "gmail.message_received" not in ledger
     log = (tmp_path / "log.txt").read_text(encoding="utf-8")
-    assert "sync refused as expected" in log
+    assert "the grant was refused" in log
 
 
 def test_the_code_effect_case_runs_on_the_fake_row(tmp_path: Path) -> None:

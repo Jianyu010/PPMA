@@ -53,6 +53,8 @@ from unittest.mock import patch
 
 import httpx
 from ppma_bridge.client import ContractClient
+from ppma_bridge.google.auth import AuthorizationError
+from ppma_bridge.google.http import ProviderError
 from ppma_bridge.sdk import AppRuntime, ManualClock
 
 from ppma.bootstrap import build
@@ -199,7 +201,13 @@ def _load_checkout_module(key: str, source: Path) -> Any:
         assert spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         sys.modules[key] = module
-        spec.loader.exec_module(module)
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            # A failed load must not poison the process: the next case retries the real
+            # error instead of inheriting a half-initialized module (#2308 review F4).
+            sys.modules.pop(key, None)
+            raise
     return sys.modules[key]
 
 
@@ -496,10 +504,15 @@ async def _wire_outlook(url: str, token: str, root: Path, grant: str, seed: bool
             }
         )
     client = _client(url, token, APP, VERSION)
+    # The pairing advertise address is where PPMA would reach this connector's pairing
+    # routes; the smoke never starts pairing, but it must still be this attempt's own
+    # loopback port, never a fixed one another local service could own (#2308 review F2).
+    from scripts.conformance_linking import free_port
+
     connector = Connector(
         GraphStore(Fixed(), transport=graph.transport()),
         root / "outlook",
-        "http://127.0.0.1:8792",
+        f"http://127.0.0.1:{free_port()}",
         clock=lambda: _CLOCK,
         poll_seconds=3600.0,
         asker=_SilentAsker(),
@@ -543,11 +556,23 @@ async def _wire_code(url: str, token: str, root: Path, grant: str, seed: bool) -
     running = asyncio.create_task(runtime.run(), name="code-runtime")
 
     def snapshot() -> dict[str, Any]:
+        # FakeGitHub.writes is (kind, path, body) and does not record the HTTP method; map
+        # each known write kind to its one real method so a method predicate can still fail
+        # on a wrong method (#2308 review F3). An unknown kind keeps its name and matches no
+        # method predicate, failing closed.
+        methods = {
+            "open_issue": "POST",
+            "start": "POST",
+            "comment": "POST",
+            "update": "PUT",
+            "delete": "DELETE",
+            "uncomment": "DELETE",
+        }
         return _synthetic(
             {
-                # FakeGitHub.writes is (kind, path, body): every recorded write went upstream as
-                # an HTTP POST/PATCH/DELETE; the method is not what the fake records.
-                "requests": [["POST", path] for _kind, path, _body in fake.writes],
+                "requests": [
+                    [methods.get(kind, str(kind)), path] for kind, path, _body in fake.writes
+                ],
                 "records": {"issues": fake.pulls},
             },
             "connectors/code/tests/conftest.py FakeGitHub",
@@ -762,13 +787,32 @@ async def _play(
 
 
 async def _sync_step(wired: Wired, grant: str, index: int, notes: list[str]) -> bool:
-    """One sync step; a revoked grant inverts it: the SDK's refusal is the expected result."""
+    """One sync step; a revoked grant inverts it: the SDK's auth refusal is the expected result.
+
+    Only the connector SDK's own auth/revocation refusals count as the expected refusal: any
+    other exception (a timeout, a driver bug, a malformed 401 body) fails the step, so the
+    row cannot false-pass on an unrelated regression (#2308 review F1).
+    """
     try:
         await wired.sync()
-    except Exception as exc:  # the connector's own SDK refusal kinds
+    except AuthorizationError as exc:
+        notes.append(f"step {index + 1}: the grant was refused: {type(exc).__name__}")
         if grant == "revoked":
-            notes.append(f"step {index + 1}: sync refused as expected: {type(exc).__name__}")
             return True
+        notes.append(f"step {index + 1}: a valid grant was refused")
+        return False
+    except ProviderError as exc:
+        # GoogleHTTP surfaces an unrefreshed 401 as ProviderError(401); anything else is a
+        # real failure even on the revoked row.
+        if exc.status == 401:
+            notes.append(f"step {index + 1}: the provider answered 401")
+            if grant == "revoked":
+                return True
+            notes.append(f"step {index + 1}: a valid grant was refused")
+            return False
+        notes.append(f"step {index + 1}: sync raised ProviderError({exc.status})")
+        return False
+    except Exception as exc:  # anything but the SDK's refusal kinds is a failed step
         notes.append(f"step {index + 1}: sync raised {type(exc).__name__}")
         return False
     if grant == "revoked":
@@ -856,7 +900,14 @@ async def _attempt(
             server.stop()
             if wired is not None:
                 await wired.close()
-    upstream = wired.snapshot() if wired is not None else {"synthetic": True, "stub": "none"}
+    if wired is None:
+        upstream = {"synthetic": True, "stub": "none"}
+    else:
+        try:
+            upstream = wired.snapshot()
+        except Exception as error:  # a stub shape change declines, never escapes (#2308 F6)
+            notes.append(f"upstream snapshot failed: {type(error).__name__}")
+            upstream = {"synthetic": True, "stub": "unreadable"}
     return {
         "steps": steps,
         "settle": settle,
@@ -900,8 +951,15 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     ):
         try:
             seen = asyncio.run(_attempt(checked, connector, Path(directory).resolve(), notes))
-        except (OSError, RuntimeError, httpx.HTTPError):
-            return _blocked(checked)
+        except Exception as error:  # the declined form for any attempt infrastructure error
+            notes.append(f"attempt stopped: {type(error).__name__}")
+            seen = {
+                "steps": [False] * len(checked.steps),
+                "settle": {"ran": False, "settled": False, "stalls": []},
+                "evidence": None,
+                "flow": None,
+                "upstream": {"synthetic": True, "stub": "none"},
+            }
     evidence = seen["evidence"]
     if evidence is None:
         # The attempt could not be read back: nothing was proven either way, so the receipt

@@ -23,6 +23,8 @@ steps:
 predicates:
   - ledger: {kind: event, app: gcal, type: gcal.event_changed, count: 1}
   - upstream: {calls: {method: GET, path: ~events}, count: ">=2"}
+  # The row is read-only: no write call may land upstream during the sense (#2308 review F5).
+  - upstream: {calls: {method: POST, path: ~events}, count: 0}
   - artifact: {pattern: '"synthetic": true', files: upstream.json}
 source_tests:
   - connectors/gcal/tests/test_calendar.py
