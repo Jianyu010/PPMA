@@ -1,0 +1,213 @@
+"""Offline tests for the scenario-owned gateway double and its stub (#2046)."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+import pytest
+
+from tests.scenarios.gui_gateway import (
+    GatewayError,
+    SettingsConflict,
+    _Handler,
+    _Settings,
+    stub_gateway,
+)
+
+
+def test_settings_double_refuses_credentials_and_non_loopback_targets() -> None:
+    settings = _Settings()
+    with pytest.raises(GatewayError, match="stores no credentials"):
+        settings.update(
+            "main",
+            {"kind": "openai", "base_url": "http://127.0.0.1:9/v1", "model": "m", "api_key": "k"},
+        )
+    with pytest.raises(GatewayError, match="loopback"):
+        settings.update(
+            "main", {"kind": "openai", "base_url": "https://api.example.com/v1", "model": "m"}
+        )
+    with pytest.raises(GatewayError, match="needs a model"):
+        settings.update("main", {"kind": "openai", "base_url": "http://127.0.0.1:9/v1"})
+    with pytest.raises(GatewayError, match="unsupported engine kind"):
+        settings.update("main", {"kind": "mystery"})
+    view = settings.update("system1", {"kind": None})
+    assert view["status"] == "not_configured"
+
+
+def test_settings_double_save_test_and_probe_against_the_stub() -> None:
+    settings = _Settings()
+    with stub_gateway() as gateway:
+        saved = settings.update(
+            "main", {"kind": "openai", "base_url": gateway, "model": "ppma-journey"}
+        )
+        assert saved["status"] == "untested"
+        assert saved["base_url"] == gateway
+        tested = settings.test("main")
+        assert tested["status"] == "works"
+        assert tested["detail"] is None
+        # A probe of different draft values does not move the saved slot.
+        probed = settings.probe("main", {"kind": "openai", "base_url": gateway, "model": "other"})
+        assert probed["status"] == "failing"
+        assert "does not name 'other'" in (probed["detail"] or "")
+        assert settings.views()[0]["model"] == "ppma-journey"
+        assert settings.views()[0]["status"] == "works"
+        assert settings.discover_models("openai")["models"] == ["ppma-journey"]
+    # The stub is gone: the same saved engine now fails honestly instead of passing stale.
+    failing = settings.test("main")
+    assert failing["status"] == "failing"
+    assert "did not answer" in (failing["detail"] or "")
+
+
+def test_settings_double_conflict_and_view_identity() -> None:
+    settings = _Settings()
+    view = settings.update("main", {"kind": None})
+    with pytest.raises(SettingsConflict):
+        settings.update("main", {"kind": None, "expected_revision": view["settings_revision"] + 1})
+    views = settings.views()
+    assert [item["slot"] for item in views] == ["main", "system1"]
+    assert views[1]["status"] == "not_configured"
+
+
+class _InnerApp(BaseHTTPRequestHandler):
+    gate: threading.Event | None = None
+
+    def log_message(self, *_args: Any) -> None:
+        return None
+
+    def do_GET(self) -> None:
+        if self.path.startswith("/_local/ledger"):
+            data = json.dumps({"head": 0, "first": 1, "entries": []}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        elif self.path == "/stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for frame in (b"data: one\n\n", b"data: two\n\n"):
+                self.wfile.write(f"{len(frame):x}\r\n".encode("ascii") + frame + b"\r\n")
+                self.wfile.flush()
+                if _InnerApp.gate is not None and frame.startswith(b"data: one"):
+                    # Unblock only after the test has seen the first frame: buffering the whole
+                    # stream would deadlock on this gate and fail the test by timeout.
+                    assert _InnerApp.gate.wait(timeout=5)
+                time.sleep(0.05)
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def _proxy_fixture() -> Any:
+    """A live gateway double fronting a minimal inner app; returns (proxy_port, inner)."""
+    inner = _Server(("127.0.0.1", 0), _InnerApp)
+    thread = threading.Thread(target=inner.serve_forever, kwargs={"poll_interval": 0.05})
+    thread.start()
+    settings = _Settings()
+    handler = type(
+        "GatewayHandlerUnderTest",
+        (_Handler,),
+        {"_settings": settings, "_inner_port": inner.server_address[1]},
+    )
+    proxy = _Server(("127.0.0.1", 0), handler)
+    proxy_thread = threading.Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.05})
+    proxy_thread.start()
+    return proxy, proxy_thread, inner, thread
+
+
+def _read_json(connection: http.client.HTTPConnection, path: str) -> Any:
+    connection.request("GET", path, headers={"Authorization": "Bearer dev"})
+    response = connection.getresponse()
+    data = response.read()
+    assert response.status == 200, data
+    return json.loads(data)
+
+
+def test_proxy_serves_settings_and_forwards_the_rest() -> None:
+    proxy, proxy_thread, inner, inner_thread = _proxy_fixture()
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", proxy.server_address[1], timeout=5)
+        views = _read_json(connection, "/_local/engines")
+        assert [view["slot"] for view in views] == ["main", "system1"]
+        connection.close()
+
+        connection = http.client.HTTPConnection("127.0.0.1", proxy.server_address[1], timeout=5)
+        ledger = _read_json(connection, "/_local/ledger?space=me&after=0&limit=1")
+        assert ledger == {"head": 0, "first": 1, "entries": []}
+        connection.close()
+
+        connection = http.client.HTTPConnection("127.0.0.1", proxy.server_address[1], timeout=5)
+        connection.request("GET", "/nope")
+        response = connection.getresponse()
+        response.read()
+        assert response.status == 404
+        connection.close()
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        proxy_thread.join(timeout=5)
+        inner.shutdown()
+        inner.server_close()
+        inner_thread.join(timeout=5)
+
+
+def test_proxy_streams_the_childs_answer_without_buffering() -> None:
+    proxy, proxy_thread, inner, inner_thread = _proxy_fixture()
+    gate = threading.Event()
+    _InnerApp.gate = gate
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", proxy.server_address[1], timeout=5)
+        connection.request("GET", "/stream")
+        response = connection.getresponse()
+        assert response.status == 200
+        first = response.read1(64)
+        assert b"data: one" in first
+        # The inner app holds its second frame until this gate opens: arriving here proves the
+        # first frame crossed the proxy before the upstream finished.
+        gate.set()
+        rest = response.read()
+        assert b"data: two" in rest
+        connection.close()
+    finally:
+        gate.set()
+        _InnerApp.gate = None
+        proxy.shutdown()
+        proxy.server_close()
+        proxy_thread.join(timeout=5)
+        inner.shutdown()
+        inner.server_close()
+        inner_thread.join(timeout=5)
+
+
+def test_stub_gateway_serves_only_its_one_model_list() -> None:
+    from urllib.parse import urlsplit
+
+    with stub_gateway() as origin:
+        port = urlsplit(origin).port
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        connection.request("GET", "/v1/models")
+        response = connection.getresponse()
+        assert response.status == 200
+        assert json.loads(response.read()) == {"data": [{"id": "ppma-journey"}]}
+        connection.close()
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        connection.request("GET", "/v1/chat/completions")
+        response = connection.getresponse()
+        response.read()
+        assert response.status == 404
+        connection.close()

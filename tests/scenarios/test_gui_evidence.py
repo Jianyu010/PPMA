@@ -11,7 +11,7 @@ from tests.scenarios.gui_evidence import EvidenceError, verify
 
 SHA = "a" * 40
 RUN = "cases/v2/20261028T010203Z-1234-1a2b3c4d"
-REQUIRED = ("web-request-box", "settings-controls")
+REQUIRED = ("web-request-box", "settings-controls", "save-test-reload-request-answer")
 
 
 def fixture(tmp_path: Path) -> tuple[Path, dict[str, Any]]:

@@ -13,7 +13,7 @@ from typing import Any, cast
 
 import pytest
 
-from tests.scenarios import gui_browser, gui_entrypoint, gui_seed, runner
+from tests.scenarios import gui_browser, gui_entrypoint, gui_gateway, gui_seed, runner
 from tests.scenarios.schema import BACKENDS, Case, Scenario, _read_yaml, backend_applies
 
 
@@ -34,6 +34,7 @@ def _result(case: dict[str, Any], language: str) -> dict[str, Any]:
         ).hexdigest(),
         "case_ledger": [item["ledger"] for item in case["predicates"] if "ledger" in item],
         "case_local": [item["local"] for item in case["predicates"] if "local" in item],
+        "case_feed": [item["feed"] for item in case["predicates"] if "feed" in item],
     }
 
 
@@ -47,7 +48,13 @@ def _fake(monkeypatch: pytest.MonkeyPatch, results: list[dict[str, Any]]) -> lis
         yield "http://127.0.0.1:12345"
 
     def browser(
-        origin: str, case: dict[str, Any], output: Path, *, language: str
+        origin: str,
+        case: dict[str, Any],
+        output: Path,
+        *,
+        language: str,
+        gateway: Any = None,
+        strict_console: bool = False,
     ) -> dict[str, Any]:
         assert origin == "http://127.0.0.1:12345"
         assert output.name == language
@@ -134,7 +141,7 @@ def test_live_row_is_rejected_before_browser_launch(
     monkeypatch.setattr(
         gui_browser,
         "isolated_fake_server",
-        lambda: pytest.fail("must not launch browser on a live row"),
+        lambda **kwargs: pytest.fail("must not launch browser on a live row"),
     )
     context = _context(tmp_path)
     for key, value in (("backend", "openai-compat"), ("agent", "openai"), ("model", "gpt")):
@@ -275,3 +282,101 @@ def test_fake_worker_strips_provider_credentials(
     # Worker HOME is intentionally private, but Chromium remains in the trusted cache.
     assert child_env["PLAYWRIGHT_BROWSERS_PATH"] == browser_cache
     assert child_env["HOME"] != str(tmp_path)
+
+
+def _journey_case() -> dict[str, Any]:
+    path = Path(__file__).parent / "gui-controls/cases/save-test-reload-request-answer/case.yaml"
+    return Case.model_validate(_read_yaml(path)).model_dump(mode="json", exclude_none=True)
+
+
+def test_journey_case_runs_both_locales_through_the_gateway_double(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    case = _journey_case()
+    visited: list[str] = []
+    seen: dict[str, Any] = {}
+
+    @contextmanager
+    def proxy_server(*, fake_script: Any = None) -> Iterator[str]:
+        assert fake_script == gui_seed.JOURNEY_SCRIPT
+        seen["proxy"] = True
+        yield "http://127.0.0.1:12345"
+
+    @contextmanager
+    def plain_server(*, fake_script: Any = None) -> Iterator[str]:
+        pytest.fail("the journey case must boot the gateway double, not the plain fake")
+
+    @contextmanager
+    def stub_gateway() -> Iterator[str]:
+        seen["stub"] = True
+        yield "http://127.0.0.1:9/v1"
+
+    def browser(
+        origin: str,
+        checked: dict[str, Any],
+        output: Path,
+        *,
+        language: str,
+        gateway: Any = None,
+        strict_console: bool = False,
+    ) -> dict[str, Any]:
+        assert origin == "http://127.0.0.1:12345"
+        assert gateway == "http://127.0.0.1:9/v1"
+        assert strict_console is True
+        assert checked == case
+        visited.append(language)
+        return _result(case, language)
+
+    monkeypatch.setattr(gui_browser, "isolated_proxy_server", proxy_server)
+    monkeypatch.setattr(gui_browser, "isolated_fake_server", plain_server)
+    monkeypatch.setattr(gui_gateway, "stub_gateway", stub_gateway)
+    monkeypatch.setattr(gui_browser, "run", browser)
+    receipt = gui_entrypoint.run_case(case, _context(tmp_path))
+    assert seen == {"proxy": True, "stub": True}
+    assert visited == ["en", "zh"]
+    assert receipt["hard_invariants"] is True
+    assert all(receipt["steps"] + receipt["predicates"])
+
+
+def test_journey_receipt_requires_the_feed_predicates_reported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    case = _journey_case()
+    visited: list[str] = []
+
+    @contextmanager
+    def proxy_server(*, fake_script: Any = None) -> Iterator[str]:
+        yield "http://127.0.0.1:12345"
+
+    def browser(
+        origin: str,
+        checked: dict[str, Any],
+        output: Path,
+        *,
+        language: str,
+        gateway: Any = None,
+        strict_console: bool = False,
+    ) -> dict[str, Any]:
+        visited.append(language)
+        result = _result(case, language)
+        if language == "zh":
+            # A driver that ran the journey but never reported its feed reads cannot PASS.
+            result["case_feed"] = []
+        return result
+
+    monkeypatch.setattr(gui_browser, "isolated_proxy_server", proxy_server)
+    monkeypatch.setattr(gui_browser, "run", browser)
+    receipt = gui_entrypoint.run_case(case, _context(tmp_path))
+    assert visited == ["en", "zh"]
+    assert receipt["hard_invariants"] is False
+    assert not any(receipt["steps"] + receipt["predicates"])
+
+
+@pytest.mark.parametrize("flag", [{"seed": "bogus"}, {"gateway": "yes"}, {"strict_console": 1}])
+def test_journey_setup_flags_are_validated(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flag: dict[str, Any]
+) -> None:
+    case = _journey_case()
+    case["setup"] = {**case["setup"], **flag}
+    with pytest.raises(ValueError, match="GUI case"):
+        gui_entrypoint.run_case(case, _context(tmp_path))

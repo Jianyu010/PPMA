@@ -1,0 +1,90 @@
+id: save-test-reload-request-answer
+title: Configure, test and reload a saved engine, then request, answer and dismiss
+# The daily product journey of #2046 (catalogue `save-test-reload-request-answer`, EN/ZH):
+# configure the API backend against the run's own controlled loopback gateway, Save it, Test it,
+# reload the page and verify the saved selection came back from the backend; then submit one
+# request, observe its substantive scripted reply, answer the first seeded question and dismiss
+# the second, with each backend outcome recorded. `==1` on the request and the answered/dismissed
+# outcome statuses are the journey's no-duplicate and answer-binding proof: break either and the
+# case fails even when every navigation click still works.
+#
+# The engine-settings surface is the scenario gateway double (#2046): the fake row does not mount
+# the Settings port (`--agent configured` only) and the sanitized environment has no keychain, so
+# `gui_gateway` answers /_local/engines* in front of the same real `ppma serve --profile fake`
+# child and tests one loopback GET {base_url}/models — the product's own probe shape — against the
+# worker's stub gateway. The `{gateway}` value token binds the checked-in case to the intent, not
+# an ephemeral port. Ledger, feed, requests and saved-state routes remain the child's own.
+tier: weekly
+status: probation
+env_sensitive: true
+# Executed by the D7 report-only fake lane in both languages with zero model calls; probation is
+# not a promoted PASS.
+implementation: automated
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget: {calls: 2, minutes: 8}
+setup: {profile: fake, ui: web, languages: [en, zh], seed: journey, gateway: true, strict_console: true}
+steps:
+  # Settings → Configure your model: the editor is open because the main slot is unconfigured.
+  - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
+  - gui: {action: click, role: menuitem, name: {en: "Configure your model Main agent and System-1", zh: "配置模型 主智能体与 System-1"}}
+  - gui: {action: expect, role: dialog, name: {en: "Configure your model", zh: 配置模型}}
+  # The API backend against the controlled gateway: no key is typed — the fake port stores none.
+  - gui: {action: select, role: combobox, name: {en: Backend, zh: 接入方式}, value: API}
+  - gui: {action: fill, role: textbox, name: {en: "Base URL", zh: "接口地址（Base URL）"}, value: "{gateway}"}
+  - gui: {action: fill, role: textbox, name: {en: Model, zh: 模型}, value: ppma-journey}
+  - gui: {action: click, role: button, name: {en: "Save the main agent", zh: 保存主智能体}}
+  # Saved flips the slot to its read-only summary: the editor's Update button is the proof.
+  - gui: {action: expect, role: button, name: {en: "Update the main agent", zh: 修改主智能体}}
+  - gui: {action: click, role: button, name: {en: "Test connection for the main agent", zh: 测试连接：主智能体}}
+  # The test is the product probe against the stub gateway; the pill reports it (role=status).
+  - gui: {action: expect, role: status, name: {en: Connected, zh: 已连接}}
+  - wait: settled
+  # Reload: nothing on screen is trusted now — the saved selection must come back from the backend.
+  - reload: true
+  - wait: settled
+  - gui: {action: click, role: button, name: {en: Settings, zh: 设置}}
+  - gui: {action: click, role: menuitem, name: {en: "Configure your model Main agent and System-1", zh: "配置模型 主智能体与 System-1"}}
+  - gui: {action: expect, role: dialog, name: {en: "Configure your model", zh: 配置模型}}
+  # The summary (not the editor) is what a reload renders for a saved slot; Update reopens it.
+  - gui: {action: expect, role: button, name: {en: "Update the main agent", zh: 修改主智能体}}
+  - gui: {action: click, role: button, name: {en: "Update the main agent", zh: 修改主智能体}}
+  # expect_value reads the control itself: the combobox's chosen kind and the saved field texts.
+  - gui: {action: expect_value, role: combobox, name: {en: Backend, zh: 接入方式}, value: openai}
+  - gui: {action: expect_value, role: textbox, name: {en: "Base URL", zh: "接口地址（Base URL）"}, value: "{gateway}"}
+  - gui: {action: expect_value, role: textbox, name: {en: Model, zh: 模型}, value: ppma-journey}
+  - gui: {action: click, role: button, name: {en: "Cancel editing the main agent", zh: 取消编辑主智能体}}
+  # Closing the sheet must hand focus back to the control that opened it.
+  - gui: {action: click, role: button, name: {en: "Close settings", zh: 关闭设置}}
+  - gui: {action: expect_focus, role: button, name: {en: Settings, zh: 设置}}
+  # The request: one submission, a substantive scripted reply, then the two seeded questions.
+  - gui: {action: fill, role: textbox, name: {en: "Ask PPMA", zh: 交给 PPMA}, value: "Summarize fictional project Atlas."}
+  - gui: {action: click, role: button, name: {en: Ask, zh: 提交}}
+  - wait: settled
+  - gui: {action: expect, role: heading, name: PPMA}
+  - gui: {action: expect, role: heading, name: "File the Atlas summary under Work?"}
+  - gui: {action: click, role: button, name: "File it"}
+  - wait: settled
+  - gui: {action: expect, role: heading, name: "File the Atlas summary under Personal instead?"}
+  - gui: {action: click, role: link, name: {en: Dismiss, zh: 忽略}}
+  - wait: settled
+predicates:
+  # No duplicate submission: exactly one owner request reached the ledger for the whole journey.
+  - ledger: {kind: event, type: user.request, count: "==1"}
+  # Answer binding: the answered question recorded an executed outcome, the dismissed one a
+  # dismissed outcome — each its own backend answer, not two answers to one question.
+  - ledger: {kind: outcome, type: ui.ask, status: executed, count: ">=1"}
+  - ledger: {kind: outcome, type: ui.ask, status: dismissed, count: ">=1"}
+  # The substantive reply the owner observed is the scripted journey answer, and no question
+  # is left pending after the answer and the dismissal.
+  - feed: {where: {kind: answer, body: "~^PPMA's scripted journey reply"}, count: ">=1"}
+  - feed: {absent_where: {kind: question, status: pending}}
+  # Saved state read back from the settings document: the selection, the gateway address and
+  # the tested status all survived the reload in the backend, not only in the page.
+  - local: {route: engines, path: "0.kind", value: openai}
+  - local: {route: engines, path: "0.base_url", value: '~^http://127\.0\.0\.1:\d+/v1$'}
+  - local: {route: engines, path: "0.model", value: ppma-journey}
+  - local: {route: engines, path: "0.status", value: works}
+source_tests: [tests/scenarios/test_gui_entrypoint.py, tests/scenarios/test_gui_browser.py]
+entrypoint: tests/scenarios/gui_entrypoint.py::run_case

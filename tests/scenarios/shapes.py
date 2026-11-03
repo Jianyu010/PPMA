@@ -43,14 +43,19 @@ PREDICATE_KINDS = frozenset(
         "upstream",
     }
 )
+OUTCOME_STATUSES = frozenset({"executed", "rejected", "modified", "expired", "failed", "dismissed"})
+"""The ``status`` an ``outcome`` ledger row may be filtered on (``command.outcome``)."""
 # The only owner-local routes a GUI case may read back as saved state (#1293): the zone PPMA
-# writes times in, how readily it acts on its own, and the interruption pins (quiet hours and
-# the daily cap) that the Proactivity page's own form saves. A case names one of these keys,
-# never a path, so it cannot read any other owner route.
+# writes times in, how readily it acts on its own, the interruption pins (quiet hours and the
+# daily cap) that the Proactivity page's own form saves, and the engine settings document the
+# Configure-your-model journey persists through (readable only where a scenario serves it, the
+# gateway double of #2046). A case names one of these keys, never a path, so it cannot read any
+# other owner route.
 LOCAL_ROUTES = {
     "timezone": "/_local/timezone",
     "proactivity": "/_local/proactivity",
     "interruptions": "/_local/interruptions",
+    "engines": "/_local/engines",
 }
 DOTTED_PATH_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$")
 COUNT_RE = re.compile(r"^(?:>=|<=|>|<|==)?\d+$")
@@ -106,14 +111,22 @@ def _positive_seconds(kind: str, value: Any) -> None:
 
 
 def validate_step(kind: str, value: Any) -> None:
-    """Raise ``ShapeError`` when a ``restart``, ``engine``, ``wait``, ``sync``, ``answer`` or
-    ``parallel`` step is malformed."""
+    """Raise ``ShapeError`` when a closed-structure step is malformed.
+
+    ``restart``, ``reload``, ``engine``, ``wait``, ``sync``, ``answer`` and ``parallel``
+    carry a shape this module checks; the other step kinds are checked for their name only.
+    """
     if kind == "restart":
         # ``restart: true`` is a graceful stop; ``{signal: kill}`` simulates a crash.
         if value is True:
             return
         step = _mapping("restart", value, set(), {"signal"})
         _choice("restart", "signal", step.get("signal", "term"), RESTART_SIGNALS)
+    elif kind == "reload":
+        # ``reload: true`` reloads the browser page: what a control saved must survive the
+        # app's own boot again, not only the click that wrote it (#2046).
+        if value is not True:
+            raise ShapeError("reload must be true")
     elif kind == "engine":
         step = _mapping("engine", value, {"set"}, set())
         _choice("engine", "set", step["set"], ENGINE_MOVES)
@@ -181,6 +194,19 @@ def validate_step(kind: str, value: Any) -> None:
         _positive_seconds("wait", step["seconds"])
 
 
+def _feed_where(kind: str, where: Any) -> None:
+    """The ``where`` mapping of a feed predicate: dotted keys over one feed item."""
+    if not isinstance(where, dict) or not where:
+        raise ShapeError(f"{kind} where must be a nonempty mapping")
+    for key, expected in where.items():
+        if not isinstance(key, str) or not DOTTED_PATH_RE.match(key):
+            raise ShapeError(f"{kind} where keys must be dotted paths")
+        if isinstance(expected, str) and expected.startswith("~"):
+            _regex(kind, expected[1:])
+        elif expected is not None and not isinstance(expected, (str, int, float, bool)):
+            raise ShapeError(f"{kind} where values must be scalars, null or a ~regex")
+
+
 def validate_predicate(kind: str, value: Any) -> None:
     """Raise ``ShapeError`` when a predicate is malformed.
 
@@ -191,7 +217,20 @@ def validate_predicate(kind: str, value: Any) -> None:
     """
     if kind not in PREDICATE_KINDS:
         raise ShapeError(f"predicate kind must be one of {sorted(PREDICATE_KINDS)}")
-    if kind == "local":
+    if kind == "feed":
+        # A feed read (#2046): exactly one of ``where`` (count items matching a mapping over
+        # each feed item's fields) or ``absent_where`` (no item may match), plus an optional
+        # count. Checked offline like ``upstream``: the run itself reads ``/_local/feed``.
+        predicate = _mapping("feed", value, set(), {"where", "absent_where", "count"})
+        if ("where" in predicate) == ("absent_where" in predicate):
+            raise ShapeError("feed needs exactly one of where or absent_where")
+        if "where" in predicate:
+            _feed_where("feed where", predicate["where"])
+        else:
+            _feed_where("feed absent_where", predicate["absent_where"])
+        if "count" in predicate:
+            _count("feed", predicate["count"])
+    elif kind == "local":
         # A saved-state read (#1293): a GUI control's click has to survive as the owner route's
         # new value, not merely as a label that happened to render. The route is a key of
         # ``LOCAL_ROUTES`` and the path a dotted walk into its JSON, so the predicate can only

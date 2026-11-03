@@ -49,8 +49,17 @@ _ALLOWED_ROLES = frozenset(
         "status",
     }
 )
-_ALLOWED_ACTIONS = frozenset({"click", "fill", "select", "check", "expect"})
+_ALLOWED_ACTIONS = frozenset(
+    {"click", "fill", "select", "check", "expect", "expect_value", "expect_focus"}
+)
 _ALLOWED_KEYS = frozenset({"action", "role", "name", "value"})
+# A fill/select/expect_value value of exactly this token resolves to the controlled gateway
+# origin the run's own stub serves (#2046). The checked-in case keeps a stable literal, so its
+# hash binds the intent, not an ephemeral port.
+_GATEWAY_TOKEN = "{gateway}"
+_OUTCOME_STATUSES = frozenset(
+    {"executed", "rejected", "modified", "expired", "failed", "dismissed"}
+)
 
 
 class GuiCaseError(ValueError):
@@ -148,21 +157,45 @@ def validate_gui_step(step: Any) -> dict[str, Any]:
     elif action == "check":
         if role not in ("checkbox", "radio") or "value" in step:
             raise GuiCaseError("check requires a checkbox or radio without a value")
+    elif action == "expect_value":
+        # The control's current value (a select's chosen option, a field's text): what a save
+        # left behind must still be there after a reload, not only the label that rendered (#2046).
+        if role not in ("textbox", "combobox", "spinbutton") or "value" not in step:
+            raise GuiCaseError(
+                "expect_value requires a textbox, combobox or spinbutton and a value"
+            )
+        _translated(step["value"], "control value")
+    elif action == "expect_focus":
+        # Focus restoration: after a sheet closes, the invoker holds focus again. The name is
+        # the accessible name of the element that must own focus; no value is read.
+        if "value" in step:
+            raise GuiCaseError("expect_focus takes no value")
     elif "value" in step:
-        raise GuiCaseError("only fill and select accept a value")
+        raise GuiCaseError("only fill, select and expect_value accept a value")
     return cast(dict[str, Any], step)
 
 
-def _perform(page: Any, step: dict[str, Any], *, language: str = "en") -> None:
+def _resolve(value: Any, gateway: str | None, *, language: str, label: str) -> Any:
+    """Resolve a translated step value for one language, including the gateway token."""
+    if isinstance(value, dict):
+        value = value[language]
+    if value == _GATEWAY_TOKEN:
+        if gateway is None:
+            raise GuiCaseError(f"{label} names the gateway but this run serves none")
+        return gateway
+    return value
+
+
+def _perform(
+    page: Any, step: dict[str, Any], *, language: str = "en", gateway: str | None = None
+) -> None:
     item = validate_gui_step(step)
     if language not in ("en", "zh"):
         raise GuiCaseError("language must be en or zh")
     names = item["name"]
     name = names[language] if isinstance(names, dict) else names
     locator = page.get_by_role(item["role"], name=name, exact=True)
-    value = item.get("value")
-    if isinstance(value, dict):
-        value = value[language]
+    value = _resolve(item.get("value"), gateway, language=language, label="GUI step value")
     if item["action"] == "click":
         locator.click(timeout=10_000)
     elif item["action"] == "fill":
@@ -171,6 +204,17 @@ def _perform(page: Any, step: dict[str, Any], *, language: str = "en") -> None:
         locator.select_option(label=value, timeout=10_000)
     elif item["action"] == "check":
         locator.check(timeout=10_000)
+    elif item["action"] == "expect_value":
+        found = locator.input_value(timeout=10_000)
+        if found != value:
+            raise GuiCaseError(
+                f"control {item['role']}/{name}: expected value {value!r}, found {found!r}"
+            )
+    elif item["action"] == "expect_focus":
+        # A fixed, driver-owned script: the case supplies a role and name, never JavaScript.
+        focused = locator.evaluate("(el) => el === el.ownerDocument.activeElement")
+        if focused is not True:
+            raise GuiCaseError(f"control {item['role']}/{name} does not hold focus")
     else:
         locator.wait_for(state="visible", timeout=10_000)
 
@@ -222,35 +266,93 @@ def _read_json(origin: str, path: str) -> dict[str, Any]:
     return _local_json(origin, "GET", path)
 
 
+def _read_document(origin: str, path: str) -> Any:
+    """Read an owner route whose top-level JSON may be a list (feed, engines)."""
+    checked = _origin(origin)
+    port = urlsplit(checked).port
+    if not path.startswith("/_local/") or "//" in path:
+        raise GuiCaseError("only direct owner-local GET requests are supported")
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10.0)
+    try:
+        connection.request(
+            "GET", path, headers={"Authorization": "Bearer dev", "Accept": "application/json"}
+        )
+        response = connection.getresponse()
+        if response.status != 200:
+            raise GuiCaseError(f"{path} returned HTTP {response.status}")
+        data = response.read(_MAX_OWNER_RESPONSE + 1)
+        if len(data) > _MAX_OWNER_RESPONSE:
+            raise GuiCaseError(f"{path} response exceeded size limit")
+        try:
+            result: Any = json.loads(data)
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise GuiCaseError(f"{path} returned invalid JSON") from exc
+        if not isinstance(result, dict | list):
+            raise GuiCaseError(f"{path} did not return a JSON object or array")
+        return result
+    finally:
+        connection.close()
+
+
 def _validate_ledger_spec(spec: Any) -> re.Match[str]:
-    """Accept only a fully specified ``{kind, type, count}`` ledger predicate.
+    """Accept only a fully specified ``{kind, type, count[, status]}`` ledger predicate.
 
     ``type`` names what a row is of. An ``outcome`` row carries the asked command's
     type in ``command_type`` (``/``docs/contract.md``: its own fields are
     ``command_id, command_type, source_app, status, path, result?``), so that kind
     matches ``type`` there — how a case proves the answer it clicked was recorded
-    (``{kind: outcome, type: ui.ask}``, #1293).
+    (``{kind: outcome, type: ui.ask}``, #1293). ``count`` takes any comparison the
+    reservoir's ``COUNT_RE`` admits (``>=2``, ``==1``, a bare ``3`` means exactly), so a
+    case can require no duplicate submission, not only a floor. ``status`` filters
+    outcome rows to one recorded backend outcome (``executed`` vs ``dismissed``, #2046);
+    only an outcome row has that field, so it is refused anywhere else.
     """
-    if not isinstance(spec, dict) or set(spec) != {"kind", "type", "count"}:
+    from tests.scenarios.shapes import COUNT_RE
+
+    if not isinstance(spec, dict) or not set(spec) <= {"kind", "type", "count", "status"}:
         raise GuiCaseError("ledger predicate must declare kind, type and count")
-    if not all(isinstance(spec[k], str) for k in ("kind", "type", "count")):
+    if not all(isinstance(spec[k], str) for k in spec):
         raise GuiCaseError("ledger predicate fields must be strings")
-    match = re.fullmatch(r">=(\d+)", spec["count"])
-    if not match:
-        raise GuiCaseError("GUI ledger count currently supports only >=N")
+    if not {"kind", "type", "count"} <= set(spec):
+        raise GuiCaseError("ledger predicate must declare kind, type and count")
+    match = re.fullmatch(r"(>=|<=|>|<|==)?(\d+)", spec["count"])
+    if not match or not COUNT_RE.match(spec["count"]):
+        raise GuiCaseError("GUI ledger count must be a non-negative integer comparison")
+    if "status" in spec and (spec["kind"] != "outcome" or spec["status"] not in _OUTCOME_STATUSES):
+        raise GuiCaseError("ledger status is only an outcome row's recorded status")
     return match
 
 
-def _row_is(row: Any, kind: str, type_: str) -> bool:
+def _count_met(comparison: str, found: int) -> bool:
+    """Whether ``found`` satisfies a ``COUNT_RE`` comparison (a bare number means exactly)."""
+    match = re.fullmatch(r"(>=|<=|>|<|==)?(\d+)", comparison)
+    if match is None:
+        raise GuiCaseError(f"invalid ledger count {comparison!r}")
+    operator, digits = match.groups()
+    expected = int(digits)
+    if operator in (None, "=="):
+        return found == expected
+    if operator == ">=":
+        return found >= expected
+    if operator == "<=":
+        return found <= expected
+    if operator == ">":
+        return found > expected
+    return found < expected
+
+
+def _row_is(row: Any, kind: str, type_: str, status: str | None = None) -> bool:
     """Whether one ledger row is of ``kind`` and of ``type_`` (``command_type`` for outcomes)."""
     if not isinstance(row, dict) or row.get("kind") != kind:
         return False
     field = "command_type" if kind == "outcome" else "type"
-    return row.get(field) == type_
+    if row.get(field) != type_:
+        return False
+    return status is None or row.get("status") == status
 
 
 def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
-    match = _validate_ledger_spec(spec)
+    _validate_ledger_spec(spec)
     ledger = _read_json(origin, f"/_local/ledger?space=me&after={after}&limit=10000")
     head = ledger.get("head")
     if not isinstance(head, int) or isinstance(head, bool) or head < after:
@@ -268,8 +370,8 @@ def _check_ledger(origin: str, spec: Any, *, after: int = 0) -> None:
         if not isinstance(cursor, int) or isinstance(cursor, bool) or not previous < cursor <= head:
             raise GuiCaseError("ledger evidence is stale, unordered, or beyond head")
         previous = cursor
-    found = sum(_row_is(row, spec["kind"], spec["type"]) for row in entries)
-    if found < int(match.group(1)):
+    found = sum(_row_is(row, spec["kind"], spec["type"], spec.get("status")) for row in entries)
+    if not _count_met(spec["count"], found):
         raise GuiLedgerError(spec, found)
 
 
@@ -317,12 +419,21 @@ def _scalar(value: Any) -> Any:
 
 
 def _at(document: Any, path: str) -> Any:
-    """The value at a dotted ``path`` in ``document``, or ``_MISSING`` when it is absent."""
+    """The value at a dotted ``path`` in ``document``, or ``_MISSING`` when it is absent.
+
+    A numeric segment walks a list by index (``/_local/engines`` is a list of slot views), so
+    a case can pin one slot's saved row without a second route (#2046).
+    """
     current = document
     for key in path.split("."):
-        if not isinstance(current, dict) or key not in current:
+        if isinstance(current, dict):
+            if key not in current:
+                return _MISSING
+            current = current[key]
+        elif isinstance(current, list) and key.isdigit() and int(key) < len(current):
+            current = current[int(key)]
+        else:
             return _MISSING
-        current = current[key]
     return current
 
 
@@ -341,12 +452,42 @@ def _check_local(origin: str, spec: Any, *, wait: float = 0.0) -> None:
     route, path, expected = _validate_local_spec(spec)
     deadline = time.monotonic() + wait
     while True:
-        found = _at(_read_json(origin, route), path)
+        found = _at(_read_document(origin, route), path)
         if found is not _MISSING and _matches(expected, found):
             return
         if time.monotonic() >= deadline:
             raise GuiLocalError(spec, found)
         time.sleep(_LOCAL_POLL)
+
+
+def _check_feed(origin: str, spec: Any) -> None:
+    """Count ``/_local/feed`` items matching ``where`` (or require ``absent_where`` to match none).
+
+    The feed answers the GUI with the same dev bearer, so the driver reads it over the same
+    direct loopback socket as the ledger. ``found`` names the matching items, not a predicate
+    count: an ``absent_where`` mismatch and a short ``where`` count read differently (#2046).
+    """
+    feed = _read_document(origin, "/_local/feed")
+    if not isinstance(feed, list):
+        raise GuiCaseError("/_local/feed did not return a JSON array")
+    absent = spec.get("absent_where")
+    where = spec.get("where", absent)
+    matched = 0
+    for item in feed:
+        if not isinstance(item, dict):
+            continue
+        if all(
+            _at(item, key) is not _MISSING and _matches(expected, _at(item, key))
+            for key, expected in where.items()
+        ):
+            matched += 1
+    if absent is not None:
+        if matched != 0:
+            raise GuiCaseError(f"feed absent_where matched {matched} item(s) that must not exist")
+        return
+    count = spec.get("count", ">=1")
+    if not _count_met(count, matched):
+        raise GuiCaseError(f"feed where matched {matched} item(s), expected {count}")
 
 
 def _first_unmet(
@@ -456,11 +597,17 @@ def run(
     language: str = "en",
     executable_path: str | None = None,
     deny_request_route: bool = False,
+    gateway: str | None = None,
+    strict_console: bool = False,
 ) -> dict[str, Any]:
     """Execute GUI actions and strict ledger checks; always capture a failure screenshot.
 
     Browser binary provisioning is external to this driver. A missing browser fails closed.
     ``case`` is a checked-in, schema-validated case mapping, not arbitrary Python code.
+    ``gateway`` is the controlled loopback origin a ``{gateway}`` step value resolves to; the
+    browser guard keeps blocking every non-origin request regardless. With ``strict_console``,
+    any page console error or uncaught page error fails the run: the journey case opts in, and
+    the recording is kept for every run either way (#2046).
     """
     origin = _origin(base_url)
     if language not in ("en", "zh"):
@@ -479,6 +626,7 @@ def run(
         "case_sha256": case_digest,
     }
     denied_hits = [0]
+    console_errors: list[str] = []
     page: Any | None = None
     # Bound before the try: a step can fail before the case's predicates are declared, and the
     # except branch asks which one the failure left unmet (#1293).
@@ -511,6 +659,17 @@ def run(
                 )
                 context.route_web_socket("**/*", lambda socket: socket.close())
                 page = context.new_page()
+                # Recorded for every run; only a case that opted into strict_console fails on
+                # them. Attach before the first navigation so nothing the app logged escapes.
+                page.on(
+                    "console",
+                    lambda message: (
+                        console_errors.append(message)
+                        if getattr(message, "type", None) == "error"
+                        else None
+                    ),
+                )
+                page.on("pageerror", lambda error: console_errors.append(str(error)))
                 # Only the fake/dev profile is supported. The development fragment is
                 # stripped by the GUI and is never sent as an HTTP request.
                 response = page.goto(
@@ -536,20 +695,30 @@ def run(
                         _validate_ledger_spec(predicate["ledger"])
                     elif "local" in predicate:
                         _validate_local_spec(predicate["local"])
+                    elif "feed" in predicate:
+                        from tests.scenarios.shapes import ShapeError, validate_predicate
+
+                        try:
+                            validate_predicate("feed", predicate["feed"])
+                        except ShapeError as exc:
+                            raise GuiCaseError(f"invalid feed predicate: {exc}") from exc
                     else:
-                        raise GuiCaseError("a GUI case may declare ledger or local predicates")
+                        raise GuiCaseError(
+                            "a GUI case may declare ledger, local or feed predicates"
+                        )
                 # The artifact names the predicates this run selected, so a failure can be
                 # checked against the case that actually ran rather than free text (#1461 F5).
                 # Ledger and saved-state reads stay in separate lists: the broken-route report
                 # proves a ledger shortfall, and a local spec has no count to be short of.
                 outcome["case_ledger"] = [item["ledger"] for item in predicates if "ledger" in item]
                 outcome["case_local"] = [item["local"] for item in predicates if "local" in item]
+                outcome["case_feed"] = [item["feed"] for item in predicates if "feed" in item]
                 for step in steps:
                     if not isinstance(step, dict) or len(step) != 1:
                         raise GuiCaseError("each scenario step must contain one operation")
                     current_step = step
                     if "gui" in step:
-                        _perform(page, step["gui"], language=language)
+                        _perform(page, step["gui"], language=language, gateway=gateway)
                     elif step == {"wait": "settled"}:
                         _local_json(
                             origin,
@@ -558,6 +727,12 @@ def run(
                             payload={"timeout": 30},
                             timeout=35.0,
                         )
+                    elif step == {"reload": True}:
+                        # The page boots again from the URL it had: the fragment token survives,
+                        # and every claim a control made must now come back from the backend.
+                        response = page.reload(wait_until="domcontentloaded", timeout=15_000)
+                        if response is not None and not response.ok:
+                            raise GuiCaseError("/app/ reload did not return HTTP 2xx")
                     else:
                         raise GuiCaseError(f"unsupported GUI scenario step: {next(iter(step))}")
                 # Past the steps: a predicate failure is its own evidence, never a step's.
@@ -565,8 +740,14 @@ def run(
                 for predicate in predicates:
                     if "ledger" in predicate:
                         _check_ledger(origin, predicate["ledger"], after=cursor)
-                    else:
+                    elif "local" in predicate:
                         _check_local(origin, predicate["local"], wait=_LOCAL_WAIT)
+                    else:
+                        _check_feed(origin, predicate["feed"])
+                if console_errors:
+                    outcome["console_errors"] = console_errors
+                    if strict_console:
+                        raise GuiCaseError(f"{len(console_errors)} page console error(s)")
                 outcome["status"] = "PASS"
             except Exception as original_error:
                 # Preserve the first failure if cleanup raises a second exception.
@@ -743,6 +924,80 @@ def _listener_owned_by_child(
     return False
 
 
+def _private_env(root: Path) -> dict[str, str]:
+    """The sanitized environment an isolated server child gets: no credentials, a private HOME."""
+    allowed = {
+        "PATH",
+        "PYTHONPATH",
+        "VIRTUAL_ENV",
+        "LD_LIBRARY_PATH",
+        "LANG",
+        "LC_ALL",
+        "SYSTEMROOT",
+        "WINDIR",
+        "TMPDIR",
+    }
+    env = {key: value for key, value in os.environ.items() if key in allowed}
+    env.update(
+        HOME=str(root),
+        XDG_CONFIG_HOME=str(root / "config"),
+        XDG_DATA_HOME=str(root / "data"),
+        XDG_CACHE_HOME=str(root / "cache"),
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    return env
+
+
+def _await_server_ready(
+    process: subprocess.Popen[bytes], port: int, startup_seconds: float
+) -> None:
+    """Poll the ledger until the spawned child owns the loopback listener, or fail closed."""
+    deadline = time.monotonic() + startup_seconds
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise GuiCaseError("isolated fake PPMA exited before becoming ready")
+        # A direct socket client cannot follow redirects or honor proxy env vars.
+        # A foreign listener on the selected port must not cause an off-host request.
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=0.4)
+        ready = False
+        try:
+            connection.request(
+                "GET",
+                "/_local/ledger?space=me&after=0&limit=1",
+                headers={"Authorization": "Bearer dev"},
+            )
+            response = connection.getresponse()
+            data = response.read(_MAX_OWNER_RESPONSE + 1)
+            if len(data) > _MAX_OWNER_RESPONSE:
+                raise GuiCaseError("readiness response exceeded size limit")
+            payload = json.loads(data)
+            ready = (
+                response.status == 200
+                and isinstance(payload, dict)
+                and isinstance(payload.get("head"), int)
+                and not isinstance(payload["head"], bool)
+                and isinstance(payload.get("entries"), list)
+            )
+        except GuiCaseError:
+            raise  # A semantic safety violation must not be retried.
+        except (OSError, ValueError, TimeoutError, http.client.HTTPException):
+            pass
+        finally:
+            connection.close()
+        if ready:
+            # A process that dies during readiness is not evidence.
+            if process.poll() is not None:
+                raise GuiCaseError("isolated fake PPMA died during readiness")
+            ownership = _listener_owned_by_child(getattr(process, "pid", -1), port)
+            if ownership is None:
+                raise GuiCaseError("cannot verify readiness listener: Linux /proc unavailable")
+            if not ownership:
+                raise GuiCaseError("readiness listener is not owned by spawned fake PPMA")
+            return
+        time.sleep(0.1)
+    raise GuiCaseError("isolated fake PPMA did not become ready before timeout")
+
+
 @contextmanager
 def isolated_fake_server(
     *, startup_seconds: float = 20.0, fake_script: Mapping[str, Any] | None = None
@@ -766,25 +1021,7 @@ def isolated_fake_server(
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         origin = f"http://127.0.0.1:{port}"
-        allowed = {
-            "PATH",
-            "PYTHONPATH",
-            "VIRTUAL_ENV",
-            "LD_LIBRARY_PATH",
-            "LANG",
-            "LC_ALL",
-            "SYSTEMROOT",
-            "WINDIR",
-            "TMPDIR",
-        }
-        env = {key: value for key, value in os.environ.items() if key in allowed}
-        env.update(
-            HOME=str(root),
-            XDG_CONFIG_HOME=str(root / "config"),
-            XDG_DATA_HOME=str(root / "data"),
-            XDG_CACHE_HOME=str(root / "cache"),
-            PYTHONDONTWRITEBYTECODE="1",
-        )
+        env = _private_env(root)
         command = [
             sys.executable,
             "-m",
@@ -814,55 +1051,75 @@ def isolated_fake_server(
             start_new_session=True,
         )
         try:
-            deadline = time.monotonic() + startup_seconds
-            while time.monotonic() < deadline:
-                if process.poll() is not None:
-                    raise GuiCaseError("isolated fake PPMA exited before becoming ready")
-                # A direct socket client cannot follow redirects or honor proxy env vars.
-                # A foreign listener on the selected port must not cause an off-host request.
-                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=0.4)
-                ready = False
-                try:
-                    connection.request(
-                        "GET",
-                        "/_local/ledger?space=me&after=0&limit=1",
-                        headers={"Authorization": "Bearer dev"},
-                    )
-                    response = connection.getresponse()
-                    data = response.read(_MAX_OWNER_RESPONSE + 1)
-                    if len(data) > _MAX_OWNER_RESPONSE:
-                        raise GuiCaseError("readiness response exceeded size limit")
-                    payload = json.loads(data)
-                    ready = (
-                        response.status == 200
-                        and isinstance(payload, dict)
-                        and isinstance(payload.get("head"), int)
-                        and not isinstance(payload["head"], bool)
-                        and isinstance(payload.get("entries"), list)
-                    )
-                except GuiCaseError:
-                    raise  # A semantic safety violation must not be retried.
-                except (OSError, ValueError, TimeoutError, http.client.HTTPException):
-                    pass
-                finally:
-                    connection.close()
-                if ready:
-                    # A process that dies during readiness is not evidence.
-                    if process.poll() is not None:
-                        raise GuiCaseError("isolated fake PPMA died during readiness")
-                    ownership = _listener_owned_by_child(getattr(process, "pid", -1), port)
-                    if ownership is None:
-                        raise GuiCaseError(
-                            "cannot verify readiness listener: Linux /proc unavailable"
-                        )
-                    if not ownership:
-                        raise GuiCaseError("readiness listener is not owned by spawned fake PPMA")
-                    yield origin
-                    return
-                time.sleep(0.1)
-            raise GuiCaseError("isolated fake PPMA did not become ready before timeout")
+            _await_server_ready(process, port, startup_seconds)
+            yield origin
+            return
         finally:
             _stop_server_process(process)
+
+
+@contextmanager
+def isolated_proxy_server(
+    *, startup_seconds: float = 30.0, fake_script: Mapping[str, Any] | None = None
+) -> Iterator[str]:
+    """Boot the journey's server: a gateway double fronting the real fake PPMA child (#2046).
+
+    The spawned process (``tests.scenarios.gui_gateway``) binds the claimed outer port, spawns
+    ``ppma serve --profile fake --agent fake --auth dev`` on its own inner loopback port with
+    the same sanitized environment, answers the engine-settings surface itself, and forwards
+    everything else. Readiness and listener ownership are proven on the outer port exactly like
+    the plain fake server, so the safety properties of :func:`isolated_fake_server` carry over.
+    """
+    if sys.platform != "linux":
+        raise GuiCaseError("isolated fake listener identity requires Linux /proc")
+    with tempfile.TemporaryDirectory(prefix="ppma-gui-gateway-") as directory:
+        root = Path(directory)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            inner_port = sock.getsockname()[1]
+        origin = f"http://127.0.0.1:{port}"
+        repository_root = str(Path(__file__).resolve().parents[2])
+        env = _private_env(root)
+        python_path = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (
+            repository_root if not python_path else repository_root + os.pathsep + python_path
+        )
+        env["PPMA_GUI_GATEWAY_ROOT"] = str(root)
+        if fake_script is not None:
+            (root / "fake-script.json").write_text(
+                json.dumps(dict(fake_script), ensure_ascii=False), encoding="utf-8"
+            )
+        command = [
+            sys.executable,
+            "-m",
+            "tests.scenarios.gui_gateway",
+            "--port",
+            str(port),
+            "--inner-port",
+            str(inner_port),
+        ]
+        process = subprocess.Popen(
+            command,
+            env=env,
+            cwd=str(root),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            _await_server_ready(process, port, startup_seconds)
+            yield origin
+            return
+        finally:
+            _stop_server_process(process)
+
+
+@contextmanager
+def _no_gateway() -> Iterator[str | None]:
+    yield None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -905,9 +1162,25 @@ def main(argv: list[str] | None = None) -> int:
         if args.spawn_fake:
             # The documented standalone invocation must run the checked-in cases too, so the
             # disposable backend boots with the same seed the scenario worker uses (#1293 F2).
-            from tests.scenarios.gui_seed import SEED_SCRIPT
+            # A journey case declares its seed and its gateway need in its own setup block.
+            from tests.scenarios import gui_gateway, gui_seed
 
-            with isolated_fake_server(fake_script=SEED_SCRIPT) as origin:
+            raw_setup = case.get("setup")
+            setup = raw_setup if isinstance(raw_setup, dict) else {}
+            script = (
+                gui_seed.JOURNEY_SCRIPT if setup.get("seed") == "journey" else gui_seed.SEED_SCRIPT
+            )
+            spawn = (
+                isolated_proxy_server(fake_script=script)
+                if setup.get("gateway") is True
+                else isolated_fake_server(fake_script=script)
+            )
+            with (
+                spawn as origin,
+                (
+                    gui_gateway.stub_gateway() if setup.get("gateway") is True else _no_gateway()
+                ) as gateway,
+            ):
                 result = run(
                     origin,
                     case,
@@ -915,6 +1188,8 @@ def main(argv: list[str] | None = None) -> int:
                     language=args.language,
                     executable_path=args.chromium,
                     deny_request_route=args.deny_request_route,
+                    gateway=gateway,
+                    strict_console=setup.get("strict_console") is True,
                 )
         else:
             result = run(

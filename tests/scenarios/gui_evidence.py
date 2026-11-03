@@ -14,7 +14,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
-_REQUIRED = {("gui-controls", "web-request-box"), ("gui-controls", "settings-controls")}
+_REQUIRED = {
+    ("gui-controls", "web-request-box"),
+    ("gui-controls", "settings-controls"),
+    ("gui-controls", "save-test-reload-request-answer"),
+}
 _ROOT = re.compile(r"cases/v2/[0-9]{8}T[0-9]{6}Z-[0-9]+-[a-f0-9]{8}\Z")
 _ATTEMPT = re.compile(r"attempt-[0-9]{4}\Z")
 _SHA = re.compile(r"[a-f0-9]{40}\Z")
@@ -35,7 +39,7 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def verify(root: Path, candidate_sha: str) -> None:
-    """Validate both bilingual GUI cases from the runner's own recorded attempt paths."""
+    """Validate the required bilingual GUI cases from the runner's own recorded attempt paths."""
     if not isinstance(candidate_sha, str) or not _SHA.fullmatch(candidate_sha):
         raise EvidenceError("invalid candidate SHA")
     report = _read_json(root / "scenario-execution.json")
@@ -109,7 +113,7 @@ def main() -> int:
     except EvidenceError as error:
         print(f"GUI_SCENARIO_BLOCKED: {error}", file=sys.stderr)
         return 1
-    print("GUI_SCENARIO_OBSERVED_ONLY: exact SHA, both cases, both languages, zero model calls")
+    print("GUI_SCENARIO_OBSERVED_ONLY: exact SHA, all required cases, both languages, zero calls")
     return 0
 
 
