@@ -15,7 +15,12 @@ from typing import Any
 
 import pytest
 
-from scripts import ci_checkpoint, ci_checkpoint_manifest, ci_release_checkpoint
+from scripts import (
+    ci_checkpoint,
+    ci_checkpoint_manifest,
+    ci_release_checkpoint,
+    ci_release_evidence,
+)
 from scripts.ci_cadence import CANDIDATE_PINS
 from scripts.ci_gate import GitHub
 from scripts.ci_release import Frozen
@@ -244,6 +249,66 @@ def test_a_candidate_without_an_authenticated_environment_publishes_nothing(
     with pytest.raises(ValueError, match="recorded no authenticated environment"):
         _publish(api, monkeypatch, out=tmp_path / "manifest.json")
     assert [path for _, path, _ in api.writes if path == "/releases"] == []
+
+
+def test_an_attempt_without_a_preflight_artifact_falls_back_to_the_runs_only_one() -> None:
+    """A partial "Re-run failed jobs" leaves the receipt on attempt 1 and no preflight on 2."""
+    artifact, blob = _environment_artifact()
+    api = Fake(artifacts=[artifact])
+    assert (
+        ci_release_checkpoint.environment(api, run_id=500, attempt=2, download=lambda _: blob)
+        == ENVIRONMENT
+    )
+
+
+def test_two_preflight_artifacts_are_ambiguous_not_a_pick() -> None:
+    first, blob = _environment_artifact()
+    second = {**first, "id": 10}
+    api = Fake(artifacts=[first, second])
+    assert (
+        ci_release_checkpoint.environment(api, run_id=500, attempt=2, download=lambda _: blob)
+        is None
+    )
+
+
+def test_the_manifest_pins_what_the_owner_signed() -> None:
+    """The real seam: the binding ``collect`` returns is the sign-off the publisher reads."""
+    binding = ci_release_evidence._signoff_binding(
+        [{"verdict": "PASS", "backend": "live", "model": "claude-sonnet-5-5"}], SHA, "a" * 64
+    )
+    assert binding is not None
+    said = ci_release_checkpoint.receipt(
+        version="0.2.0",
+        created_at=datetime(2026, 10, 27, 14, 0, tzinfo=UTC),
+        signoff=binding,
+        rows=_rows(),
+        run=(500, 1),
+        environment_digest=ENVIRONMENT,
+    )
+    assert said["pins"]["backend"] == "live"
+    assert said["pins"]["model"] == "claude-sonnet-5-5"
+
+
+def test_a_binding_without_signed_pins_publishes_nothing() -> None:
+    """Sign-offs that disagree name no single pin, and a pin is never invented."""
+    binding = ci_release_evidence._signoff_binding(
+        [
+            {"verdict": "PASS", "backend": "live", "model": "a"},
+            {"verdict": "PASS", "backend": "live", "model": "b"},
+        ],
+        SHA,
+        "a" * 64,
+    )
+    assert binding is not None
+    with pytest.raises(ValueError, match="model pin"):
+        ci_release_checkpoint.receipt(
+            version="0.2.0",
+            created_at=datetime(2026, 10, 27, 14, 0, tzinfo=UTC),
+            signoff=binding,
+            rows=_rows(),
+            run=(500, 1),
+            environment_digest=ENVIRONMENT,
+        )
 
 
 def test_an_environment_artifact_that_does_not_match_its_digest_is_not_an_environment() -> None:

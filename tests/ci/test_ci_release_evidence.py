@@ -140,6 +140,7 @@ def archive(
 def trusted_run(run_id: int, *, signoff_run: bool) -> dict[str, Any]:
     return {
         "id": run_id,
+        "run_attempt": 2,
         "head_branch": "main",
         "head_sha": SHA,
         "status": "completed",
@@ -195,6 +196,10 @@ def test_authored_artifacts_release_the_candidate() -> None:
         "sha": SHA,
         "manifest_sha256": DIGEST,
         "result": "PASS",
+        # #2100: the pins the owner signed, for the checkpoint manifest to pin without inventing.
+        "backend": "openai-compat",
+        "agent": "openai",
+        "model": "DeepSeek-V4.1-Flash-1017",
     }
     assert {row["id"]: row["result"] for row in rows} == {
         "linux-offline-check": "PASS",
@@ -366,10 +371,10 @@ def test_the_same_matrix_verdict_is_observable_for_report_only_publication() -> 
 def test_the_accepted_digests_name_the_trusted_run_and_which_are_receipts() -> None:
     """#2100: the manifest pins a run identity, and only receipts recorded an environment."""
     held: list[dict[str, Any]] = []
-    evidence, signoff_entry = (
-        archive("e2e-evidence-1288-offline-check-1-1", receipt()),
-        archive(f"manual-signoff-{SHA}-windows", signoff()),
-    )
+    # The receipt's name ends with the run and attempt that uploaded it; the trusted run now
+    # reports attempt 2, which came later. The artifact's own attempt is what pins the evidence.
+    evidence = archive("e2e-evidence-1288-offline-check-42-1", receipt())
+    signoff_entry = archive(f"manual-signoff-{SHA}-windows", signoff())
     ci_release_evidence.collect(
         frozen_sha=SHA,
         frozen_digest=DIGEST,
@@ -383,8 +388,31 @@ def test_the_accepted_digests_name_the_trusted_run_and_which_are_receipts() -> N
         run_metadata=lambda run_id: trusted_run(run_id, signoff_run=run_id == 43),
         provenance_sink=held.append,
     )
-    assert [(source["run_id"], source["receipt"]) for source in held] == [(42, True), (43, False)]
+    assert [(source["run_id"], source["run_attempt"], source["receipt"]) for source in held] == [
+        (42, 1, True),
+        (43, 2, False),
+    ]
     assert all(source["digest"].startswith("sha256:") for source in held)
+
+
+def test_another_candidates_receipt_is_not_provenance() -> None:
+    """#2100: a digests-valid receipt that binds elsewhere cannot pin its Nightly's environment."""
+    held: list[dict[str, Any]] = []
+    mine = receipt()
+    theirs = receipt(tested_sha=OTHER_SHA)
+    entry, payload = archive("e2e-evidence-1288-offline-check-42-1", theirs)
+    ci_release_evidence.collect(
+        frozen_sha=SHA,
+        frozen_digest=DIGEST,
+        frozen_day=FROZEN_DAY,
+        manifest=manifest(),
+        listed=[entry],
+        fetch=lambda _url: payload,
+        run_metadata=lambda run_id: trusted_run(run_id, signoff_run=False),
+        provenance_sink=held.append,
+    )
+    assert mine["tested_sha"] == SHA
+    assert held == []
 
 
 def test_the_sink_is_not_called_when_no_document_authenticates() -> None:

@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import urllib.error
 import urllib.request
 import zipfile
@@ -57,6 +58,24 @@ def signoff_name(sha: str, platform: str) -> str:
 def _same_platform(signoff: Mapping[str, Any], platform: str) -> bool:
     named = signoff.get("platform")
     return isinstance(named, Mapping) and named.get("os") == platform
+
+
+SUFFIX_RUN = re.compile(r"-(\d+)-(\d+)\Z")
+
+
+def _artifact_run(name: str, producer: Mapping[str, Any]) -> tuple[Any, Any]:
+    """The run and attempt that produced ``name``.
+
+    The run object's ``run_attempt`` is the run's *latest* attempt, not the artifact's: after a
+    partial "Re-run failed jobs", a receipt uploaded by attempt 1 would otherwise be paired with
+    an environment attempt 2 never recorded. Artifacts end their name with the run and attempt
+    that uploaded them (``...-<run_id>-<run_attempt>``), so the name is read first (#2100).
+    """
+    run_id = producer.get("id")
+    match = SUFFIX_RUN.search(name)
+    if match is not None and int(match.group(1)) == run_id:
+        return run_id, int(match.group(2))
+    return run_id, producer.get("run_attempt")
 
 
 def verify_digest(payload: bytes, claimed: Any) -> bool:
@@ -240,26 +259,32 @@ def collect(
         if not docs:
             continue
         digests.append(str(claimed))
-        if provenance_sink is not None:
-            provenance_sink(
-                {
-                    "name": name,
-                    "run_id": producer.get("id"),
-                    "run_attempt": producer.get("run_attempt"),
-                    "digest": str(claimed),
-                    "receipt": is_receipt,
-                }
-            )
         if is_receipt:
-            receipts.extend(bound(docs, sha=frozen_sha, key="tested_sha"))
+            kept = bound(docs, sha=frozen_sha, key="tested_sha")
+            receipts.extend(kept)
         else:
-            signoffs.extend(
+            kept = [
                 doc
                 for doc in bound(docs, sha=frozen_sha, key="candidate_sha")
                 # The sign-off names the frozen candidate's own manifest digest: one copied from
                 # another cycle, or signed before the freeze, never binds to this release.
                 if doc.get("schema") == SIGNOFF_SCHEMA
                 and doc.get("manifest_sha256") == frozen_digest
+            ]
+            signoffs.extend(kept)
+        # Only an artifact whose documents bind to this candidate is provenance: a later Nightly
+        # of another commit uploads a receipt whose digest is just as valid, and pinning its run
+        # would credit this candidate with an environment that never proved it (#2100).
+        if kept and provenance_sink is not None:
+            run_id, attempt = _artifact_run(name, producer)
+            provenance_sink(
+                {
+                    "name": name,
+                    "run_id": run_id,
+                    "run_attempt": attempt,
+                    "digest": str(claimed),
+                    "receipt": is_receipt,
+                }
             )
     if not receipts and not signoffs:
         return [], None
@@ -352,17 +377,29 @@ def _real_desktop(
 def _signoff_binding(
     signoffs: Sequence[Mapping[str, Any]], frozen_sha: str, frozen_digest: str
 ) -> dict[str, Any] | None:
-    """The one verdict the release gate wants: any FAIL wins, then any incomplete sign-off."""
+    """The one verdict the release gate wants: any FAIL wins, then any incomplete sign-off.
+
+    The binding also carries the pins the owner actually signed (backend, agent, model), but
+    only the ones every required sign-off names identically: the durable checkpoint manifest
+    pins them (#2100), and it must never invent a pin the evidence does not state. Sign-offs
+    that disagree leave the key out, and a manifest that cannot name it is not published.
+    """
     if not signoffs:
         return None
     verdicts = {str(signoff.get("verdict")) for signoff in signoffs}
     result = "FAIL" if "FAIL" in verdicts else "PASS" if verdicts == {"PASS"} else "BLOCKED"
-    return {
+    binding: dict[str, Any] = {
         "verified": True,
         "sha": frozen_sha,
         "manifest_sha256": frozen_digest,
         "result": result,
     }
+    for key in ("backend", "agent", "model"):
+        named = {signoff.get(key) for signoff in signoffs}
+        pinned = next(iter(named)) if len(named) == 1 else None
+        if isinstance(pinned, str) and pinned:
+            binding[key] = pinned
+    return binding
 
 
 def collect_secondary_receipts(

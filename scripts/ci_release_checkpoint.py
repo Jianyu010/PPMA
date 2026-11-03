@@ -141,28 +141,44 @@ def environment(
     """The environment digest the Nightly ``run_id`` recorded, or ``None`` when it recorded none.
 
     ``env.json`` is one member of the run's ``preflight-<run>-<attempt>`` artifact; the artifact
-    counts only when the bytes match the digest the Actions API reported for it.
+    counts only when the bytes match the digest the Actions API reported for it. A partial
+    "Re-run failed jobs" may not have run the preflight job again, so when that attempt has no
+    artifact the run's only other ``preflight-<run>-*`` artifact stands in: one artifact is one
+    recorded environment. Two or more are ambiguous, and an unverifiable one is never evidence.
     """
     name = f"preflight-{run_id}-{attempt}"
-    for artifact in api.pages(f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=2):
-        if not isinstance(artifact, Mapping) or artifact.get("name") != name:
-            continue
-        if artifact.get("expired") is True or type(artifact.get("id")) is not int:
-            continue
-        claimed = artifact.get("digest")
-        try:
-            blob = download(artifact["id"])
-        except (OSError, ValueError, urllib.error.URLError):
-            return None
-        if not isinstance(claimed, str) or not verify_digest(blob, claimed):
-            return None
-        try:
-            document = _zip_json(blob, "env.json")
-        except (ValueError, KeyError):
-            return None
-        value = document.get("environment_digest")
-        return value if isinstance(value, str) and DIGEST.fullmatch(value) else None
-    return None
+    listed = [
+        artifact
+        for artifact in api.pages(f"/actions/runs/{run_id}/artifacts", key="artifacts", limit=2)
+        if isinstance(artifact, Mapping)
+        and str(artifact.get("name", "")).startswith(f"preflight-{run_id}-")
+    ]
+    exact = [artifact for artifact in listed if artifact.get("name") == name]
+    found = [
+        digest
+        for digest in (_environment_of(artifact, download) for artifact in exact or listed)
+        if digest is not None
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _environment_of(artifact: Mapping[str, Any], download: Callable[[int], bytes]) -> str | None:
+    """The digest one ``preflight-`` artifact records, if the API's digest of it matches."""
+    if artifact.get("expired") is True or type(artifact.get("id")) is not int:
+        return None
+    claimed = artifact.get("digest")
+    try:
+        blob = download(artifact["id"])
+    except (OSError, ValueError, urllib.error.URLError):
+        return None
+    if not isinstance(claimed, str) or not verify_digest(blob, claimed):
+        return None
+    try:
+        document = _zip_json(blob, "env.json")
+    except (ValueError, KeyError):
+        return None
+    value = document.get("environment_digest")
+    return value if isinstance(value, str) and DIGEST.fullmatch(value) else None
 
 
 def receipt(
