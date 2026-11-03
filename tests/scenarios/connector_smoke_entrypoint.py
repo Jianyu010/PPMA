@@ -901,13 +901,17 @@ async def _attempt(
             if wired is not None:
                 await wired.close()
     if wired is None:
-        upstream = {"synthetic": True, "stub": "none"}
+        upstream = {"synthetic": True, "stub": "none", "label": SYNTHETIC_LABEL}
     else:
         try:
             upstream = wired.snapshot()
         except Exception as error:  # a stub shape change declines, never escapes (#2308 F6)
             notes.append(f"upstream snapshot failed: {type(error).__name__}")
-            upstream = {"synthetic": True, "stub": "unreadable"}
+            upstream = {
+                "synthetic": True,
+                "stub": "unreadable",
+                "label": SYNTHETIC_LABEL,
+            }
     return {
         "steps": steps,
         "settle": settle,
@@ -958,7 +962,7 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
                 "settle": {"ran": False, "settled": False, "stalls": []},
                 "evidence": None,
                 "flow": None,
-                "upstream": {"synthetic": True, "stub": "none"},
+                "upstream": {"synthetic": True, "stub": "none", "label": SYNTHETIC_LABEL},
             }
     evidence = seen["evidence"]
     if evidence is None:
