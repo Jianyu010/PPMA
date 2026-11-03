@@ -79,12 +79,14 @@ SETTLED = "settled"
 COSTLY = "costly"
 LONG_LOG = "long_log"
 FLUSH = "flush"
+MODE = "mode"
 """What a render did (#1380): appended to the changes log (``APPENDED``, perhaps nothing, perhaps
 removal markers), or rebased because there was no base (``FIRST``: a new layout or a restart),
 the last render was idle past ``idle_rebase`` (``IDLE``, an evicted layout included), an entry
 that left the surface had carried an answer (``LEFT``), open work a shown line carried settled
 (``SETTLED``), the log and the dead lines had cost one rebase (``COSTLY``), the log outgrew the
-base (``LONG_LOG``) or the dead lines passed ``FLUSH_SHARE`` of it (``FLUSH``, #1387)."""
+base (``LONG_LOG``), the dead lines passed ``FLUSH_SHARE`` of it (``FLUSH``, #1387), or the
+open-work answer mode changed (``MODE``)."""
 
 
 def removal_marker(entry_id: str) -> str:
@@ -165,13 +167,21 @@ class StableSurface:
         self.dead: dict[str, int] = {}
         self.carried = 0
         self.last_render_at: datetime | None = None
+        self.work_answers: bool | None = None
         self.idle_rebase = idle_rebase
         self.price_ratio = price_ratio
         self.last_reason = FIRST
         """What the last render did: ``APPENDED`` or why it rebased (#1380)."""
         self.last_appended = 0
 
-    def render(self, entries: Sequence[Entry], open_work: Work, now: datetime) -> str:
+    def render(
+        self,
+        entries: Sequence[Entry],
+        open_work: Work,
+        now: datetime,
+        *,
+        work_answers: bool = True,
+    ) -> str:
         """The surface as the model reads it: the base, then what changed since, append-only.
 
         A rebase (first render, idle, or a log that has cost a rebase) returns exactly what
@@ -181,13 +191,23 @@ class StableSurface:
         marks = challenges(ordered)
         current = {
             entry.entry_id: entry_line(
-                entry, open_work.get(entry.entry_id, ()), marks.get(entry.entry_id)
+                entry,
+                open_work.get(entry.entry_id, ()),
+                marks.get(entry.entry_id),
+                work_answers=work_answers,
             )
             for entry in ordered
         }
-        work = {entry_id: _work_keys(open_work.get(entry_id, ())) for entry_id in current}
+        work = {
+            entry_id: _work_keys(open_work.get(entry_id, ())) if work_answers else frozenset()
+            for entry_id in current
+        }
+        mode_changed = self.work_answers is not None and self.work_answers != work_answers
+        self.work_answers = work_answers
         if self.last_render_at is None:
             return self._rebase(current, now, work, FIRST)
+        if mode_changed:
+            return self._rebase(current, now, work, MODE)
         if now - self.last_render_at > self.idle_rebase:
             return self._rebase(current, now, work, IDLE)
         uncovered = self._uncovered(current, work)
@@ -359,11 +379,12 @@ class SurfaceLayouts:
         now: datetime,
         *,
         task: str,
+        work_answers: bool = True,
     ) -> str:
         """``StableSurface.render`` of ``(space, label, task)``, told to the observer."""
         self._evict(now)
         layout = self.surface(space, label, task)
-        text = layout.render(entries, open_work, now)
+        text = layout.render(entries, open_work, now, work_answers=work_answers)
         key = (space, label, task)
         if key in self._evicted:
             del self._evicted[key]

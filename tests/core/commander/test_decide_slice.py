@@ -172,7 +172,9 @@ def test_a_sliced_surface_is_never_rendered_through_the_stable_layout() -> None:
     assert part is not None
     assert part.sliced is True
     chosen = _chosen(view, _wake("named"))
-    assert _shown(part) == render_surface([view.entries[item] for item in chosen], view.open_work)
+    assert _shown(part) == render_surface(
+        [view.entries[item] for item in chosen], view.open_work, work_answers=False
+    )
 
 
 def test_the_entry_the_wake_links_to_is_in_the_part() -> None:
