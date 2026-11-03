@@ -55,6 +55,7 @@ def test_the_restore_case_runs_on_the_fake_row(tmp_path: Path) -> None:
     assert set(REQUIRED_FILES) <= {p.name for p in tmp_path.iterdir()}
     status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
     assert status["restored"]["balances_match"] is True
+    assert status["restored"]["domain_match"] is True
 
 
 def test_the_refusal_case_runs_on_the_fake_row(tmp_path: Path) -> None:
@@ -80,6 +81,7 @@ def test_the_money_case_runs_on_the_fake_row(tmp_path: Path) -> None:
     assert receipt["calls_used"] == 0
     status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
     assert status["restored"]["balances_match"] is True
+    assert status["restored"]["domain_match"] is True
     assert status["money"]["attempts"]["sent_unknown"] == "unknown"
     assert status["money"]["attempts"]["after_restore"] == "pending"
 
@@ -123,6 +125,11 @@ def test_a_nonzero_call_ceiling_is_blocked_before_any_build(tmp_path: Path) -> N
             "money-obligations-survive-restart-restore",
             {"setup": {"profile": "fresh", "engine": "openai"}},
             "setup engine",
+        ),
+        (
+            "backup-restore-continues-service",
+            {"steps": [{"engine": {"set": "fake"}}, {"restart": {"signal": "kill"}}]},
+            "graceful restarts only",
         ),
         (
             "refused-restore-keeps-last-good-copy",

@@ -1,16 +1,16 @@
 id: refused-restore-keeps-last-good-copy
 title: A corrupt or newer copy and a non-empty target are refused; the last good copy still restores
 # #2044 data safety (weekly floor pending nightly fake-row budget): every refusal path the
-# product documents, in one flow. The live data directory is copied into two backup roots;
-# the secondary root's copy is sabotaged in place — once at its database (hash/integrity
-# refusal), once at its manifest (a newer schema this build cannot read) — and each restore
-# is refused before anything is replaced; a restore into a non-empty directory is refused
-# and the sentinel already there is untouched, and a restore from a root that holds no copy
-# is refused as well. Restoring from the default root — whose copy no sabotage touched —
-# then succeeds and the service continues on it. (The product sweeps a superseded
-# same-version copy, so the last usable copy lives in another root.) Fake row (D7): the
-# real check_copy checks, the empty-target guard and the Committer over real SQLite run
-# for real; only the engine is a scripted offline stub — never a live row.
+# product documents, in one flow. The live data directory is copied into two backup roots.
+# Each sabotage gets a fresh secondary copy, so every refusal is isolated: a copy corrupted
+# at its database (hash/integrity refusal), then a fresh copy corrupted at its manifest (a
+# newer schema this build cannot read, database intact), then a fresh valid copy refused by
+# a non-empty target — the sentinel already there untouched — and a restore from a root
+# that holds no copy is refused as well. Restoring from the default root — whose copy no
+# sabotage touched — then succeeds and the service continues on it. (The product sweeps a
+# superseded same-version copy, so the last usable copy lives in another root.) Fake row
+# (D7): the real check_copy checks, the empty-target guard and the Committer over real
+# SQLite run for real; only the engine is a scripted offline stub — never a live row.
 tier: weekly
 status: probation
 implementation: automated
@@ -29,8 +29,10 @@ steps:
   - backup: {root: secondary}
   - backup: {root: secondary, sabotage: database}
   - restore: {from: secondary, into: corrupt-target, expect: refuse}
+  - backup: {root: secondary}
   - backup: {root: secondary, sabotage: manifest}
   - restore: {from: secondary, into: newer-target, expect: refuse}
+  - backup: {root: secondary}
   - restore: {from: secondary, into: occupied-target, occupied: true, expect: refuse}
   - restore: {from: empty-root, into: missing-target, expect: refuse}
   - restore: {from: default, into: restored}
@@ -41,6 +43,7 @@ predicates:
   - ledger: {kind: event, type: fake.note, where: {payload.text: "second copy"}, count: "==1"}
   - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6H5}, count: "==1"}
   - status: {path: restored.balances_match, value: true}
+  - status: {path: restored.domain_match, value: true}
   - status: {path: state, value: idle}
 source_tests:
   - tests/storage/adapters/test_backup.py

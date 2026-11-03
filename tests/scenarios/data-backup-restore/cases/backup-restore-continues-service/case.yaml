@@ -32,6 +32,7 @@ predicates:
   - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6G9}, count: "==1"}
   - feed: {text: "What is still open from before the backup?", count: "==1"}
   - status: {path: restored.balances_match, value: true}
+  - status: {path: restored.domain_match, value: true}
   - status: {path: state, value: idle}
 source_tests:
   - tests/storage/adapters/test_backup.py

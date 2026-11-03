@@ -37,7 +37,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
-from ppma.bootstrap.backups import backup_once, restore_into
+from ppma.bootstrap.backups import BackupError, backup_once, restore_into
+from ppma.bootstrap.data_dir import DataDirInUse
 from ppma.storage.adapters._backup_copy import MANIFEST
 from ppma.storage.adapters.backup import find_copy
 from ppma.storage.adapters.monetary_budget import (
@@ -47,6 +48,7 @@ from ppma.storage.adapters.monetary_budget import (
 )
 from ppma.storage.adapters.sqlite import SCHEMA_VERSION
 from tests.api import helpers
+from tests.api import system_helpers as v0
 from tests.scenarios.fake_entrypoint import _message
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.live_entrypoint import (
@@ -135,6 +137,11 @@ def _admit(case: Case) -> dict[str, int]:
         elif kind == "restart":
             if value is not True and not (isinstance(value, dict) and set(value) <= {"signal"}):
                 raise Unsupported("restart must be true or {signal}")
+            if isinstance(value, dict) and value.get("signal") == "kill":
+                # The crash path abandons the event loop and its fds; the backup row's
+                # restore steps hold locks and databases a dead loop would leak, so the
+                # kill restart stays with the runtime entrypoint that implements it.
+                raise Unsupported("the backup row admits graceful restarts only")
         elif kind == "engine":
             if not isinstance(value, dict) or set(value) != {"set"}:
                 raise Unsupported("engine must be {set: ...}")
@@ -218,10 +225,9 @@ def _admit(case: Case) -> dict[str, int]:
     return ceilings
 
 
-async def _money_snapshot(store: Path, attempts: list[str]) -> dict[str, Any]:
+async def _money_snapshot(store: Path, attempts: list[str], *, at: datetime) -> dict[str, Any]:
     """The budget balances and reservation statuses inside one data directory's database."""
     async with SqliteMonetaryBudget(store) as ledger:
-        at = datetime.now(UTC)
         daily = await ledger.daily(MONEY_SPACE, at=at)
         dispatch = await ledger.dispatch(MONEY_DISPATCH)
 
@@ -244,6 +250,17 @@ async def _money_snapshot(store: Path, attempts: list[str]) -> dict[str, Any]:
             "dispatch": balances(dispatch),
             "attempts": statuses,
         }
+
+
+async def _domain_snapshot(app: Any) -> dict[str, Any]:
+    """The authoritative domain records a restore must bring back: decisions and the
+    surface entries (history inlined, so identical bytes read identically). Timers and
+    calibration are deliberately excluded — a restart legitimately re-arms or misses
+    them, and they are not the restore claim."""
+    return {
+        "decisions": await v0.records(app, "decisions/"),
+        "entries": await v0.records(app, "surface/entries/"),
+    }
 
 
 class _BackupAttempt:
@@ -269,6 +286,9 @@ class _BackupAttempt:
         self.box = box
         self.ceilings = ceilings
         self.deadline = time.monotonic() + seconds
+        self._at = datetime.now(UTC)
+        """One clock for the whole attempt: every budget daily-ledger call uses it, so a
+        run crossing UTC midnight cannot move reservations into the next daily bucket."""
         self.steps = [False] * len(case.steps)
         self.log: list[str] = []
         self.error_lines: list[str] = []
@@ -281,10 +301,14 @@ class _BackupAttempt:
         self._snapshot_counts: dict[tuple[int, str], int] = {}
         self.money_attempts: list[str] = []
         self.money_now: dict[str, Any] | None = None
-        self.money_at_backup: dict[str, Any] | None = None
-        self.money_at_backup_attempts: list[str] = []
+        # Per backup root: what the copy must bring back. A restore from one root is
+        # checked against that root's backup-time snapshot, never another root's.
+        self.money_at_backup: dict[str, tuple[list[str], dict[str, Any]]] = {}
+        self.domain_at_backup: dict[str, dict[str, Any]] = {}
         self.restored_matches = True
         """Every successful restore must reproduce the obligations the backup held."""
+        self.domain_matches = True
+        """Every successful restore must hold the decisions and entries the backup held."""
 
     def _left(self) -> float:
         return max(1.0, self.deadline - time.monotonic())
@@ -448,7 +472,8 @@ class _BackupAttempt:
         if report.outcome != "ok":
             self.log.append(f"backup failed: {report.error}")
             return False
-        await self._refresh_money(backup=True)
+        await self._refresh_money(backup=True, root=root_name or "default")
+        self.domain_at_backup[root_name or "default"] = await _domain_snapshot(self._app())
         return True
 
     def _do_restore(self, index: int, value: dict[str, Any]) -> None:
@@ -458,9 +483,12 @@ class _BackupAttempt:
             target.mkdir(parents=True, exist_ok=True)
             (target / "sentinel.txt").write_text("not the owner's data\n", encoding="utf-8")
         source = _root(self.backups, value.get("from"))
+        root_name = value.get("from") or "default"
         try:
             restore_into(source, target)
-        except Exception as exc:
+        except (BackupError, DataDirInUse) as exc:
+            # Only the product's own documented refusals count; a programming error in
+            # the restore path must fail the step, not read as the refusal the case wanted.
             if not expect_refuse:
                 self.log.append(f"restore refused unexpectedly: {type(exc).__name__}")
                 self.steps[index] = False
@@ -488,26 +516,39 @@ class _BackupAttempt:
         self._start_generation()
         self.steps[index] = self._bounded(self._server_answers())
         if self.steps[index]:
-            self._check_restored()
+            self._check_restored(root_name)
 
-    def _check_restored(self) -> None:
-        """The restored copy must hold exactly the obligations the backup held."""
-        attempts = list(self.money_at_backup_attempts)
-        snapshot = self._bounded(_money_snapshot(self.data_dir / "ppma.sqlite", attempts))
-        if self.money_at_backup is not None and snapshot != self.money_at_backup:
-            self.restored_matches = False
-            self.problems.append("the restored copy's budget obligations differ from the backup's")
+    def _check_restored(self, root_name: str) -> None:
+        """The restored copy must hold exactly what the named root's backup held."""
+        attempts_snapshot = self.money_at_backup.get(root_name)
+        if attempts_snapshot is not None:
+            attempts, snapshot = attempts_snapshot
+            seen = self._bounded(
+                _money_snapshot(self.data_dir / "ppma.sqlite", list(attempts), at=self._at)
+            )
+            if seen != snapshot:
+                self.restored_matches = False
+                self.problems.append(
+                    "the restored copy's budget obligations differ from the backup's"
+                )
         self.money_now = self._bounded(
-            _money_snapshot(self.data_dir / "ppma.sqlite", self.money_attempts)
+            _money_snapshot(self.data_dir / "ppma.sqlite", self.money_attempts, at=self._at)
         )
+        domain_snapshot = self.domain_at_backup.get(root_name)
+        if domain_snapshot is not None:
+            seen_domain = self._bounded(_domain_snapshot(self._app()))
+            if seen_domain != domain_snapshot:
+                self.domain_matches = False
+                self.problems.append("the restored copy's domain state differs from the backup's")
 
-    async def _refresh_money(self, *, backup: bool = False) -> None:
+    async def _refresh_money(self, *, backup: bool = False, root: str = "default") -> None:
         if not self.money_attempts or not (self.data_dir / "ppma.sqlite").is_file():
             return
-        self.money_now = await _money_snapshot(self.data_dir / "ppma.sqlite", self.money_attempts)
+        self.money_now = await _money_snapshot(
+            self.data_dir / "ppma.sqlite", self.money_attempts, at=self._at
+        )
         if backup:
-            self.money_at_backup = self.money_now
-            self.money_at_backup_attempts = list(self.money_attempts)
+            self.money_at_backup[root] = (list(self.money_attempts), self.money_now)
 
     async def _do_money(self, value: dict[str, Any]) -> bool:
         expect_refuse = value.get("expect") == "refuse"
@@ -521,7 +562,7 @@ class _BackupAttempt:
                         MONEY_SPACE,
                         MONEY_DISPATCH,
                         attempt,
-                        at=datetime.now(UTC),
+                        at=self._at,
                         daily_ceiling=self.ceilings["daily"],
                         dispatch_ceiling=self.ceilings["dispatch"],
                         amount=value["amount"],
@@ -634,7 +675,10 @@ class _BackupAttempt:
             raise RuntimeError("feed evidence has no list")
         status = await self._status()
         status["money"] = self.money_now
-        status["restored"] = {"balances_match": self.restored_matches}
+        status["restored"] = {
+            "balances_match": self.restored_matches,
+            "domain_match": self.domain_matches,
+        }
         return {"ledger": ledger, "feed": body, "status": status, "flow": None}
 
     def _write_evidence(self, evidence: Mapping[str, Any]) -> None:

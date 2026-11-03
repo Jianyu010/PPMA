@@ -46,6 +46,7 @@ predicates:
   - status: {path: money.attempts.crash_pending, value: pending}
   - status: {path: money.attempts.after_restore, value: pending}
   - status: {path: restored.balances_match, value: true}
+  - status: {path: restored.domain_match, value: true}
   - ledger: {kind: event, type: fake.note, count: "==2"}
   - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6H7}, count: "==1"}
   - status: {path: state, value: idle}

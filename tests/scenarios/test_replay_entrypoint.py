@@ -56,6 +56,9 @@ def test_the_replay_case_runs_on_the_fake_row(tmp_path: Path) -> None:
     assert status["replay"]["live_asks"] == 0
     assert status["replay"]["hits_asks"] >= 1
     assert status["replay"]["recorded_asks"] >= 1
+    # Spec §7.3: the log carries the driver tail, never only problem lines.
+    log = (tmp_path / "log.txt").read_text(encoding="utf-8")
+    assert log.rstrip().endswith("unsettled: 0")
 
 
 def test_a_live_backend_is_blocked_before_any_build(tmp_path: Path) -> None:

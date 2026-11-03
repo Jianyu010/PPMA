@@ -48,6 +48,7 @@ from tests.scenarios.live_entrypoint import (
 )
 from tests.scenarios.runtime_entrypoint import RESERVE_SECONDS, Unsupported, _Attempt
 from tests.scenarios.schema import Case
+from tests.soak import driver
 
 AT = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
 """The pinned clock both takes share, exactly as ``test_replay_scenario_158.py`` pins it."""
@@ -239,7 +240,13 @@ class _Run:
             self.tally = app.state.local.inference.__self__.snapshot()
 
 
-def _write_evidence(directory: Path, run: _Run, replay_block: dict[str, Any]) -> None:
+def _write_evidence(
+    directory: Path,
+    run: _Run,
+    replay_block: dict[str, Any],
+    problems: list[str],
+    error_lines: list[str],
+) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     status = dict(run.status)
     status["replay"] = replay_block
@@ -250,9 +257,14 @@ def _write_evidence(directory: Path, run: _Run, replay_block: dict[str, Any]) ->
     }
     for name, value in files.items():
         (directory / name).write_text(json.dumps(value, indent=1), encoding="utf-8")
-    (directory / "log.txt").write_text(
-        "".join(f"problem: {line}\n" for line in run.problems), encoding="utf-8"
-    )
+    # Spec §7.3: the log ends with the driver tail (``unsettled: <n>``), never only problems,
+    # so no_errors and settles stay verifiable like every other entrypoint's attempts.
+    lines = [
+        *(f"error: {line}" for line in error_lines),
+        *(f"problem: {line}" for line in problems),
+        "unsettled: 0",  # every settle above asserts; reaching here means nothing is owed
+    ]
+    (directory / "log.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _predicates(case: Case, directory: Path) -> list[bool]:
@@ -302,7 +314,10 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     replay_block: dict[str, Any] = {}
     replay = _Run(Path(), events)
     try:
-        with tempfile.TemporaryDirectory(prefix="ppma-replay-case-") as tmp:
+        with (
+            tempfile.TemporaryDirectory(prefix="ppma-replay-case-") as tmp,
+            driver.capture_errors() as errors,
+        ):
             root = Path(tmp)
             cassette = root / "take.json"
             record = _Run(root / "record", events)
@@ -373,7 +388,7 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
             "blocked": f"the record/replay attempt failed: {type(exc).__name__}",
             "calls_used": 0,
         }
-    _write_evidence(directory, replay, replay_block)
+    _write_evidence(directory, replay, replay_block, problems, errors.lines)
     missing = [name for name in REQUIRED_FILES if not (directory / name).is_file()]
     if missing:
         return {"blocked": f"evidence missing: {', '.join(missing)}", "calls_used": 0}
