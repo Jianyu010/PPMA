@@ -305,8 +305,10 @@ def noise_block(rows: Sequence[Mapping[str, object]]) -> ContextBlock:
 def surface_block(
     external: Sequence[Entry], open_work: Mapping[str, Sequence[OpenWorkItem]]
 ) -> ContextBlock:
-    """``SURFACE_EXTERNAL``: the external surface with each entry's open work."""
-    return ContextBlock(label=SURFACE_EXTERNAL, content=render_surface(external, open_work))
+    """``SURFACE_EXTERNAL``: the external surface with pointers to each entry's open work."""
+    return ContextBlock(
+        label=SURFACE_EXTERNAL, content=render_surface(external, open_work, work_answers=False)
+    )
 
 
 def stable_surface_block(
@@ -322,7 +324,9 @@ def stable_surface_block(
     task, so this task's next ask extends the base its last ask built."""
     return ContextBlock(
         label=SURFACE_EXTERNAL,
-        content=layouts.render(space, SURFACE_EXTERNAL, external, open_work, now, task=task),
+        content=layouts.render(
+            space, SURFACE_EXTERNAL, external, open_work, now, task=task, work_answers=False
+        ),
     )
 
 
@@ -347,12 +351,15 @@ def menu_block(
 def details_block(
     entries: Sequence[Entry], open_work: Mapping[str, Sequence[OpenWorkItem]]
 ) -> ContextBlock:
-    """``SURFACE_DETAILS_EXTERNAL``: the entries the Core expanded, in full with their open work.
+    """``SURFACE_DETAILS_EXTERNAL``: the entries the Core expanded, with open-work pointers.
 
     Reuses ``render_surface`` so a detail is exactly what the same entry looked like on a surface
     ask, ``challenged`` marks and all (#1767, handoff §5.2).
     """
-    return ContextBlock(label=SURFACE_DETAILS_EXTERNAL, content=render_surface(entries, open_work))
+    return ContextBlock(
+        label=SURFACE_DETAILS_EXTERNAL,
+        content=render_surface(entries, open_work, work_answers=False),
+    )
 
 
 def woke_by_block(

@@ -171,7 +171,14 @@ class StableSurface:
         """What the last render did: ``APPENDED`` or why it rebased (#1380)."""
         self.last_appended = 0
 
-    def render(self, entries: Sequence[Entry], open_work: Work, now: datetime) -> str:
+    def render(
+        self,
+        entries: Sequence[Entry],
+        open_work: Work,
+        now: datetime,
+        *,
+        work_answers: bool = True,
+    ) -> str:
         """The surface as the model reads it: the base, then what changed since, append-only.
 
         A rebase (first render, idle, or a log that has cost a rebase) returns exactly what
@@ -181,7 +188,10 @@ class StableSurface:
         marks = challenges(ordered)
         current = {
             entry.entry_id: entry_line(
-                entry, open_work.get(entry.entry_id, ()), marks.get(entry.entry_id)
+                entry,
+                open_work.get(entry.entry_id, ()),
+                marks.get(entry.entry_id),
+                work_answers=work_answers,
             )
             for entry in ordered
         }
@@ -359,11 +369,12 @@ class SurfaceLayouts:
         now: datetime,
         *,
         task: str,
+        work_answers: bool = True,
     ) -> str:
         """``StableSurface.render`` of ``(space, label, task)``, told to the observer."""
         self._evict(now)
         layout = self.surface(space, label, task)
-        text = layout.render(entries, open_work, now)
+        text = layout.render(entries, open_work, now, work_answers=work_answers)
         key = (space, label, task)
         if key in self._evicted:
             del self._evicted[key]

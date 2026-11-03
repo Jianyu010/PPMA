@@ -516,8 +516,11 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
   with no outcome, ADR-0011) or `settled`. Except for a plain shown notice (§6.1, #721),
   an answer or silence wakes the Commander with that record in `WOKE_BY`; a plain shown notice
   stays `answered` and appears in `OPEN_WORK` on the next substantive wake instead. Every record
-  not yet settled is in `OPEN_WORK` and in its entries' `open_work`. The decision that saw a
-  finished record (`answered` or `silent`) settles it, unless
+  not yet settled is in `OPEN_WORK` and in its entries' `open_work`. On a Commander surface the
+  entry's item is only a pointer (kind, id, title, status, since); `OPEN_WORK` carries the full
+  record and answer once, so a dispatch about many entries cannot repeat its answer on every line
+  (#2296). The exit check's `ENTRY` still shows the entry's own work with answers. The decision
+  that saw a finished record (`answered` or `silent`) settles it, unless
   work of the decision that issued it is still open, so the answers a held mission waits for
   stay together (§8.6). The skeleton keeps every record for good.
 - **Asked before** (#690): a settled `ui.ask` record keeps its question, and every decide sees

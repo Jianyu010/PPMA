@@ -280,7 +280,7 @@ def _price(entry: Entry, open_work: Sequence[OpenWorkItem]) -> int:
     an entry to pay for them. The estimate rounds up per line, which is conservative: a reading
     prices itself, and it never spends the difference on an entry the wake did not need.
     """
-    return estimate_tokens(entry_line(entry, open_work)) + 1
+    return estimate_tokens(entry_line(entry, open_work, work_answers=False)) + 1
 
 
 def _priority(
