@@ -447,9 +447,14 @@ function createTray() {
           click: updatePpma,
         },
         process.platform === "win32" && {
-          label: process.env.PPMA_AGENT_SANDBOX === "off"
-            ? t("Disable unisolated CLI (restart PPMA)")
-            : t("Allow unisolated CLI for this session…"),
+          // The shell can restart only a backend it started; an attached one outlives the app by
+          // design. Say why the item is disabled, as the Update item above does, instead of naming
+          // an action that cannot take effect (#2292).
+          label: sidecar === null
+            ? t("CLI isolation (quit the attached PPMA first)")
+            : process.env.PPMA_AGENT_SANDBOX === "off"
+              ? t("Disable unisolated CLI (restart PPMA)")
+              : t("Allow unisolated CLI for this session…"),
           enabled: sidecar !== null && !changingCliIsolation && !updating && !moving,
           click: toggleWindowsCliIsolation,
         },
