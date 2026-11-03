@@ -166,7 +166,8 @@ python scripts/ci_regression_metrics.py compare --history exported-metrics \
 python scripts/ci_regression_metrics.py reset --history exported-metrics \
   --run candidate/run.json --expected-sha FULL_40_CHARACTER_SHA \
   --case core-confidence/respond-once --actor maintainer \
-  --reason "runner image and cost model recalibrated"
+  --reason "runner image and cost model recalibrated" \
+  --old-bound 105.0 --new-bound 210.0 --changed-scope "runner-recalibration"
 ```
 
 The eight standard identity dimensions are case ID/hash, platform, backend, agent, model and

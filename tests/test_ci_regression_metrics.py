@@ -1841,6 +1841,259 @@ class TestRegressionMetrics(unittest.TestCase):
         cost_nc = ref["metrics"]["cost_usd"]["noise_calibration"]
         assert cost_nc["relative_mad"] is None or math.isfinite(cost_nc["relative_mad"])
 
+    def test_f18_multi_metric_breach_without_per_metric_approval_blocks(self) -> None:
+        """When multiple metrics breach inherited envelope, unapproved breaches return BLOCKED."""
+        from scripts.ci_regression_metrics import resolve_best_verified_reference
+
+        key = extract(run(1), SHA)[0]["key"]
+        bridges = [
+            {
+                "to_key": key,
+                "inherited_envelope": {
+                    "input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05},
+                    "accuracy_score": {"reference": 0.95, "limit": 0.90, "tolerance": 0.05},
+                },
+                "owner_approval": {
+                    "approved_by": "lead",
+                    "reason": "token expansion for feature",
+                    "old_bound": 105.0,
+                    "replacement_bound": 210.0,
+                    "changed_scope": "model-v2",
+                    "retained_history": True,
+                },
+            }
+        ]
+        cohorts = []
+        for i in range(1, 7):
+            c = extract(run(i, 200), SHA)[0]
+            c["medians"]["accuracy_score"] = 0.80
+            cohorts.append(c)
+
+        ref = resolve_best_verified_reference(None, key, cohorts, bridges=bridges)
+        assert ref["state"] == "BLOCKED"
+        assert ref["reason"] == "inherited_envelope_breached"
+
+    def test_f24_bridge_chain_never_reuses_ancestor_owner_approval(self) -> None:
+        """A->B owner approval cannot be adopted by B->C to approve a breach in stratum C."""
+        from scripts.ci_regression_metrics import resolve_best_verified_reference
+
+        ra = run(1, 100)
+        ka = extract(ra, SHA)[0]["key"]
+        rb = run(2, 104)
+        rb["model"] = "model-b"
+        kb = extract(rb, SHA)[0]["key"]
+        rc = run(3, 108)
+        rc["model"] = "model-c"
+        kc = extract(rc, SHA)[0]["key"]
+
+        bridges = [
+            {
+                "from_key": ka,
+                "to_key": kb,
+                "created_at": "2026-10-01T12:00:00Z",
+                "inherited_envelope": {
+                    "input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05}
+                },
+                "owner_approval": {
+                    "approved_by": "lead",
+                    "reason": "approved for B only",
+                    "old_bound": 105.0,
+                    "replacement_bound": 210.0,
+                    "changed_scope": "model-b",
+                    "retained_history": True,
+                },
+            },
+            {
+                "from_key": kb,
+                "to_key": kc,
+                "created_at": "2026-10-02T12:00:00Z",
+                "inherited_envelope": {
+                    "input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05}
+                },
+                "owner_approval": None,
+            },
+        ]
+        cohorts_c = [extract(run(i, 200), SHA)[0] for i in range(1, 7)]
+        for c in cohorts_c:
+            c["key"] = kc
+
+        ref_c = resolve_best_verified_reference(None, kc, cohorts_c, bridges=bridges)
+        assert ref_c["state"] == "BLOCKED"
+        assert ref_c["reason"] == "inherited_envelope_breached"
+
+    def test_f25_persist_reference_atomic_rollback_guard(self) -> None:
+        """Older revision or worse reference cannot overwrite an existing better reference."""
+        from scripts.ci_regression_metrics import _load_persisted_reference, _persist_reference
+
+        key = extract(run(1), SHA)[0]["key"]
+        ref_dir = self.history / "references"
+        ref_dir.mkdir(parents=True, exist_ok=True)
+
+        payload_good = {
+            "state": "CONFIRMED",
+            "cohort_count": 6,
+            "revision": 2,
+            "metrics": {
+                "input_tokens": {
+                    "reference": 92.0,
+                    "limit": 96.6,
+                    "tolerance": 0.05,
+                    "direction": "lower",
+                    "noise_calibration": {"mad": 1.0},
+                }
+            },
+        }
+        _persist_reference(self.history, key, payload_good)
+
+        payload_stale = {
+            "state": "CONFIRMED",
+            "cohort_count": 6,
+            "revision": 1,
+            "metrics": {
+                "input_tokens": {
+                    "reference": 100.0,
+                    "limit": 105.0,
+                    "tolerance": 0.05,
+                    "direction": "lower",
+                    "noise_calibration": {"mad": 1.0},
+                }
+            },
+        }
+        _persist_reference(self.history, key, payload_stale)
+
+        loaded = _load_persisted_reference(self.history, key)
+        assert loaded is not None
+        assert loaded["revision"] == 2
+        assert loaded["metrics"]["input_tokens"]["reference"] == 92.0
+
+    def test_f26_read_only_history_does_not_crash_comparison(self) -> None:
+        """A read-only history directory where persist raises PermissionError does not crash."""
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+
+        with patch(
+            "scripts.ci_regression_metrics._atomic_report",
+            side_effect=PermissionError("read-only filesystem"),
+        ):
+            cand = run(20, 104)
+            rep = self._compare(cand)
+            assert rep["best_verified"]["state"] == "CONFIRMED"
+            assert rep["metrics"]["input_tokens"]["state"] == "OK"
+
+    def test_f27_non_numeric_bridge_approval_bounds_rejected(self) -> None:
+        """register_bridge rejects non-numeric old_bound/replacement_bound at validation time."""
+        from scripts.ci_regression_metrics import register_bridge
+
+        k1 = extract(run(1), SHA)[0]["key"]
+        r2 = run(2)
+        r2["model"] = "other"
+        k2 = extract(r2, SHA)[0]["key"]
+
+        with pytest.raises(MetricsError, match="invalid old_bound in owner_approval"):
+            register_bridge(
+                self.history,
+                from_key=k1,
+                to_key=k2,
+                inherited_envelope={
+                    "input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05}
+                },
+                retained_workload="core-confidence/respond-once",
+                owner_approval={
+                    "approved_by": "lead",
+                    "reason": "feature expansion",
+                    "old_bound": "not-a-number",
+                    "replacement_bound": 210.0,
+                    "changed_scope": "scope",
+                    "retained_history": True,
+                },
+            )
+
+    def test_f28_signed_growth_negative_bridge_envelope_permitted(self) -> None:
+        """Bridge envelope with negative reference/limit for rss_growth_bytes is accepted."""
+        from scripts.ci_regression_metrics import register_bridge
+
+        k1 = extract(run(1), SHA)[0]["key"]
+        r2 = run(2)
+        r2["model"] = "other"
+        k2 = extract(r2, SHA)[0]["key"]
+
+        name = register_bridge(
+            self.history,
+            from_key=k1,
+            to_key=k2,
+            inherited_envelope={
+                "rss_growth_bytes": {"reference": -1000.0, "limit": -500.0, "tolerance": 0.05}
+            },
+            retained_workload="core-confidence/respond-once",
+        )
+        assert name.endswith(".json")
+
+    def test_f29_higher_is_better_escalates_to_critical_on_severe_regression(self) -> None:
+        """Candidate accuracy score far below envelope floor escalates to CRITICAL."""
+        r20 = run(20)
+        cand = extract(r20, SHA)[0]
+        cand["medians"]["accuracy_score"] = 0.50
+        cand["samples"]["accuracy_score"] = [0.50, 0.50, 0.50]
+        cand["repeat_count"] = 3
+
+        records = [extract(run(i), SHA)[0] for i in range(1, 6)]
+        for rec in records:
+            rec["medians"]["accuracy_score"] = 0.95
+            rec["repeat_count"] = 3
+
+        bridges = [
+            {
+                "to_key": cand["key"],
+                "inherited_envelope": {
+                    "accuracy_score": {"reference": 0.95, "limit": 0.90, "tolerance": 0.05}
+                },
+            }
+        ]
+        rep = _compare_from_snapshot(cand, records, (None, set()), bridges=bridges, history=None)
+        assert rep["metrics"]["accuracy_score"]["state"] == "CRITICAL"
+
+    def test_f30_persisted_reference_tampered_digest_rejected(self) -> None:
+        """Persisted reference with mismatched digest or invalid metrics fails closed."""
+        from scripts.ci_regression_metrics import FORMAT, _load_persisted_reference
+
+        key = extract(run(1), SHA)[0]["key"]
+        ref_dir = self.history / "references"
+        ref_dir.mkdir(parents=True, exist_ok=True)
+        ref_file = ref_dir / f"{_digest(key)}.json"
+        ref_file.write_text(
+            json.dumps(
+                {
+                    "format": FORMAT,
+                    "key": key,
+                    "digest": "bad" * 21 + "b",
+                    "metrics": {
+                        "input_tokens": {
+                            "reference": 100.0,
+                            "limit": 105.0,
+                            "tolerance": 0.05,
+                            "noise_calibration": {"mad": 0.0},
+                        }
+                    },
+                }
+            )
+        )
+        with pytest.raises(MetricsError, match="digest mismatch"):
+            _load_persisted_reference(self.history, key)
+
+    def test_f31_reset_without_optional_keyword_bounds_succeeds(self) -> None:
+        """reset() without optional bounds remains valid for backward compatibility."""
+        candidate = extract(run(1), SHA)[0]
+        marker = reset(
+            self.history,
+            candidate,
+            "reinitialize after verified model upgrade",
+            "maintainer",
+        )
+        assert marker.endswith(".json")
+        data = json.loads((self.history / "resets" / marker).read_text())
+        assert data["actor"] == "maintainer"
+        assert "old_bound" not in data
+
 
 class TestScenarioComparison(unittest.TestCase):
     """Per-scenario trends keep each case's own baseline (#1287).
