@@ -790,11 +790,7 @@ jobs:
                 --out "$RUNNER_TEMP/weekly-fake-env.json" \
                 --github-output "$GITHUB_OUTPUT" || env_drift=true
             if [ -f "$RUNNER_TEMP/weekly-fake-env.json" ]; then
-              digest=$(python3 -c "
-          import json
-          data = json.load(open('$RUNNER_TEMP/weekly-fake-env.json'))
-          print(data.get('environment_digest', 'unverified'))
-          ") || { digest=unverified; env_drift=true; }
+              digest=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("environment_digest") or "unverified")' "$RUNNER_TEMP/weekly-fake-env.json" 2>/dev/null) || { digest=unverified; env_drift=true; }
             else
               env_drift=true
             fi

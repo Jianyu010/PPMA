@@ -1382,11 +1382,7 @@ jobs:
                 --root "$GITHUB_WORKSPACE" \
                 --out "$RUNNER_TEMP/scenarios/env.json" \
                 --github-output "$RUNNER_TEMP/scenarios/env.out" || env_drift=true
-            env_digest=$(python3 -c "
-            import json
-            data = json.load(open('$RUNNER_TEMP/scenarios/env.json'))
-            print(data.get('environment_digest', 'unverified'))
-            " 2>/dev/null || echo "unverified")
+            env_digest=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("environment_digest") or "unverified")' "$RUNNER_TEMP/scenarios/env.json" 2>/dev/null || echo "unverified")
           else
             env_digest="${{ needs.preflight.outputs.env_digest }}"
             env_drift="${{ needs.preflight.outputs.env_drift }}"
