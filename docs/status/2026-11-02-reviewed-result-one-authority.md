@@ -28,8 +28,10 @@
   whose execution is proven over may be resumed or started again, while a pause that never
   proved its stop stays refused. The condition a review records is the one it proves — a
   cancelled run is the stop the Host reconciles it by, a failure is a failure — and it never
-  overwrites an end the record already proved, so a paused task keeps the failure or stop its
-  own evidence recorded. Because a reviewed failure now settles the task's execution as
+  overwrites an end the record already proved, on the accepted path as much as on the refused
+  one: the completion step still decides the lifecycle, but its own condition — `stopped` for a
+  completion, `failed` for an accepted failure — is never written over the evidence. Because a
+  reviewed failure now settles the task's execution as
   `failed`, the workspace sweeps read every ended condition as a finished execution whose
   workspace can go, instead of requiring `stopped`. The parity table drives the settlement
   entry point over the same committed state as the owner and protocol entries.

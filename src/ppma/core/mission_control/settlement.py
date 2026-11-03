@@ -68,15 +68,20 @@ async def settle_result(
     same_epoch = task.owner_epoch == attempt.owner_epoch
     bound = same_epoch and binding is not None and binding.attempt_id == attempt_id
     if bound:
-        # Which pair that leaves is the one lifecycle authority's question, not a second table
-        # here (#1519): the completion step records the ended execution — and settles a committed
-        # pause — and a cycle that does not keep the task then accepts the reviewed outcome.
+        # Which lifecycle that leaves is the one lifecycle authority's question, not a second
+        # table here (#1519): the completion step settles a committed pause, and a cycle that does
+        # not keep the task then accepts the reviewed outcome. The execution condition is not the
+        # step's to choose (#1519 F13): a completion step always reports ``stopped`` and an
+        # accepted failure always ``failed``, so letting either decide would relabel the end the
+        # record already proves — a watch cycle that failed read as a clean stop, a confirmed stop
+        # rewritten as a failure, and a cancelled run, whose disposition is a failure but whose
+        # evidence is a stop. ``ended`` above is the record's own proof or the review's.
         step = next_step(task.lifecycle, task.execution, LifecycleAction.EXECUTION_COMPLETED)
         continuing = task.watch is not None and task.watch.until > now
         if step.accepted and not continuing and execution_ended(step.execution):
             acceptance = (
                 LifecycleAction.DELIVERABLE_ACCEPTED
-                if result.outcome.value == "completed"
+                if result.outcome is DispatchOutcome.COMPLETED
                 else LifecycleAction.FAILURE_ACCEPTED
             )
             accepted = next_step(step.lifecycle, step.execution, acceptance)
@@ -95,8 +100,6 @@ async def settle_result(
         releases = False
         moved = False
         if step.accepted:
-            if step.execution is not None and execution_ended(step.execution):
-                ended = step.execution
             releases = step.release_locks
             terminalized = step.retire_routes
             # The revision is the fence owner controls and decision requests are checked against,

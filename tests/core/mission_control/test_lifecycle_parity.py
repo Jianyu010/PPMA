@@ -589,6 +589,41 @@ SETTLEMENT_ROWS: tuple[SettlementRow, ...] = (
         ExecutionCondition.STOPPED,
         DispatchOutcome.STOPPED,
     ),
+    SettlementRow(
+        "a reviewed failure on a continuing watch keeps the failure the record proved",
+        TaskLifecycle.WAITING,
+        ExecutionCondition.FAILED,
+        True,
+        TaskLifecycle.WAITING,
+        ExecutionCondition.FAILED,
+        DispatchOutcome.FAILED,
+    ),
+    SettlementRow(
+        "a reviewed failure keeps the stop a status line already proved",
+        TaskLifecycle.RUNNING,
+        ExecutionCondition.STOPPED,
+        False,
+        TaskLifecycle.FAILED,
+        ExecutionCondition.STOPPED,
+        DispatchOutcome.FAILED,
+    ),
+    SettlementRow(
+        "a cancelled run settles the stop it proved, not its failure disposition",
+        TaskLifecycle.RUNNING,
+        ExecutionCondition.RUNNING,
+        False,
+        TaskLifecycle.FAILED,
+        ExecutionCondition.STOPPED,
+        DispatchOutcome.STOPPED,
+    ),
+    SettlementRow(
+        "a reviewed deliverable keeps the failure the record already proved",
+        TaskLifecycle.RUNNING,
+        ExecutionCondition.FAILED,
+        False,
+        TaskLifecycle.COMPLETED,
+        ExecutionCondition.FAILED,
+    ),
 )
 
 
