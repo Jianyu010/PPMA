@@ -48,15 +48,17 @@ import json
 import os
 import re
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
-from scripts import ci_cadence, ci_release_evidence, ci_upgrade
+from scripts import ci_cadence, ci_release_checkpoint, ci_release_evidence, ci_upgrade
 from scripts.ci_cadence_refs import read_candidate
 from scripts.ci_gate import API, LABEL, GitHub
 
@@ -364,9 +366,15 @@ class Frozen:
 Evidence = Callable[
     [Frozen],
     tuple[list[dict[str, Any]], dict[str, Any] | None]
-    | tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]]],
+    | tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]]]
+    | tuple[
+        list[dict[str, Any]],
+        dict[str, Any] | None,
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+    ],
 ]
-"""The candidate's matrix rows and manual sign-off: ``ci_cadence.release_evidence``'s input."""
+"""The candidate's matrix rows, manual sign-off and (optionally) the artifact provenance."""
 
 
 def _artifact_bytes(gh: GitHub, url: str) -> bytes:
@@ -396,7 +404,7 @@ def _artifact_bytes(gh: GitHub, url: str) -> bytes:
 
 def collected_evidence(
     frozen: Frozen, *, report_sink: Callable[[Any], None] | None = None
-) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
     """The authenticated evidence that releases ``frozen`` (#1288, #1284).
 
     ``ci_cadence.release_evidence`` accepts only rows authenticated from the Actions API for this
@@ -405,12 +413,16 @@ def collected_evidence(
     reported and judges them with the checked-in matrix; the manifest is read at the frozen SHA,
     never at this run's head. Anything missing, stale or unauthenticated reports no evidence, so
     the release stays BLOCKED -- fail-closed, never a release on partial evidence.
+
+    The fourth element names every artifact whose digest was accepted and the trusted run behind
+    it, which is what the candidate's durable checkpoint manifest pins (#2100).
     """
+    provenance: list[dict[str, Any]] = []
     try:
         gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
         document = Release(gh).file(MATRIX_PATH, frozen.sha)
         if document is None:
-            return [], None, []
+            return [], None, [], []
         listed = gh.pages("/actions/artifacts?per_page=100", key="artifacts")
         rows, signoff = ci_release_evidence.collect(
             frozen_sha=frozen.sha,
@@ -421,6 +433,7 @@ def collected_evidence(
             fetch=lambda url: _artifact_bytes(gh, url),
             run_metadata=lambda run_id: gh.call("GET", f"/actions/runs/{run_id}"),
             report_sink=report_sink,
+            provenance_sink=provenance.append,
         )
         sec = ci_release_evidence.collect_secondary_receipts(
             frozen_sha=frozen.sha,
@@ -428,16 +441,20 @@ def collected_evidence(
             fetch=lambda url: _artifact_bytes(gh, url),
             run_metadata=lambda run_id: gh.call("GET", f"/actions/runs/{run_id}"),
         )
-        return rows, signoff, sec
+        return rows, signoff, sec, provenance
     except (KeyError, OSError, ValueError, urllib.error.URLError):
-        return [], None, []
+        return [], None, [], []
 
 
 def evidence_decision(frozen: Frozen, evidence: Any) -> ci_cadence.Decision:
     """The release-evidence verdict for ``frozen``, for ``prepare`` and for ``publish``."""
-    res = evidence(frozen)
-    rows, signoff = res[0], res[1]
-    secondary = res[2] if len(res) > 2 else None
+    return decision_from(frozen, evidence(frozen))
+
+
+def decision_from(frozen: Frozen, collected: Any) -> ci_cadence.Decision:
+    """The release-evidence verdict for evidence that was already collected."""
+    rows, signoff = collected[0], collected[1]
+    secondary = collected[2] if len(collected) > 2 else None
     return ci_cadence.release_evidence(
         frozen=ci_cadence.Decision(
             "PASS", f"frozen as {frozen.ref}", frozen.sha, CANDIDATE_REF, frozen.digest
@@ -615,10 +632,25 @@ Upgrade = Callable[[str | None, str, str], ci_upgrade.Result]
 
 
 def pr_body(
-    candidate: Candidate, version: str, body: str, upgraded: ci_upgrade.Result, frozen: Frozen
+    candidate: Candidate,
+    version: str,
+    body: str,
+    upgraded: ci_upgrade.Result,
+    frozen: Frozen,
+    checkpoint: Mapping[str, Any] | None = None,
 ) -> str:
     """The release PR's description: what it releases and the evidence."""
     jobs = "\n".join(f"- `{name}`: {conclusion}" for name, conclusion in candidate.jobs)
+    durable = (
+        ""
+        if checkpoint is None
+        else (
+            f"\n\nThe candidate's durable checkpoint manifest is published as "
+            f"`{checkpoint['asset']}` with digest `{checkpoint['manifest_sha256']}`; it verifies "
+            f"offline, months after the artifacts expire: "
+            f"`python -m scripts.ci_checkpoint verify {frozen.ref}`."
+        )
+    )
     return (
         f"Part of {ISSUE}\n\n"
         f"Releases `{TAG_PREFIX}{version}` (ADR-0021 Amendment 4). The head is the candidate "
@@ -627,9 +659,9 @@ def pr_body(
         f"full matrix and the manual sign-off in (ADR-0021 Amendment 16, #1284).\n"
         f"It merges once `merge-gate` is green (tier 1 and a clean review; ADR-0021 Amendment 6), "
         f"and the release job then tags this head. `{LABEL}` keeps it on this candidate; `pr/hold` "
-        f"stops it.\n\n### Evidence\n\nNightly run {candidate.run_url} ({candidate.run_at}), with "
-        f"the soak and the live tests run:\n\n{jobs}\n\n{upgraded.evidence()}\n\n"
-        f"### Changes\n\n{body}"
+        f"stops it.{durable}\n\n### Evidence\n\nNightly run {candidate.run_url} "
+        f"({candidate.run_at}), with the soak and the live tests run:\n\n{jobs}\n\n"
+        f"{upgraded.evidence()}\n\n### Changes\n\n{body}"
     )
 
 
@@ -641,6 +673,7 @@ def prepare(
     dry_run: bool,
     upgrade: Upgrade,
     evidence: Evidence,
+    checkpoint: Callable[..., dict[str, Any]] = ci_release_checkpoint.publish,
 ) -> str:
     """Open or move the release PR when a release is owed; returns what it did."""
     changelog = rel.file("CHANGELOG.md", BASE) or ""
@@ -685,7 +718,8 @@ def prepare(
             "prepare: no frozen candidate for this cycle; "
             f"{'would open' if dry_run else 'opened'} the issue"
         )
-    decision = evidence_decision(frozen, evidence)
+    collected = evidence(frozen)
+    decision = decision_from(frozen, collected)
     print(f"release evidence: {decision.state}: {decision.reason}")
     if decision.state != "PASS" or decision.sha != frozen.sha:
         if not dry_run:
@@ -777,12 +811,43 @@ def prepare(
             title="the candidate failed the upgrade test",
         )
         return f"prepare: {found.sha[:7]} failed the upgrade test from {previous}; opened the issue"
+    # #2100: the candidate's evidence expires with its 30-day artifacts, so the release PR is
+    # opened only beside a durable manifest of what the freeze proved. Publishing one is not a
+    # gate on its own -- `publish` re-verifies it before it tags -- but a candidate whose manifest
+    # cannot be built (no authenticated run, no recorded environment) is not released at all.
+    try:
+        manifest = checkpoint(
+            rel.gh,
+            frozen=frozen,
+            version=version,
+            signoff=collected[1],
+            rows=collected[0],
+            provenance=collected[3] if len(collected) > 3 else [],
+            out=Path(tempfile.gettempdir(), f"{frozen.ref}.json"),
+        )
+    except (ValueError, RuntimeError) as exc:
+        rel.owed_issue(
+            f"A stable release is owed since {day.isoformat()}, and `{frozen.ref}` froze "
+            f"`{frozen.sha[:12]}`, but its durable checkpoint manifest cannot be published: "
+            f"{' '.join(str(exc).split())[:300]}. A release names a candidate whose evidence can "
+            "be re-verified after the artifacts expire (#2100); no release PR is opened and "
+            "nothing is tagged. The release job tries again every day.",
+            title="the candidate has no durable checkpoint manifest",
+        )
+        return (
+            f"prepare: {found.sha[:7]} checkpoint manifest failed: "
+            f"{' '.join(str(exc).split())[:160]}; opened the issue"
+        )
+    print(
+        f"checkpoint manifest: {manifest['asset']} sha256={manifest['manifest_sha256']} "
+        f"({manifest['verdict']})"
+    )
     sha = rel.commit(found.sha, files, f"{title}\n\nThe stable release of {today.isoformat()}.")
     if open_pull is not None and open_pull["head"]["ref"] != branch:
         rel.gh.call("PATCH", f"/pulls/{open_pull['number']}", {"state": "closed"})
         open_pull = None
     rel.point(branch, sha)
-    description = pr_body(found, version, body, upgraded, frozen)
+    description = pr_body(found, version, body, upgraded, frozen, manifest)
     if open_pull is None:
         made = rel.gh.call(
             "POST", "/pulls", {"title": title, "head": branch, "base": BASE, "body": description}
@@ -808,7 +873,13 @@ def release_head(rel: Release, tag: str) -> str | None:
     return None
 
 
-def publish(rel: Release, *, dry_run: bool, evidence: Evidence = collected_evidence) -> str:
+def publish(
+    rel: Release,
+    *,
+    dry_run: bool,
+    evidence: Evidence = collected_evidence,
+    checkpoint: Callable[..., Any] = ci_release_checkpoint.verify,
+) -> str:
     """Tag and release ``main``'s version when it is untagged; returns what it did."""
     pyproject = rel.file("pyproject.toml", BASE) or ""
     version = project_version(pyproject)
@@ -842,6 +913,16 @@ def publish(rel: Release, *, dry_run: bool, evidence: Evidence = collected_evide
     print(f"release evidence: {decision.state}: {decision.reason}")
     if decision.state != "PASS" or decision.sha != frozen.sha:
         raise ValueError(f"{tag} is blocked: release evidence {decision.state}: {decision.reason}")
+    # #2100: a candidate's evidence outlives its artifacts only through its checkpoint manifest.
+    # The tag cannot be taken back, so `prepare` publishes that manifest and this re-verifies it,
+    # offline against the tag's own tree, before anything is tagged: a checkpoint whose evidence
+    # is missing, expired, or was never authenticated is refused here.
+    manifest = checkpoint(rel.gh, tag=frozen.ref)
+    print(f"checkpoint manifest: {manifest.state}: {manifest.reason}")
+    if manifest.state != "VERIFIED":
+        raise ValueError(
+            f"{tag} is blocked: checkpoint {manifest.state}: {manifest.reason} ({frozen.ref})"
+        )
     if dry_run:
         return f"publish: would tag {tag} at {target[:7]}"
     rel.gh.call(

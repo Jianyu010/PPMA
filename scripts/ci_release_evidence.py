@@ -123,24 +123,28 @@ def _trusted_producer(
     is_receipt: bool,
     run_metadata: RunMetadata | None,
     allow_failure: bool = False,
-) -> bool:
-    """An artifact digest is evidence only from an authenticated trusted-main workflow run."""
+) -> Mapping[str, Any] | None:
+    """The authenticated trusted-main run behind an artifact, or ``None``.
+
+    A caller reads only this run's metadata, so an artifact that fails any check has no run to
+    hand back, and its digest never becomes evidence (#2100: the manifest pins the run identity).
+    """
     source = artifact.get("workflow_run")
     if not isinstance(source, Mapping) or run_metadata is None:
-        return False
+        return None
     run_id = source.get("id")
     if type(run_id) is not int:
-        return False
+        return None
     try:
         run = run_metadata(run_id)
     except (OSError, ValueError, urllib.error.URLError):
-        return False
+        return None
     if not isinstance(run, Mapping):
-        return False
+        return None
     repository = run.get("repository")
     head_repository = run.get("head_repository")
     if not isinstance(repository, Mapping) or not isinstance(head_repository, Mapping):
-        return False
+        return None
     if (
         run.get("id") != run_id
         or run.get("head_branch") != "main"
@@ -156,19 +160,21 @@ def _trusted_producer(
         or repository.get("id") != source.get("repository_id")
         or head_repository.get("id") != source.get("head_repository_id")
     ):
-        return False
+        return None
     if is_receipt:
-        return run.get("path") == TRUSTED_NIGHTLY and run.get("event") in {
+        trusted = run.get("path") == TRUSTED_NIGHTLY and run.get("event") in {
             "schedule",
             "workflow_dispatch",
         }
+        return run if trusted else None
     actor = run.get("actor")
-    return (
+    trusted = (
         run.get("path") == TRUSTED_SIGNOFF
         and run.get("event") == "workflow_dispatch"
         and isinstance(actor, Mapping)
         and actor.get("login") == "Jianyu010"
     )
+    return run if trusted else None
 
 
 def collect(
@@ -181,12 +187,18 @@ def collect(
     fetch: Download,
     run_metadata: RunMetadata | None = None,
     report_sink: Callable[[matrix.Report], None] | None = None,
+    provenance_sink: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """Judge a frozen candidate from authenticated artifacts and return the release rows.
 
     ``report_sink`` observes the same checked-in-matrix verdict the rows come from, so the
     release job can publish it as report-only evidence (#1288). A candidate with no
     authenticated document returns before the matrix runs, and the sink is not called.
+
+    ``provenance_sink`` observes every artifact whose digest was accepted, with the trusted run
+    that produced it and whether it was a receipt: the checkpoint manifest pins that run identity,
+    and reads the runner environment its Nightly recorded (#2100). It is called only for accepted
+    artifacts.
     """
     if (
         not matrix.SHA.fullmatch(frozen_sha)
@@ -215,7 +227,8 @@ def collect(
         if not isinstance(url, str) or artifact.get("expired") is True:
             continue
         is_receipt = name.startswith(RECEIPT_PREFIX)
-        if not _trusted_producer(artifact, is_receipt=is_receipt, run_metadata=run_metadata):
+        producer = _trusted_producer(artifact, is_receipt=is_receipt, run_metadata=run_metadata)
+        if producer is None:
             continue
         try:
             payload = fetch(url)
@@ -227,6 +240,16 @@ def collect(
         if not docs:
             continue
         digests.append(str(claimed))
+        if provenance_sink is not None:
+            provenance_sink(
+                {
+                    "name": name,
+                    "run_id": producer.get("id"),
+                    "run_attempt": producer.get("run_attempt"),
+                    "digest": str(claimed),
+                    "receipt": is_receipt,
+                }
+            )
         if is_receipt:
             receipts.extend(bound(docs, sha=frozen_sha, key="tested_sha"))
         else:

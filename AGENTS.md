@@ -436,7 +436,12 @@ restore/rollback and best-verified historical performance bounds. M4 owns mechan
    candidate: it reads only
    that run and attempt's `candidate-inputs-*` receipt, requires all seven pinned inputs, and
    re-authenticates the Nightly before creating `biweekly-candidate-YYYY-MM-DD` once. A Weekly
-   Tuesday, a dispatch and a non-green Nightly write nothing. The release binding is still
+   Tuesday, a dispatch and a non-green Nightly write nothing. The frozen candidate gets the same
+   durable manifest before any release PR names it: `scripts.ci_release prepare` publishes
+   `biweekly-candidate-YYYY-MM-DD.json` (annotation cutoff, authenticated release evidence, the
+   proving Nightly's runner-environment digest) and opens no PR when it cannot, and
+   `scripts.ci_release publish` re-verifies it before it tags, so an expired, missing or
+   unauthenticated checkpoint refuses the stable tag (#2100). The release binding is still
    `#1288`'s, and the report-only `scripts/ci_cadence.py` slice authorizes nothing.
    The two cadences share that one Tuesday lane instead of two: `scripts/ci_cadence_week.py`
    reads the run's own `created_at` (so a delayed start still runs the tier it was scheduled for)

@@ -363,6 +363,30 @@ def test_the_same_matrix_verdict_is_observable_for_report_only_publication() -> 
     assert held[0].payload()["candidate_sha"] == SHA
 
 
+def test_the_accepted_digests_name_the_trusted_run_and_which_are_receipts() -> None:
+    """#2100: the manifest pins a run identity, and only receipts recorded an environment."""
+    held: list[dict[str, Any]] = []
+    evidence, signoff_entry = (
+        archive("e2e-evidence-1288-offline-check-1-1", receipt()),
+        archive(f"manual-signoff-{SHA}-windows", signoff()),
+    )
+    ci_release_evidence.collect(
+        frozen_sha=SHA,
+        frozen_digest=DIGEST,
+        frozen_day=FROZEN_DAY,
+        manifest=manifest(),
+        listed=[evidence[0], signoff_entry[0]],
+        fetch=lambda url: {
+            evidence[0]["archive_download_url"]: evidence[1],
+            signoff_entry[0]["archive_download_url"]: signoff_entry[1],
+        }[url],
+        run_metadata=lambda run_id: trusted_run(run_id, signoff_run=run_id == 43),
+        provenance_sink=held.append,
+    )
+    assert [(source["run_id"], source["receipt"]) for source in held] == [(42, True), (43, False)]
+    assert all(source["digest"].startswith("sha256:") for source in held)
+
+
 def test_the_sink_is_not_called_when_no_document_authenticates() -> None:
     held: list[Any] = []
     assert ci_release_evidence.collect(
