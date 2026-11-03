@@ -790,12 +790,15 @@ jobs:
                 --out "$RUNNER_TEMP/weekly-fake-env.json" \
                 --github-output "$GITHUB_OUTPUT" || env_drift=true
             if [ -f "$RUNNER_TEMP/weekly-fake-env.json" ]; then
-              digest=$(python3 -c "
-          import json
-          data = json.load(open('$RUNNER_TEMP/weekly-fake-env.json'))
-          print(data.get('environment_digest', 'unverified'))
-          ") || { digest=unverified; env_drift=true; }
+              digest=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("environment_digest") or "unverified")' "$RUNNER_TEMP/weekly-fake-env.json" 2>/dev/null) || digest=unverified
             else
+              env_drift=true
+            fi
+            # The `||` above only sees a failed read. A readable file without the key still
+            # prints `unverified` and exits 0, so guard the value itself: an unverified digest
+            # must never reach the receipt without the drift flag.
+            if [ -z "$digest" ] || [ "$digest" = "unverified" ]; then
+              digest=unverified
               env_drift=true
             fi
           fi

@@ -376,17 +376,17 @@ jobs:
               --out "$RUNNER_TEMP/gui-env.json" \
               --github-output "$GITHUB_OUTPUT" || env_drift=true
           if [ -f "$RUNNER_TEMP/gui-env.json" ]; then
-            digest=$(python3 -c "
-            import json
-            try:
-                data = json.load(open('$RUNNER_TEMP/gui-env.json'))
-                print(data.get('environment_digest', 'unverified'))
-            except Exception:
-                print('unverified')
-            ")
+            digest=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("environment_digest") or "unverified")' "$RUNNER_TEMP/gui-env.json" 2>/dev/null) || digest="unverified"
           else
             digest="unverified"
+          fi
+          # An absent key or an unreadable file is not a comparable environment. Say so once here:
+          # `unverified` without `--environment-drift` is the receipt shape this lane must not
+          # produce, and nightly.yml:1399 already treats the same value as drift.
+          if [ -z "$digest" ] || [ "$digest" = "unverified" ]; then
+            digest="unverified"
             env_drift=true
+            echo "::warning::no environment digest in $RUNNER_TEMP/gui-env.json; recording unverified with drift"
           fi
           env_args=(--environment-digest "$digest")
           if [ "$env_drift" = "true" ]; then
