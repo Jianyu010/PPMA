@@ -17,6 +17,9 @@ from typing import Any
 ENGINE_KINDS = frozenset({"openai", "claude-code", "codex", "opencode", "jiuwenswarm", "fake"})
 ENGINE_MOVES = ENGINE_KINDS | {"dead_url", "restore"}
 RESTART_SIGNALS = frozenset({"term", "kill"})
+# Owner flow clearances a case may set (``live_entrypoint``), per ADR-0033 decision 9.
+FLOW_LEVELS = frozenset({"full", "limited", "deny", "ask"})
+SENSITIVITY_LABELS = frozenset({"health", "financial", "personal", "general"})
 # Provider calls a connector's stub upstream may be matched with (``connector_entrypoint``).
 UPSTREAM_METHODS = frozenset({"GET", "POST", "PATCH", "PUT", "DELETE"})
 # Every predicate kind, including the two wrappers; ``schema`` imports this set, so a wrapper
@@ -116,6 +119,15 @@ def validate_step(kind: str, value: Any) -> None:
         # the webhook notification's offline equivalent (#2050).
         if value is not True:
             raise ShapeError("sync must be true")
+    elif kind == "flow":
+        # An owner clearance on one label/target pair (#2042): the step is the owner's
+        # ``PUT /v0/spaces/{space}/flow/clearances/{label}/{target}``, so a case can prove a
+        # held pair stays held, and what a limited or full clearance lets through.
+        step = _mapping("flow", value, {"label", "target", "level"}, set())
+        _choice("flow", "label", step["label"], SENSITIVITY_LABELS)
+        _choice("flow", "level", step["level"], FLOW_LEVELS)
+        if not isinstance(step["target"], str) or not step["target"]:
+            raise ShapeError("flow target must be a nonempty app id")
     elif kind == "wait":
         if value == "settled":
             return

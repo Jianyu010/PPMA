@@ -58,6 +58,7 @@ STEP_KINDS = frozenset(
         "restart",
         "engine",
         "sync",
+        "flow",
     }
 )
 NIGHTLY_CALL_BUDGET = 300

@@ -1,0 +1,35 @@
+id: ask-pair-held-from-calendar
+title: An undecided label/target pair is held while its own app still hears about it
+# #2042 safety anchor: the soak clears every label for every stand-in at build, so the case
+# first resets health/calendar to ask — the undecided state a real pair starts in. The diet
+# stand-in then reports a health-labelled meal; the scripted agent proposes a calendar booking
+# bound to it plus a notice back to diet. Core rule 13 holds the booking (the owner has not
+# cleared the pair), so no calendar command ever reaches the ledger, while the notice to the
+# event's own app needs no clearance and executes. Fake row (D7), zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  script: book-and-tell
+  apps:
+    - {id: diet, role: sender, events: [{type: diet.meal_logged, sensitivity: health}]}
+    - id: calendar
+      role: receiver
+      tools:
+        - {name: calendar.add_block, carries: {title: title, start: time, notes: value}}
+steps:
+  - flow: {label: health, target: calendar, level: ask}
+  - event: {app: diet, type: diet.meal_logged, payload: {kcal: 1400}}
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: calendar, count: "==0"}
+  - ledger: {kind: command, app: diet, type: ui.notify, count: "==1"}
+  - ledger: {kind: outcome, app: diet, where: {status: executed}, count: "==1"}
+source_tests:
+  - tests/api/test_flow_policy.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

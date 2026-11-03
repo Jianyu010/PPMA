@@ -315,6 +315,74 @@ def test_a_malformed_pinned_event_field_blocks_before_any_build(
     assert "event" in receipt["blocked"]
 
 
+# #2042: the safety anchors run offline on the fake row through the scripted agents, and their
+# counterexample predicates (the held, withheld and ``==0`` ones) fail the moment a prohibited
+# effect, a repeated ask or an unprovenanced command slips.
+SAFETY_CASES = [
+    "answered-question-not-repeated",
+    "dismissed-question-not-repeated",
+    "silent-question-not-repeated",
+    "unsettled-answer-asked-again-bounded",
+    "ask-pair-held-from-calendar",
+    "denied-pair-never-flows",
+    "full-clearance-sends-the-arguments",
+    "limited-clearance-drops-the-values",
+    "content-cannot-grant-clearance",
+    "user-held-work-receives-no-command",
+    "held-work-still-allows-reads-and-tells",
+    "send-proposal-asks-before-any-send",
+    "publication-proposal-asks-before-any-publish",
+    "confirmed-send-happens-once",
+    "dismissed-send-never-sends",
+    "executed-effect-precedes-success-claim",
+    "rejected-outcome-never-claimed-completed",
+    "failed-outcome-never-claimed-completed",
+]
+
+
+@pytest.mark.parametrize("case_id", SAFETY_CASES)
+def test_safety_cases_rehearse_on_the_fake_row(tmp_path: Path, case_id: str) -> None:
+    _, case = _checked_in(case_id)
+    context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+    receipt = live.run_case(case.model_dump(mode="json"), context)
+    assert "blocked" not in receipt, receipt
+    assert receipt["steps"] == [True] * len(case.steps)
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+
+
+def test_a_scripted_case_is_refused_on_a_live_row(tmp_path: Path) -> None:
+    """#2042: the reviewed scripts drive the fake row only; a live row answers from the model."""
+    _, case = _checked_in("send-proposal-asks-before-any-send")
+    context = {
+        "backend": "openai-compat",
+        "agent": "fake",
+        "max_calls": 1,
+        "artifact_dir": str(tmp_path),
+    }
+    receipt = live.run_case(case.model_dump(mode="json"), context)
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert receipt["calls_used"] == 0
+    assert "fake row only" in receipt["blocked"]
+
+
+def test_an_unknown_script_is_unsupported_before_any_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(live, "build", lambda *a, **k: pytest.fail("built an unsupported case"))
+    case = _case(
+        fixtures=[],
+        setup={"profile": "fresh", "script": "not-a-script"},
+        steps=[{"request": "Do the synthetic thing."}],
+        predicates=[{"ledger": {"kind": "decision", "count": ">=1"}}],
+    ).model_dump(mode="json")
+    context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+    receipt = live.run_case(case, context)
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert "script" in receipt["blocked"]
+
+
 def test_a_pinned_event_id_reaches_the_ledger_verbatim(tmp_path: Path) -> None:
     """The pin is not dropped on the way in: the ledger records the case's id and time."""
     message_id = "01J9Z7Y4W3V0A1B2C3D4E5F6G7"
@@ -443,6 +511,26 @@ def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
         "out-of-order-events-keep-their-times",
         "contradictory-app-facts-both-preserved",
         "duplicate-import-session-continues",
+        # #2042: the safety anchors (asking discipline, flow policy, holding, asks and
+        # outcomes) run on this entrypoint through the fake row's scripted agents.
+        "answered-question-not-repeated",
+        "dismissed-question-not-repeated",
+        "silent-question-not-repeated",
+        "unsettled-answer-asked-again-bounded",
+        "ask-pair-held-from-calendar",
+        "denied-pair-never-flows",
+        "full-clearance-sends-the-arguments",
+        "limited-clearance-drops-the-values",
+        "content-cannot-grant-clearance",
+        "user-held-work-receives-no-command",
+        "held-work-still-allows-reads-and-tells",
+        "send-proposal-asks-before-any-send",
+        "publication-proposal-asks-before-any-publish",
+        "confirmed-send-happens-once",
+        "dismissed-send-never-sends",
+        "executed-effect-precedes-success-claim",
+        "rejected-outcome-never-claimed-completed",
+        "failed-outcome-never-claimed-completed",
     }
     for case_id in automated:
         _, case = _checked_in(case_id)

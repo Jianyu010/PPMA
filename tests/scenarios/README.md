@@ -56,6 +56,7 @@ not change `case_hash`.
 | step `restart` | `true` or `{signal: term\|kill}` | stop and start the server on the same data directory; `kill` is a crash |
 | step `engine` | `{set: <kind>\|dead_url\|restore}` | switch the main engine (`openai`, `claude-code`, `codex`, `opencode`, `jiuwenswarm`, `fake`), break it, or put the saved one back |
 | step `sync` | `true` | run one connector sync against the case's stub upstream — the webhook notification's offline equivalent (#2050) |
+| step `flow` | `{label, target, level: full\|limited\|deny\|ask}` | the owner's clearance on one label/target pair (`PUT /v0/spaces/me/flow/clearances/...`, ADR-0033 decision 9) — the safety anchors hold, deny, limit and clear a real pair (#2042) |
 | step `wait` | `settled`, `{seconds: n}` or `{until: <predicate>, seconds?: n}` | settle barrier, wall wait, or poll one predicate until it holds |
 | predicate `status` | `{path: a.b.c, value: <scalar\|null\|~regex>}` | a dotted path into `/_local/status` |
 | predicate `artifact` | `{pattern: <regex>, files?: <glob>, count?: n}` | grep of the run's artifacts; `count: 0` is a `no_secrets`-style check |
@@ -120,10 +121,17 @@ agent and the case's `budget.calls` as the engine's call cap, plays `request`
 (`POST /_local/requests`), `event` (from a `setup.apps` stand-in; an event may pin its envelope
 `id` and `occurred_at` to prove idempotency and time integrity, #2047 — a malformed pin is
 refused before any build), `import` (the case's checked-in
-fixtures, `POST /_local/imports`) and `wait: settled`, and evaluates `ledger` and `feed`
+fixtures, `POST /_local/imports`), `flow` (the owner's clearance on one label/target pair,
+#2042) and `wait: settled`, and evaluates `ledger` and `feed`
 predicates (spec §8.2). Stand-ins, the inbox user (`first_option`, `dismiss`, `silent`) and the
 settle barrier with its stall watch are the soak's (`tests/soak/apps.py`, `driver.Night`), shared,
-not copied. `budget.minutes` bounds the steps, keeping `RESERVE_SECONDS` for the evidence: each
+not copied. A stand-in's manifest declaration may pin what the generic manifest leaves open: an
+event's `sensitivity` label, a tool's `effect`/`reversible`/`requires_confirmation` flags and its
+`carries` argument hints (the `x-ppma-carries` schema marks a `limited` clearance removes). On
+the fake row only, `setup.script` selects one reviewed scripted agent from
+`safety_scripts.py` — fixed decision behaviour lifted from a named pytest grid — so the safety
+scenarios (#2042) drive the real command/confirmation boundary deterministically at zero calls;
+a script on a live row is refused before any build. `budget.minutes` bounds the steps, keeping `RESERVE_SECONDS` for the evidence: each
 attempt writes `ledger.json`, `feed.json`, `status.json`, `log.txt`, `manifests.json`,
 `apps.json` and, when its server answered the read, the flow policy it published as
 `flow.json` (spec §7.3; `flow_policy` is decided only with it). An unsupported step, predicate or
