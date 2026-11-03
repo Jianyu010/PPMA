@@ -79,12 +79,14 @@ SETTLED = "settled"
 COSTLY = "costly"
 LONG_LOG = "long_log"
 FLUSH = "flush"
+MODE = "mode"
 """What a render did (#1380): appended to the changes log (``APPENDED``, perhaps nothing, perhaps
 removal markers), or rebased because there was no base (``FIRST``: a new layout or a restart),
 the last render was idle past ``idle_rebase`` (``IDLE``, an evicted layout included), an entry
 that left the surface had carried an answer (``LEFT``), open work a shown line carried settled
 (``SETTLED``), the log and the dead lines had cost one rebase (``COSTLY``), the log outgrew the
-base (``LONG_LOG``) or the dead lines passed ``FLUSH_SHARE`` of it (``FLUSH``, #1387)."""
+base (``LONG_LOG``), the dead lines passed ``FLUSH_SHARE`` of it (``FLUSH``, #1387), or the
+open-work answer mode changed (``MODE``)."""
 
 
 def removal_marker(entry_id: str) -> str:
@@ -165,6 +167,7 @@ class StableSurface:
         self.dead: dict[str, int] = {}
         self.carried = 0
         self.last_render_at: datetime | None = None
+        self.work_answers: bool | None = None
         self.idle_rebase = idle_rebase
         self.price_ratio = price_ratio
         self.last_reason = FIRST
@@ -195,9 +198,16 @@ class StableSurface:
             )
             for entry in ordered
         }
-        work = {entry_id: _work_keys(open_work.get(entry_id, ())) for entry_id in current}
+        work = {
+            entry_id: _work_keys(open_work.get(entry_id, ())) if work_answers else frozenset()
+            for entry_id in current
+        }
+        mode_changed = self.work_answers is not None and self.work_answers != work_answers
+        self.work_answers = work_answers
         if self.last_render_at is None:
             return self._rebase(current, now, work, FIRST)
+        if mode_changed:
+            return self._rebase(current, now, work, MODE)
         if now - self.last_render_at > self.idle_rebase:
             return self._rebase(current, now, work, IDLE)
         uncovered = self._uncovered(current, work)

@@ -8,6 +8,7 @@ much of the surface it shows. The read set counts only what the details block re
 is a pointer with a preview, never evidence of having read the entry (handoff §6.1).
 """
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
@@ -494,7 +495,18 @@ async def test_the_request_carries_the_menu_and_exactly_the_ids_it_expanded() ->
 
 def test_coverage_is_read_from_the_blocks_that_were_rendered() -> None:
     """A read set is built from rendered text, so its two halves cannot describe a third thing."""
-    view = _view([_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))])
+    answered = OpenWorkItem(
+        kind="command",
+        id="c1",
+        title="Book",
+        status="answered",
+        answer={"detail": "reply"},
+        since=at(-1),
+    )
+    view = _view(
+        [_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))],
+        open_work={"named": (answered,)},
+    )
 
     part = _read(view, _wake("named"))
 
@@ -502,7 +514,12 @@ def test_coverage_is_read_from_the_blocks_that_were_rendered() -> None:
     assert part.coverage.format_version == MENU_FORMAT
     assert part.coverage.menu_versions.keys() == {"named", "other"}
     assert part.coverage.full_versions.keys() == {"named"}
-    assert set(part.coverage.full_render_digests) == {"named"}
+    rendered = _details(part)[0]
+    rendered_work = cast(list[dict[str, object]], rendered["open_work"])
+    assert "answer" not in rendered_work[0]
+    canonical = json.dumps(rendered, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+    assert part.coverage.full_render_digests == {"named": digest}
 
 
 def _diet_manifest() -> AppManifest:

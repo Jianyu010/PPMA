@@ -235,7 +235,7 @@ def _expand(
         # A must entry is counted, never dropped, even when it alone is over the budget (A06).
         chosen.append(entry_id)
         cost += price
-    return lookup_entries(chosen, view)
+    return lookup_entries(chosen, view, work_answers=False)
 
 
 def _candidates(

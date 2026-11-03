@@ -204,6 +204,7 @@ def test_a_whole_surface_exit_check_counts_departed_entries_the_layout_carries()
                 {},
                 clock(),
                 task=prompts.EXIT_TASK,
+                work_answers=False,
             )
         gone = secret.model_copy(update={"lifecycle": Lifecycle(state="retired", reason="old")})
         await seed(state, SPACE, [entry_delta(item) for item in (gone, target, *general[1:])])

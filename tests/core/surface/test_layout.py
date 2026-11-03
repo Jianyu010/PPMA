@@ -521,6 +521,52 @@ def test_answerless_open_work_settling_keeps_the_base() -> None:
     assert entry_line(entries["e02"]) in changes
 
 
+def test_pointer_only_open_work_settling_keeps_the_base() -> None:
+    entries = _entries()
+    sides = _sides(entries)[0]
+    answered = OpenWorkItem(
+        kind="command",
+        id="c1",
+        title="Book",
+        status="answered",
+        answer={"secret": "hidden"},
+        since=_at(0),
+    )
+    layout = StableSurface()
+    first = layout.render(sides, {"e02": [answered]}, _at(0), work_answers=False)
+    assert "hidden" not in first
+
+    ended = layout.render(sides, {}, _at(1), work_answers=False)
+
+    base, changes = _changes_of(ended)
+    assert layout.last_reason == APPENDED
+    assert base == first
+    assert entry_line(entries["e02"], work_answers=False) in changes
+
+
+def test_switching_work_answer_mode_rebases_instead_of_mixing_lines() -> None:
+    entries = _entries()
+    sides = _sides(entries)[0]
+    answered = OpenWorkItem(
+        kind="command",
+        id="c1",
+        title="Book",
+        status="answered",
+        answer={"secret": "shown"},
+        since=_at(0),
+    )
+    layout = StableSurface()
+    layout.render(sides, {"e02": [answered]}, _at(0))
+
+    pointers = layout.render(sides, {"e02": [answered]}, _at(1), work_answers=False)
+
+    assert pointers == render_surface(sides, {"e02": [answered]}, work_answers=False)
+    assert "shown" not in pointers
+    answers = layout.render(sides, {"e02": [answered]}, _at(2))
+    assert answers == render_surface(sides, {"e02": [answered]})
+    assert "shown" in answers
+
+
 def test_the_registry_drops_idle_layouts_and_keeps_a_cap() -> None:
     # #1056 F10: an idle layout would rebase anyway, so dropping it costs nothing; a cap bounds
     # the rest, least recently rendered first.

@@ -27,6 +27,7 @@ def lookup_entries(
     view: EntryView,
     *,
     expected_versions: Mapping[str, int] | None = None,
+    work_answers: bool = True,
 ) -> DetailsBundle:
     """The entries ``entry_ids`` name, in that order, deduplicated, with what became of the rest.
 
@@ -61,17 +62,20 @@ def lookup_entries(
         missing=tuple(missing),
         not_allowed=tuple(not_allowed),
         stale=tuple(stale),
-        render_digests={entry.entry_id: render_digest(entry, view) for entry in entries},
+        render_digests={
+            entry.entry_id: render_digest(entry, view, work_answers=work_answers)
+            for entry in entries
+        },
     )
 
 
-def render_digest(entry: Entry, view: EntryView) -> str:
+def render_digest(entry: Entry, view: EntryView, *, work_answers: bool = True) -> str:
     """A digest of exactly the text this entry renders as in this view (#1767 §6.1).
 
     The same canonical form the rest of the Core digests values with (``sort_keys``, no spaces,
     UTF-8), so the digest is the text and not the object: a read set that records it can compare a
     later render against it without storing the text twice.
     """
-    rendered = render_entry(entry, view.open_work_of(entry.entry_id))
+    rendered = render_entry(entry, view.open_work_of(entry.entry_id), work_answers=work_answers)
     canonical = json.dumps(rendered, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
