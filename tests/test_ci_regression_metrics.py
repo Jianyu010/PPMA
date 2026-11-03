@@ -1383,6 +1383,7 @@ class TestRegressionMetrics(unittest.TestCase):
             "run_id": 5678,
             "attempt": 1,
             "sha": SHA,
+            "measurement_source": "synthetic-provider",
         }
         with pytest.raises(MetricsError, match="explicit source_metadata"):
             export_confirmed_reference(self.history, ["core-confidence/respond-once"])
@@ -1589,6 +1590,256 @@ class TestRegressionMetrics(unittest.TestCase):
         assert "## core-confidence — BLOCKED" in md
         assert "SCENARIO BLOCKED: an inherited performance envelope was breached" in md
         assert "No metric breached the advisory bar." not in md
+
+    def test_f15_reference_persisted_and_prevents_rebootstrap_on_pruned_history(self) -> None:
+        """Best reference is persisted; pruning earlier records retains baseline and fails 109."""
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        cand_104 = run(20, 104)
+        rep1 = self._compare(cand_104)
+        assert rep1["best_verified"]["state"] == "CONFIRMED"
+        assert rep1["best_verified"]["metrics"]["input_tokens"]["reference"] == 100.0
+        assert rep1["metrics"]["input_tokens"]["state"] == "OK"
+
+        ref_files = list((self.history / "references").glob("*.json"))
+        assert len(ref_files) == 1
+
+        records_dir = self.history / "records"
+        for rf in list(records_dir.glob("*.json")):
+            data = json.loads(rf.read_text())
+            rec = data.get("record", data)
+            if rec.get("run_id") in ("run-1", "run-2", "run-3", "run-4"):
+                rf.unlink()
+
+        self._ingest(run(7, 104))
+        self._ingest(run(8, 104))
+        self._ingest(run(9, 104))
+
+        cand_109 = run(21, 109)
+        rep_109 = self._compare(cand_109)
+        assert rep_109["best_verified"]["metrics"]["input_tokens"]["reference"] == 100.0
+        assert rep_109["metrics"]["input_tokens"]["state"] == "WARN"
+
+    def test_f16_bootstrap_anchored_does_not_slide_into_regressed_baseline(self) -> None:
+        """Bootstrap anchors to earliest cohorts; subsequent regressed cohorts fail confirmation."""
+        for i in range(1, 6):
+            self._ingest(run(i, 100))
+        for i in range(6, 10):
+            self._ingest(run(i, 160))
+
+        cand = run(20, 160)
+        rep = self._compare(cand)
+        assert rep["best_verified"]["state"] != "CONFIRMED"
+        assert rep["state"] == "NO_BASELINE"
+
+    def test_f17_successive_bridges_inherit_prior_stratum_envelope_and_prevent_drift(self) -> None:
+        """Successive bridge B->C must inherit envelope from A->B, rejecting 100->104->108 creep."""
+        from scripts.ci_regression_metrics import register_bridge
+
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        cand_a = extract(run(1, 100), SHA)[0]
+
+        rb = run(2, 104)
+        rb["model"] = "model-b"
+        cand_b = extract(rb, SHA)[0]
+
+        rc = run(3, 108)
+        rc["model"] = "model-c"
+        cand_c = extract(rc, SHA)[0]
+
+        register_bridge(
+            self.history,
+            from_key=cand_a["key"],
+            to_key=cand_b["key"],
+            inherited_envelope={
+                "input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05}
+            },
+            retained_workload="core-confidence/respond-once",
+        )
+
+        with pytest.raises(MetricsError, match="relaxes inherited limit"):
+            register_bridge(
+                self.history,
+                from_key=cand_b["key"],
+                to_key=cand_c["key"],
+                inherited_envelope={
+                    "input_tokens": {"reference": 104.0, "limit": 109.0, "tolerance": 0.05}
+                },
+                retained_workload="core-confidence/respond-once",
+            )
+
+    def test_f18_owner_approval_applies_only_to_breached_metric(self) -> None:
+        """Owner approval applies replacement_bound without corrupting accuracy floor."""
+        from scripts.ci_regression_metrics import resolve_best_verified_reference
+
+        key = extract(run(1), SHA)[0]["key"]
+        bridges = [
+            {
+                "to_key": key,
+                "inherited_envelope": {
+                    "input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05},
+                    "accuracy_score": {"reference": 0.95, "limit": 0.90, "tolerance": 0.05},
+                },
+                "owner_approval": {
+                    "approved_by": "lead",
+                    "reason": "token expansion for feature",
+                    "old_bound": 105.0,
+                    "replacement_bound": 210.0,
+                    "changed_scope": "model-v2",
+                    "retained_history": True,
+                },
+            }
+        ]
+        cohorts = []
+        for i in range(1, 7):
+            c = extract(run(i, 200), SHA)[0]
+            c["medians"]["accuracy_score"] = 0.95
+            cohorts.append(c)
+
+        ref = resolve_best_verified_reference(None, key, cohorts, bridges=bridges)
+        assert ref["state"] == "CONFIRMED"
+        assert ref["metrics"]["input_tokens"]["limit"] == 210.0
+        assert ref["metrics"]["accuracy_score"]["limit"] < 1.0
+
+    def test_f19_register_bridge_validates_envelope_schema_at_write_time(self) -> None:
+        """register_bridge rejects malformed metric spec before writing."""
+        from scripts.ci_regression_metrics import register_bridge
+
+        k1 = extract(run(1), SHA)[0]["key"]
+        r2 = run(2)
+        r2["model"] = "other"
+        k2 = extract(r2, SHA)[0]["key"]
+
+        with pytest.raises(MetricsError, match="corrupt bridge evidence: invalid reference"):
+            register_bridge(
+                self.history,
+                from_key=k1,
+                to_key=k2,
+                inherited_envelope={"input_tokens": {"limit": 105.0}},
+                retained_workload="core-confidence/respond-once",
+            )
+        with pytest.raises(MetricsError, match="corrupt bridge evidence: invalid tolerance"):
+            register_bridge(
+                self.history,
+                from_key=k1,
+                to_key=k2,
+                inherited_envelope={
+                    "input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 1.5}
+                },
+                retained_workload="core-confidence/respond-once",
+            )
+
+    def test_f21_bridge_cli_missing_file_or_malformed_json_raises_metrics_error(self) -> None:
+        """CLI bridge action catches malformed JSON or missing envelope file as MetricsError."""
+        import io
+        from contextlib import redirect_stderr
+
+        from scripts.ci_regression_metrics import main
+
+        run_a = self.path / "run_a.json"
+        run_a.write_text(json.dumps(run(1, 100)))
+        run_b = self.path / "run_b.json"
+        rb = run(2, 102)
+        rb["model"] = "model-b"
+        run_b.write_text(json.dumps(rb))
+
+        err_buf = io.StringIO()
+        with redirect_stderr(err_buf):
+            ret1 = main(
+                [
+                    "bridge",
+                    "--history",
+                    str(self.history),
+                    "--from-run",
+                    str(run_a),
+                    "--run",
+                    str(run_b),
+                    "--expected-sha",
+                    SHA,
+                    "--retained-workload",
+                    "core-confidence/respond-once",
+                    "--inherited-envelope",
+                    str(self.path / "nonexistent.json"),
+                    "--actor",
+                    "maintainer",
+                    "--reason",
+                    "hardware change",
+                ]
+            )
+        assert ret1 == 2
+        assert "envelope file not found" in err_buf.getvalue()
+
+        err_buf2 = io.StringIO()
+        with redirect_stderr(err_buf2):
+            ret2 = main(
+                [
+                    "bridge",
+                    "--history",
+                    str(self.history),
+                    "--from-run",
+                    str(run_a),
+                    "--run",
+                    str(run_b),
+                    "--expected-sha",
+                    SHA,
+                    "--retained-workload",
+                    "core-confidence/respond-once",
+                    "--inherited-envelope",
+                    "{not valid json",
+                    "--actor",
+                    "maintainer",
+                    "--reason",
+                    "hardware change",
+                ]
+            )
+        assert ret2 == 2
+        assert "invalid JSON envelope" in err_buf2.getvalue()
+
+    def test_f22_signed_growth_metric_records_confirmed_improvement(self) -> None:
+        """rss_growth_bytes records confirmed improvement when two cohorts show lower growth."""
+        for i in range(1, 7):
+            r = run(i)
+            for a in r["scenarios"][0]["cases"][0]["attempts"]:
+                a["metrics"]["rss_growth_bytes"] = 1000.0
+            self._ingest(r)
+
+        initial = self._compare(run(20))["best_verified"]["metrics"]["rss_growth_bytes"]
+        assert initial["reference"] == 1000.0
+
+        r7 = run(7)
+        for a in r7["scenarios"][0]["cases"][0]["attempts"]:
+            a["metrics"]["rss_growth_bytes"] = 500.0
+        self._ingest(r7)
+        assert (
+            self._compare(run(20))["best_verified"]["metrics"]["rss_growth_bytes"]["reference"]
+            == 1000.0
+        )
+
+        r8 = run(8)
+        for a in r8["scenarios"][0]["cases"][0]["attempts"]:
+            a["metrics"]["rss_growth_bytes"] = 520.0
+        self._ingest(r8)
+
+        updated = self._compare(run(20))["best_verified"]["metrics"]["rss_growth_bytes"]
+        assert updated["reference"] == 520.0
+
+    def test_f23_non_finite_relative_mad_handled_gracefully(self) -> None:
+        """Extreme historical values that would overflow relative_mad do not crash."""
+        import math
+
+        from scripts.ci_regression_metrics import resolve_best_verified_reference
+
+        key = extract(run(1), SHA)[0]["key"]
+        cohorts = []
+        for i in range(1, 6):
+            c = extract(run(i, 100), SHA)[0]
+            c["medians"]["cost_usd"] = 1e-300 if i <= 3 else 1e308
+            cohorts.append(c)
+
+        ref = resolve_best_verified_reference(None, key, cohorts)
+        cost_nc = ref["metrics"]["cost_usd"]["noise_calibration"]
+        assert cost_nc["relative_mad"] is None or math.isfinite(cost_nc["relative_mad"])
 
 
 class TestScenarioComparison(unittest.TestCase):

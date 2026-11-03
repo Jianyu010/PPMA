@@ -274,14 +274,16 @@ def assess_complete_cadence(
             for name, bar in required_metrics.items():
                 if not isinstance(bar, Mapping) or name not in metrics or name not in baselines:
                     raise ValueError("missing_metric")
-                current, baseline = _number(metrics[name]), _number(baselines[name])
+                direction = bar.get("direction")
+                is_signed = direction == "signed_growth" or name == "rss_growth_bytes"
+                current = _number(metrics[name], nonnegative=not is_signed)
+                baseline = _number(baselines[name], nonnegative=not is_signed)
                 tolerance = (
                     _number(bar.get("tolerance")) if bar.get("tolerance") is not None else 0.05
                 )
-                direction = bar.get("direction")
                 # Signed references require calibrated absolute growth bounds (#2053).
                 # Check signed_growth before baseline == 0 because a signed baseline can be zero.
-                if direction == "signed_growth" or name == "rss_growth_bytes":
+                if is_signed:
                     growth_val = (
                         bar.get("growth_limit")
                         if bar.get("growth_limit") is not None

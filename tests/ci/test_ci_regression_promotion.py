@@ -340,6 +340,18 @@ def test_zero_reference_for_signed_growth_uses_growth_limit_not_zero_allowance()
     assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
 
 
+def test_negative_signed_growth_baseline_is_permitted() -> None:
+    required, measurement, reference = fixture()
+    reference["cases"][CASE]["metrics"]["rss_growth_bytes"] = -500
+    required[CASE]["metrics"]["rss_growth_bytes"] = {
+        "direction": "signed_growth",
+        "growth_limit": 50000,
+    }
+    measurement["cases"][CASE]["metrics"]["rss_growth_bytes"] = -200
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+
+
 def test_metric_projection_cannot_disagree_with_physical_cost() -> None:
     required, measurement, reference = fixture()
     measurement["cases"][CASE]["metrics"]["cost_usd"] = 1.0

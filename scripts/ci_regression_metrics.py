@@ -807,6 +807,40 @@ def reset(
         return name
 
 
+def _validate_bridge_envelope_and_approval(
+    inherited_envelope: dict[str, Any],
+    owner_approval: dict[str, Any] | None,
+) -> None:
+    if not isinstance(inherited_envelope, dict) or not inherited_envelope:
+        raise MetricsError("corrupt bridge evidence: missing inherited_envelope")
+    for m_name, m_spec in inherited_envelope.items():
+        if not isinstance(m_spec, dict):
+            raise MetricsError(f"corrupt bridge spec for {m_name}")
+        limit = m_spec.get("limit")
+        if not isinstance(limit, (int, float)) or not math.isfinite(limit) or limit < 0:
+            raise MetricsError(f"corrupt bridge evidence: invalid limit for {m_name}")
+        ref = m_spec.get("reference")
+        if not isinstance(ref, (int, float)) or not math.isfinite(ref) or ref < 0:
+            raise MetricsError(f"corrupt bridge evidence: invalid reference for {m_name}")
+        tol = m_spec.get("tolerance")
+        if not isinstance(tol, (int, float)) or not math.isfinite(tol) or not (0 <= tol <= 1.0):
+            raise MetricsError(f"corrupt bridge evidence: invalid tolerance for {m_name}")
+    if owner_approval is not None:
+        if not isinstance(owner_approval, dict):
+            raise MetricsError("corrupt bridge evidence: invalid owner_approval")
+        for req in (
+            "approved_by",
+            "reason",
+            "old_bound",
+            "replacement_bound",
+            "changed_scope",
+            "retained_history",
+        ):
+            val = owner_approval.get(req)
+            if val is None or val == "":
+                raise MetricsError(f"corrupt bridge evidence: missing {req} in owner_approval")
+
+
 def register_bridge(
     history: Path,
     *,
@@ -823,22 +857,31 @@ def register_bridge(
             raise MetricsError("invalid stratum keys for bridge")
         if not isinstance(retained_workload, str) or not retained_workload:
             raise MetricsError("bridge requires an explicit retained workload case_id")
-        if not isinstance(inherited_envelope, dict) or not inherited_envelope:
-            raise MetricsError("bridge requires an inherited performance envelope")
-        if owner_approval is not None:
-            if not isinstance(owner_approval, dict):
-                raise MetricsError("invalid owner approval payload")
-            for req in (
-                "approved_by",
-                "reason",
-                "old_bound",
-                "replacement_bound",
-                "changed_scope",
-                "retained_history",
-            ):
-                val = owner_approval.get(req)
-                if val is None or val == "":
-                    raise MetricsError(f"owner approval missing required field: {req}")
+        _validate_bridge_envelope_and_approval(inherited_envelope, owner_approval)
+
+        # Successive bridges must inherit prior stratum envelopes (F17)
+        existing = _load_bridges(history)
+        prior_bridges = [b for b in existing if b.get("to_key") == from_key]
+        if prior_bridges:
+            prior_bridge = prior_bridges[0]
+            prior_env = prior_bridge.get("inherited_envelope", {})
+            for m_name, p_spec in prior_env.items():
+                if m_name in inherited_envelope:
+                    supp_lim = float(inherited_envelope[m_name]["limit"])
+                    prior_lim = float(p_spec["limit"])
+                    if m_name == "accuracy_score":
+                        if supp_lim < prior_lim - 1e-12 and not owner_approval:
+                            raise MetricsError(
+                                f"supplied envelope for {m_name} relaxes inherited limit "
+                                f"({supp_lim} < {prior_lim}) without owner approval"
+                            )
+                    else:
+                        if supp_lim > prior_lim + 1e-12 and not owner_approval:
+                            raise MetricsError(
+                                f"supplied envelope for {m_name} relaxes inherited limit "
+                                f"({supp_lim} > {prior_lim}) without owner approval"
+                            )
+
         bridge_data = {
             "format": FORMAT,
             "from_key": from_key,
@@ -871,38 +914,49 @@ def _load_bridges(history: Path) -> list[dict[str, Any]]:
             raise MetricsError("corrupt bridge evidence: invalid stratum keys")
         if not isinstance(data.get("retained_workload"), str) or not data["retained_workload"]:
             raise MetricsError("corrupt bridge evidence: missing retained_workload")
-        env = data.get("inherited_envelope")
-        if not isinstance(env, dict) or not env:
-            raise MetricsError("corrupt bridge evidence: missing inherited_envelope")
-        for m_name, m_spec in env.items():
-            if not isinstance(m_spec, dict):
-                raise MetricsError(f"corrupt bridge spec for {m_name}")
-            limit = m_spec.get("limit")
-            if not isinstance(limit, (int, float)) or not math.isfinite(limit) or limit < 0:
-                raise MetricsError(f"corrupt bridge evidence: invalid limit for {m_name}")
-            ref = m_spec.get("reference")
-            if not isinstance(ref, (int, float)) or not math.isfinite(ref) or ref < 0:
-                raise MetricsError(f"corrupt bridge evidence: invalid reference for {m_name}")
-            tol = m_spec.get("tolerance")
-            if not isinstance(tol, (int, float)) or not math.isfinite(tol) or not (0 <= tol <= 1.0):
-                raise MetricsError(f"corrupt bridge evidence: invalid tolerance for {m_name}")
-        owner_app = data.get("owner_approval")
-        if owner_app is not None:
-            if not isinstance(owner_app, dict):
-                raise MetricsError("corrupt bridge evidence: invalid owner_approval")
-            for req in (
-                "approved_by",
-                "reason",
-                "old_bound",
-                "replacement_bound",
-                "changed_scope",
-                "retained_history",
-            ):
-                val = owner_app.get(req)
-                if val is None or val == "":
-                    raise MetricsError(f"corrupt bridge evidence: missing {req} in owner_approval")
+        expected_name = f"{_digest(data['to_key'])}-{_digest(data)}.json"
+        if path.name != expected_name:
+            raise MetricsError(f"tampered or mismatched bridge filename: {path.name}")
+        _validate_bridge_envelope_and_approval(
+            data.get("inherited_envelope", {}), data.get("owner_approval")
+        )
         bridges.append(data)
     return bridges
+
+
+def _load_persisted_reference(history: Path | None, key: dict[str, Any]) -> dict[str, Any] | None:
+    if history is None:
+        return None
+    ref_file = history / "references" / f"{_digest(key)}.json"
+    if not ref_file.is_file():
+        return None
+    _reject_unsafe_history_paths(history)
+    data = _read_json(ref_file)
+    if (
+        not isinstance(data, dict)
+        or data.get("format") != FORMAT
+        or data.get("key") != key
+        or not isinstance(data.get("metrics"), dict)
+    ):
+        raise MetricsError("corrupt persisted reference")
+    return data
+
+
+def _persist_reference(history: Path | None, key: dict[str, Any], payload: dict[str, Any]) -> None:
+    if history is None:
+        return
+    _reject_unsafe_history_paths(history)
+    ref_dir = history / "references"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    ref_file = ref_dir / f"{_digest(key)}.json"
+    data = {
+        "format": FORMAT,
+        "key": key,
+        **payload,
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+    with _history_lock(history):
+        _atomic_report(ref_file, data)
 
 
 def resolve_best_verified_reference(
@@ -918,91 +972,82 @@ def resolve_best_verified_reference(
     all_bridges = (
         bridges if bridges is not None else (_load_bridges(history) if history is not None else [])
     )
-    matching_bridges = [b for b in all_bridges if b.get("to_key") == key]
-    if matching_bridges:
-        sorted_bridges = sorted(
-            matching_bridges, key=lambda b: str(b.get("created_at", "")), reverse=True
-        )
-        bridge = sorted_bridges[0]
-        inherited_envelope = bridge.get("inherited_envelope", {})
-        owner_approval = bridge.get("owner_approval")
+    # Trace the full bridge chain into `key` backwards to inherit prior strata envelopes (F17)
+    cur_stratum: dict[str, Any] | None = key
+    visited_strata: set[str] = set()
+    while cur_stratum is not None:
+        k_str = json.dumps(cur_stratum, sort_keys=True)
+        if k_str in visited_strata:
+            break
+        visited_strata.add(k_str)
+        matching = [b for b in all_bridges if b.get("to_key") == cur_stratum]
+        if not matching:
+            break
+        sorted_matching = sorted(matching, key=lambda b: str(b.get("created_at", "")), reverse=True)
+        b = sorted_matching[0]
+        b_env = b.get("inherited_envelope", {})
+        for m_name, m_spec in b_env.items():
+            if m_name not in inherited_envelope:
+                inherited_envelope[m_name] = dict(m_spec)
+            else:
+                cur_lim = float(inherited_envelope[m_name]["limit"])
+                new_lim = float(m_spec["limit"])
+                if m_name == "accuracy_score":
+                    inherited_envelope[m_name]["limit"] = max(cur_lim, new_lim)
+                else:
+                    inherited_envelope[m_name]["limit"] = min(cur_lim, new_lim)
+        if owner_approval is None and b.get("owner_approval"):
+            owner_approval = b["owner_approval"]
+        cur_stratum = b.get("from_key")
+        if not cur_stratum or not isinstance(cur_stratum, dict):
+            break
+
+    # Check for persisted reference under history/references (F15)
+    persisted_ref: dict[str, Any] | None = None
+    if history is not None:
+        cutoff, _ = _reset_cutoff(history, key)
+        loaded_ref = _load_persisted_reference(history, key)
+        if loaded_ref is not None:
+            ref_stamp_str = loaded_ref.get("updated_at") or loaded_ref.get("created_at")
+            if cutoff is None or (ref_stamp_str and _timestamp(ref_stamp_str) > cutoff):
+                persisted_ref = loaded_ref
 
     n = len(eligible_cohorts)
-    if n < 5:
-        return {
-            "state": "NO_BASELINE",
-            "cohort_count": n,
-            "reference": None,
-            "revisions": [],
-            "metrics": {},
-        }
-
-    provisional_metrics: dict[str, Any] = {}
-    for name in METRICS:
-        values = [
-            c["medians"].get(name)
-            for c in eligible_cohorts[:5]
-            if c["medians"].get(name) is not None
-        ]
-        if len(values) < 5:
-            continue
-        numeric = [float(v) for v in values]
-        middle = _finite_median(numeric)
-        spread = _variability(numeric)
-        mad = float(spread["mad"])
-        relative_mad = None if middle == 0 else 100 * mad / abs(middle)
-        threshold = 5.0
-        if name in LATENCY_METRICS and relative_mad is not None and relative_mad > 5:
-            threshold = max(5.0, _finite_computed(3 * relative_mad))
-        allowance = threshold / 100.0
-        if name == "accuracy_score":
-            direction = "higher"
-        elif name == "rss_growth_bytes":
-            direction = "signed_growth"
+    if persisted_ref is not None and persisted_ref.get("state") == "CONFIRMED":
+        confirmed_metrics = {k: dict(v) for k, v in persisted_ref["metrics"].items()}
+        revisions = list(persisted_ref.get("revisions", []))
+        last_conf = revisions[-1].get("confirmation_cohort") if revisions else None
+        start_idx = n
+        if last_conf:
+            for idx, c in enumerate(eligible_cohorts):
+                if c.get("run_id") == last_conf.get("run_id") and c.get("sha") == last_conf.get(
+                    "sha"
+                ):
+                    start_idx = idx + 1
+                    break
+            else:
+                last_time = _timestamp(last_conf.get("finished_at"))
+                for idx, c in enumerate(eligible_cohorts):
+                    if _timestamp(c.get("finished_at")) > last_time:
+                        start_idx = idx
+                        break
         else:
-            direction = "lower"
-        if direction == "lower":
-            limit = _finite_computed(middle * (1 + allowance)) if middle > 0 else 0.0
-        elif direction == "higher":
-            limit = _finite_computed(middle * (1 - allowance))
-        else:  # signed_growth
-            limit = _finite_computed(middle + 3 * mad)
-        provisional_metrics[name] = {
-            "reference": middle,
-            "tolerance": allowance,
-            "limit": limit,
-            "direction": direction,
-            "zero_allowance": 0.0 if middle == 0 else None,
-            "growth_limit": 3 * mad if direction == "signed_growth" else None,
-            "noise_calibration": {
-                "mad": mad,
-                "relative_mad": relative_mad,
-                "variability_allowance": allowance,
-                "tuned_threshold": threshold,
-            },
-        }
+            start_idx = 0
+    else:
+        if n < 5:
+            return {
+                "state": "NO_BASELINE",
+                "cohort_count": n,
+                "reference": None,
+                "revisions": [],
+                "metrics": {},
+            }
 
-    if n == 5:
-        return {
-            "state": "PROVISIONAL",
-            "cohort_count": 5,
-            "revisions": [],
-            "metrics": provisional_metrics,
-            "inherited_envelope": inherited_envelope or None,
-            "owner_approval": owner_approval,
-        }
-
-    # At least 6 cohorts: evaluate confirmation using sliding 5+1 window
-    confirmed_metrics: dict[str, Any] = {}
-    confirmed_start = -1
-    revisions: list[dict[str, Any]] = []
-
-    for start in range(0, n - 5):
-        cand_provisional: dict[str, Any] = {}
+        provisional_metrics: dict[str, Any] = {}
         for name in METRICS:
             values = [
                 c["medians"].get(name)
-                for c in eligible_cohorts[start : start + 5]
+                for c in eligible_cohorts[:5]
                 if c["medians"].get(name) is not None
             ]
             if len(values) < 5:
@@ -1011,7 +1056,13 @@ def resolve_best_verified_reference(
             middle = _finite_median(numeric)
             spread = _variability(numeric)
             mad = float(spread["mad"])
-            relative_mad = None if middle == 0 else 100 * mad / abs(middle)
+            if middle == 0:
+                relative_mad = None
+            else:
+                try:
+                    relative_mad = _finite_computed(100 * mad / abs(middle))
+                except (OverflowError, ValueError, MetricsError):
+                    relative_mad = None
             threshold = 5.0
             if name in LATENCY_METRICS and relative_mad is not None and relative_mad > 5:
                 threshold = max(5.0, _finite_computed(3 * relative_mad))
@@ -1028,12 +1079,12 @@ def resolve_best_verified_reference(
                 limit = _finite_computed(middle * (1 - allowance))
             else:  # signed_growth
                 limit = _finite_computed(middle + 3 * mad)
-            cand_provisional[name] = {
+            provisional_metrics[name] = {
                 "reference": middle,
                 "tolerance": allowance,
                 "limit": limit,
                 "direction": direction,
-                "zero_allowance": None,
+                "zero_allowance": 0.0 if middle == 0 else None,
                 "growth_limit": 3 * mad if direction == "signed_growth" else None,
                 "noise_calibration": {
                     "mad": mad,
@@ -1043,15 +1094,26 @@ def resolve_best_verified_reference(
                 },
             }
 
-        c6 = eligible_cohorts[start + 5]
-        candidate_confirmed: dict[str, Any] = {}
-        window_confirmed = True
+        if n == 5:
+            return {
+                "state": "PROVISIONAL",
+                "cohort_count": 5,
+                "revisions": [],
+                "metrics": provisional_metrics,
+                "inherited_envelope": inherited_envelope or None,
+                "owner_approval": owner_approval,
+            }
 
-        for name, prov in cand_provisional.items():
+        # At least 6 cohorts: evaluate confirmation of provisional baseline (anchor start=0, F16)
+        c6 = eligible_cohorts[5]
+        candidate_confirmed: dict[str, Any] = {}
+        bootstrap_confirmed = True
+
+        for name, prov in provisional_metrics.items():
             v6 = c6["medians"].get(name)
             if v6 is None:
                 if name in REQUIRED:
-                    window_confirmed = False
+                    bootstrap_confirmed = False
                     break
                 continue
             v6_f = float(v6)
@@ -1077,7 +1139,7 @@ def resolve_best_verified_reference(
 
             if not valid:
                 if name in REQUIRED:
-                    window_confirmed = False
+                    bootstrap_confirmed = False
                     break
                 # Optional metric failed confirmation: omit from confirmed reference!
                 continue
@@ -1095,50 +1157,48 @@ def resolve_best_verified_reference(
                 "noise_calibration": prov["noise_calibration"],  # PINNED noise calibration!
             }
 
-        if window_confirmed and all(req in candidate_confirmed for req in REQUIRED):
-            confirmed_metrics = candidate_confirmed
-            confirmed_start = start
-            revisions = [
-                {
-                    "revision": 1,
-                    "created_at": c6["finished_at"],
-                    "cohorts": [
-                        {
-                            "sha": c["sha"],
-                            "run_id": c["run_id"],
-                            "finished_at": c["finished_at"],
-                        }
-                        for c in eligible_cohorts[start : start + 5]
-                    ],
-                    "confirmation_cohort": {
-                        "sha": c6["sha"],
-                        "run_id": c6["run_id"],
-                        "finished_at": c6["finished_at"],
-                    },
-                    "reducer": "conservative_pair",
-                    "quality_checks": {
-                        "verdict": "PASS",
-                        "repeats": 3,
-                        "hard_invariants": "PASS",
-                    },
-                    "metrics": {k: dict(v) for k, v in confirmed_metrics.items()},
-                }
-            ]
-            break
+        if not bootstrap_confirmed or not all(req in candidate_confirmed for req in REQUIRED):
+            return {
+                "state": "NO_BASELINE",
+                "cohort_count": n,
+                "reason": "bootstrap_confirmation_failed",
+                "revisions": [],
+                "metrics": {},
+            }
 
-    if confirmed_start == -1:
-        return {
-            "state": "NO_BASELINE",
-            "cohort_count": n,
-            "reason": "bootstrap_confirmation_failed",
-            "revisions": [],
-            "metrics": {},
-        }
+        confirmed_metrics = candidate_confirmed
+        revisions = [
+            {
+                "revision": 1,
+                "created_at": c6["finished_at"],
+                "cohorts": [
+                    {
+                        "sha": c["sha"],
+                        "run_id": c["run_id"],
+                        "finished_at": c["finished_at"],
+                    }
+                    for c in eligible_cohorts[:5]
+                ],
+                "confirmation_cohort": {
+                    "sha": c6["sha"],
+                    "run_id": c6["run_id"],
+                    "finished_at": c6["finished_at"],
+                },
+                "reducer": "conservative_pair",
+                "quality_checks": {
+                    "verdict": "PASS",
+                    "repeats": 3,
+                    "hard_invariants": "PASS",
+                },
+                "metrics": {k: dict(v) for k, v in confirmed_metrics.items()},
+            }
+        ]
+        start_idx = 6
 
     current_ref = {k: dict(v) for k, v in confirmed_metrics.items()}
     pending_improvement: dict[str, Any] | None = None
 
-    for idx in range(confirmed_start + 6, n):
+    for idx in range(start_idx, n):
         cohort = eligible_cohorts[idx]
         if pending_improvement is not None:
             prev_cohort = pending_improvement["cohort"]
@@ -1185,8 +1245,21 @@ def resolve_best_verified_reference(
                             "limit": new_limit,
                         }
                 else:  # signed_growth
+                    mad = cur["noise_calibration"]["mad"]
+                    growth_band = max(3 * mad, abs(vp_f) * allowance)
+                    if vk_f > vp_f + growth_band + 1e-12:
+                        confirms = False
+                        break
                     pair_reduced = max(vp_f, vk_f)
-                    candidate_updates[name] = cur
+                    if pair_reduced < cur["reference"] - 1e-12:
+                        improved_any = True
+                        new_limit = _finite_computed(pair_reduced + 3 * mad)
+                        candidate_updates[name] = {
+                            **cur,
+                            "reference": pair_reduced,
+                            "limit": new_limit,
+                            "growth_limit": 3 * mad,
+                        }
 
             if confirms and improved_any:
                 current_ref.update(candidate_updates)
@@ -1222,7 +1295,10 @@ def resolve_best_verified_reference(
                 for name, cur in current_ref.items():
                     val = cohort["medians"].get(name)
                     if val is not None and (
-                        (cur["direction"] == "lower" and float(val) < cur["reference"] - 1e-12)
+                        (
+                            cur["direction"] in ("lower", "signed_growth")
+                            and float(val) < cur["reference"] - 1e-12
+                        )
                         or (cur["direction"] == "higher" and float(val) > cur["reference"] + 1e-12)
                     ):
                         is_app = True
@@ -1238,7 +1314,10 @@ def resolve_best_verified_reference(
             for name, cur in current_ref.items():
                 val = cohort["medians"].get(name)
                 if val is not None and (
-                    (cur["direction"] == "lower" and float(val) < cur["reference"] - 1e-12)
+                    (
+                        cur["direction"] in ("lower", "signed_growth")
+                        and float(val) < cur["reference"] - 1e-12
+                    )
                     or (cur["direction"] == "higher" and float(val) > cur["reference"] + 1e-12)
                 ):
                     is_app = True
@@ -1275,12 +1354,29 @@ def resolve_best_verified_reference(
                 )
             ):
                 replacement_limit = float(owner_approval["replacement_bound"])
+                old_bound_val = float(owner_approval["old_bound"])
                 for name, cur in current_ref.items():
                     if name in inherited_envelope:
-                        cur["limit"] = replacement_limit
-                inherited_envelope = {
-                    k: {**v, "limit": replacement_limit} for k, v in inherited_envelope.items()
-                }
+                        inh_lim = float(inherited_envelope[name]["limit"])
+                        breached_metric = (
+                            (
+                                cur["direction"] in ("lower", "signed_growth")
+                                and cur["reference"] > inh_lim + 1e-12
+                            )
+                            or (cur["direction"] == "higher" and cur["reference"] < inh_lim - 1e-12)
+                            or math.isclose(inh_lim, old_bound_val, rel_tol=1e-9, abs_tol=1e-9)
+                        )
+                        if breached_metric:
+                            cur["limit"] = replacement_limit
+                            inherited_envelope[name] = {
+                                **inherited_envelope[name],
+                                "limit": replacement_limit,
+                            }
+                        else:
+                            if cur["direction"] in ("lower", "signed_growth"):
+                                cur["limit"] = min(cur["limit"], inh_lim)
+                            elif cur["direction"] == "higher":
+                                cur["limit"] = max(cur["limit"], inh_lim)
             else:
                 return {
                     "state": "BLOCKED",
@@ -1295,20 +1391,22 @@ def resolve_best_verified_reference(
             for name, cur in current_ref.items():
                 if name in inherited_envelope:
                     inherited_limit = float(inherited_envelope[name]["limit"])
-                    if cur["direction"] == "lower":
+                    if cur["direction"] in ("lower", "signed_growth"):
                         cur["limit"] = min(cur["limit"], inherited_limit)
                     elif cur["direction"] == "higher":
                         cur["limit"] = max(cur["limit"], inherited_limit)
 
-    return {
+    final_payload = {
         "state": "CONFIRMED",
-        "cohort_count": n,
+        "cohort_count": max(persisted_ref.get("cohort_count", 6) if persisted_ref else 6, n),
         "revision": len(revisions),
         "revisions": revisions,
         "metrics": current_ref,
         "inherited_envelope": inherited_envelope or None,
         "owner_approval": owner_approval,
     }
+    _persist_reference(history, key, final_payload)
+    return final_payload
 
 
 def export_confirmed_reference(
@@ -1322,7 +1420,7 @@ def export_confirmed_reference(
     _reject_unsafe_history_paths(history)
     if source_metadata is None:
         raise MetricsError("export_confirmed_reference requires explicit source_metadata")
-    for req in ("artifact_id", "sha", "workflow", "run_id", "attempt"):
+    for req in ("artifact_id", "artifact_sha256", "sha", "workflow", "run_id", "attempt"):
         if source_metadata.get(req) is None or source_metadata.get(req) == "":
             raise MetricsError(f"source_metadata missing required field: {req}")
 
@@ -1383,18 +1481,28 @@ def export_confirmed_reference(
         if not env_id:
             raise MetricsError(f"case {cid} missing required environment pin")
 
+        price_rev = key.get("cost_model_revision")
+        if not price_rev:
+            raise MetricsError(f"case {cid} missing required pin: price_revision")
+
         judge = key.get("judge")
         rubric = key.get("rubric_version") or (
             judge.get("rubric_version") if isinstance(judge, dict) else None
         )
+        if not rubric:
+            raise MetricsError(f"case {cid} missing required pin: rubric_revision")
+
+        meas_source = source_metadata.get("measurement_source") or key.get("measurement_source")
+        if not meas_source:
+            raise MetricsError(f"case {cid} missing required pin: measurement_source")
 
         pins = {
             "case_hash": key["case_hash"],
             "backend": key["backend"],
             "model": key["model"],
             "environment": env_id,
-            "price_revision": key.get("cost_model_revision"),
-            "measurement_source": key.get("measurement_source") or "parent_monotonic_ns",
+            "price_revision": price_rev,
+            "measurement_source": meas_source,
             "rubric_revision": rubric,
             "reference_revision": f"rev-{best_ref.get('revision', 1)}",
         }
@@ -1950,10 +2058,16 @@ def main(argv: list[str] | None = None) -> int:
                 if not args.inherited_envelope:
                     raise MetricsError("bridge requires --inherited-envelope")
                 raw_env = args.inherited_envelope
-                if Path(raw_env).is_file():
-                    envelope = _read_json(Path(raw_env))
+                if raw_env.strip().startswith("{"):
+                    try:
+                        envelope = json.loads(raw_env)
+                    except (json.JSONDecodeError, ValueError) as exc:
+                        raise MetricsError(f"invalid JSON envelope: {exc}") from exc
                 else:
-                    envelope = json.loads(raw_env)
+                    env_path = Path(raw_env)
+                    if not env_path.is_file():
+                        raise MetricsError(f"envelope file not found: {raw_env}")
+                    envelope = _read_json(env_path)
                 if not args.from_run:
                     raise MetricsError("bridge requires --from-run")
                 from_records = extract(_read_json(args.from_run), args.expected_sha)
