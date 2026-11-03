@@ -211,6 +211,16 @@ def _positive_seconds(value: Any) -> None:
         raise Unsupported("wait seconds must be a positive integer")
 
 
+def _admit_regex(value: Any, what: str) -> None:
+    """A ``~`` matcher value must compile, or the case is refused before any build: ``re.error``
+    mid-run would escape the attempt after the build already spent calls (#2040 F3)."""
+    if isinstance(value, str) and value.startswith("~"):
+        try:
+            re.compile(value[1:])
+        except re.error as exc:
+            raise Unsupported(f"predicate {what} regex does not compile") from exc
+
+
 def _admit_predicate(kind: str, spec: Any) -> None:
     """One top-level predicate, or the ``until`` of a wait step: what this row can read."""
     if kind in ("ledger", "feed"):
@@ -219,6 +229,16 @@ def _admit_predicate(kind: str, spec: Any) -> None:
             raise Unsupported(f"predicate {kind}")
         if COUNT.fullmatch(str(spec.get("count", ">=1"))) is None:
             raise Unsupported("predicate count")
+        for name, item in spec.items():
+            if name == "count":
+                continue
+            if name == "where":
+                if not isinstance(item, dict):
+                    raise Unsupported("predicate ledger where")
+                for expected in item.values():
+                    _admit_regex(expected, f"{kind} {name}")
+            else:
+                _admit_regex(item, f"{kind} {name}")
         return
     if kind == "order":
         # §8.2: ``order`` reads ledger order, so both sides are ledger predicates here; a
@@ -391,7 +411,8 @@ def order_holds(entries: list[dict[str, Any]], spec: Mapping[str, Any]) -> bool:
         for index, row in enumerate(entries)
         if isinstance(row, dict) and ledger_matches(row, after_spec)
     ]
-    return any(one < two for one in before_at for two in after_at)
+    # Exists i < j  <=>  the earliest before-match precedes the latest after-match.
+    return bool(before_at and after_at) and min(before_at) < max(after_at)
 
 
 def evaluate(
@@ -468,21 +489,27 @@ class _Attempt:
             self.night.seen.problems.append(f"request: POST /_local/requests {response.status}")
         return response.status == 202
 
-    async def _feed_items(self) -> list[dict[str, Any]]:
-        """The feed as the route lists it; a failed or malformed read is no items, never an error
-        here: a route that cannot answer is not yet evidence (#2040)."""
+    async def _feed_items(self) -> list[dict[str, Any]] | None:
+        """The feed as the route lists it, or ``None`` when the route could not answer.
+
+        ``None`` is not "no items": a failed or malformed read must never satisfy an absence
+        predicate the way an empty list would, so callers skip the evaluation instead (#2040 F1).
+        """
         try:
             response = await helpers.request(self.app, "GET", "/_local/feed", headers=helpers.AUTH)
             body = response.json()
         except (ValueError, httpx.RequestError):
-            return []
+            return None
         if response.status != 200 or not isinstance(body, list):
-            return []
+            return None
         return [item for item in body if isinstance(item, dict)]
 
-    async def _ledger_entries(self) -> list[dict[str, Any]]:
-        """The ledger as the route lists it; a failed or malformed read is no rows, never an error
-        here: a route that cannot answer is not yet evidence (#2040)."""
+    async def _ledger_entries(self) -> list[dict[str, Any]] | None:
+        """The ledger as the route lists it, or ``None`` when the route could not answer.
+
+        ``None`` is not "no rows": a failed or malformed read must never satisfy an absence
+        predicate the way an empty list would, so callers skip the evaluation instead (#2040 F1).
+        """
         try:
             response = await helpers.request(
                 self.app,
@@ -492,12 +519,12 @@ class _Attempt:
             )
             body = response.json()
         except (ValueError, httpx.RequestError):
-            return []
+            return None
         if response.status != 200 or not isinstance(body, dict):
-            return []
+            return None
         entries = body.get("entries")
         if not isinstance(entries, list):
-            return []
+            return None
         return [row for row in entries if isinstance(row, dict)]
 
     async def _answer(self, value: dict[str, Any]) -> bool:
@@ -512,15 +539,20 @@ class _Attempt:
         deadline = time.monotonic() + max(0.0, self._left() - 0.05)
         item: dict[str, Any] | None = None
         while True:
-            item = next(
-                (
-                    candidate
-                    for candidate in await self._feed_items()
-                    if candidate.get("kind") == "question"
-                    and candidate.get("status") == "pending"
-                    and match in str(candidate.get("title") or "")
-                ),
-                None,
+            feed = await self._feed_items()
+            item = (
+                None
+                if feed is None
+                else next(
+                    (
+                        candidate
+                        for candidate in feed
+                        if candidate.get("kind") == "question"
+                        and candidate.get("status") == "pending"
+                        and match in str(candidate.get("title") or "")
+                    ),
+                    None,
+                )
             )
             if item is not None:
                 break
@@ -567,14 +599,24 @@ class _Attempt:
         return await self._answer(value)
 
     async def _wait_until(self, value: dict[str, Any]) -> bool:
-        """Poll one admitted ``ledger``/``feed`` predicate until it holds or the window closes."""
+        """Poll one admitted ``ledger``/``feed`` predicate until it holds or the window closes.
+
+        A route that cannot answer is not evidence: the poll for a ``ledger`` predicate is
+        skipped while the ledger read fails (and likewise for ``feed``), so an absence predicate
+        (``count: 0``) can never pass on a failed read — the step times out instead (#2040 F1).
+        """
         until = value["until"]
+        kind = next(iter(until))
         window = float(value["seconds"]) if "seconds" in value else self._left()
         deadline = time.monotonic() + min(window, max(0.0, self._left() - 0.05))
         while time.monotonic() < deadline:
-            # A route that cannot answer is not yet evidence: poll on, never count it as empty.
-            if evaluate([until], await self._ledger_entries(), await self._feed_items())[0]:
-                return True
+            ledger = await self._ledger_entries()
+            feed = await self._feed_items()
+            rows = ledger if kind == "ledger" else feed
+            if rows is not None:
+                other = feed if kind == "ledger" else ledger
+                if evaluate([until], rows, other if other is not None else [])[0]:
+                    return True
             await asyncio.sleep(min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
         self.log.append(f"wait timed out after {window:g}s: {json.dumps(until, sort_keys=True)}")
         return False
@@ -597,7 +639,15 @@ class _Attempt:
         if isinstance(value, dict) and "until" in value:
             return await self._wait_until(value)
         if isinstance(value, dict) and "seconds" in value:
-            await asyncio.sleep(min(float(value["seconds"]), max(0.0, self._left())))
+            window = float(value["seconds"])
+            if self._left() < window:
+                # The declared wait cannot be honoured inside the budget: a shortened sleep
+                # would still record the step as passed, so it fails instead (#2040 F4).
+                self.log.append(
+                    f"wait timed out after {window:g}s: wall wait truncated by the budget"
+                )
+                return False
+            await asyncio.sleep(window)
             return True
         return await self._settled(phase)
 

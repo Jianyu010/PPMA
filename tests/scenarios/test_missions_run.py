@@ -209,6 +209,71 @@ def test_it():
     assert observation["mission_state_unchanged"] is True
 
 
+def test_run_accepts_a_pre_created_empty_attempt_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2040 F2: the runner's contract allows a pre-created empty attempt directory."""
+    from tests.scenarios import missions_run
+
+    body = """
+import json
+import os
+
+def test_it():
+    with open(os.environ["PPMA_MISSIONS_OBSERVATION"], "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "mission_state_unchanged": True,
+                "internal_receipt_absent": True,
+                "real_mission_calls": 0,
+            },
+            handle,
+        )
+"""
+    case, out = _fake_case(tmp_path, body, monkeypatch)
+    out.mkdir()  # the directory exists and is empty, as a pre-created attempt root may be
+    receipt = missions_run.run(
+        case.model_dump(mode="json"),
+        {"backend": "fake", "max_calls": 0, "artifact_dir": str(out)},
+    )
+    assert all(receipt["predicates"])
+    assert (out / "missions.json").is_file()
+
+
+def test_run_never_reuses_a_populated_attempt_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2040 F2: a populated directory holds another attempt's evidence; the verdict is kept
+    but this attempt's evidence is not written over it."""
+    from tests.scenarios import missions_run
+
+    body = """
+import json
+import os
+
+def test_it():
+    with open(os.environ["PPMA_MISSIONS_OBSERVATION"], "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "mission_state_unchanged": True,
+                "internal_receipt_absent": True,
+                "real_mission_calls": 0,
+            },
+            handle,
+        )
+"""
+    case, out = _fake_case(tmp_path, body, monkeypatch)
+    out.mkdir()
+    (out / "stale.txt").write_text("another attempt's evidence", encoding="utf-8")
+    receipt = missions_run.run(
+        case.model_dump(mode="json"),
+        {"backend": "fake", "max_calls": 0, "artifact_dir": str(out)},
+    )
+    assert all(receipt["predicates"])
+    assert not (out / "missions.json").exists()
+    assert (out / "stale.txt").read_text(encoding="utf-8") == "another attempt's evidence"
+
+
 def test_rate_limit_then_other_failure_is_fail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

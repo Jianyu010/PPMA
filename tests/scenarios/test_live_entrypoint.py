@@ -268,6 +268,49 @@ def test_a_wait_until_that_never_holds_fails_its_step(tmp_path: Path) -> None:
     assert "wait timed out" in log
 
 
+def test_a_wait_until_absence_never_passes_on_a_failed_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2040 F1: ``count: 0`` must not pass while the read route cannot answer; the wait
+    times out instead, and the same case passes the moment a real read observes the absence."""
+    case = _answer_case(
+        id="wait-absence",
+        title="An absence wait never passes on a failed read",
+        steps=[
+            {"wait": {"until": {"ledger": {"kind": "outcome", "count": 0}}, "seconds": 1}},
+            {"wait": "settled"},
+        ],
+        predicates=[{"ledger": {"kind": "event", "type": "fakeboth.note", "count": 0}}],
+    )
+    monkeypatch.setattr(live._Attempt, "_ledger_entries", lambda self: asyncio.sleep(0, None))
+    receipt = _attempt(tmp_path, case, _silent())
+    assert receipt["steps"] == [False, False]
+    assert "wait timed out" in (tmp_path / "evidence" / "log.txt").read_text()
+    # The same case against a readable route observes the absence at once and passes.
+    monkeypatch.undo()
+    other = tmp_path / "readable"
+    other.mkdir()
+    receipt = _attempt(other, case, _silent())
+    assert receipt["steps"] == [True, True]
+
+
+def test_a_wall_wait_the_budget_cannot_honour_fails_its_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2040 F4: a truncated sleep must not record the declared wait as passed."""
+    monkeypatch.setattr(live, "RESERVE_SECONDS", 119.0)  # one second of the two minutes
+    case = _answer_case(
+        id="wait-truncated",
+        title="A wall wait beyond the remaining budget fails its step",
+        steps=[{"wait": {"seconds": 30}}],
+        predicates=[{"ledger": {"kind": "event", "type": "fakeboth.note", "count": 0}}],
+    )
+    receipt = _attempt(tmp_path, case, _silent())
+    assert receipt["steps"] == [False]
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert "truncated by the budget" in log
+
+
 def test_an_order_predicate_reads_ledger_cursor_order(tmp_path: Path) -> None:
     """#2040: `order` holds only when a before-match strictly precedes an after-match."""
     before = {"ledger": {"kind": "event", "type": "fakeboth.note"}}
@@ -388,6 +431,14 @@ def test_missing_evidence_blocks_the_attempt(
         (
             {"steps": [{"wait": {"until": {"status": {"path": "state", "value": "idle"}}}}]},
             "wait until predicate status",
+        ),
+        (
+            {"predicates": [{"ledger": {"kind": "command", "where": {"type": "~("}}}]},
+            "regex does not compile",
+        ),
+        (
+            {"steps": [{"wait": {"until": {"feed": {"kind": "question", "text": "~("}}}}]},
+            "regex does not compile",
         ),
         ({"predicates": [{"surface": {"category": "fact"}}]}, "predicate surface"),
         ({"predicates": [{"ledger": {"kind": "event", "nope": 1}}]}, "predicate ledger"),
