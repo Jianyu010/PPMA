@@ -298,9 +298,10 @@ def _surface_blocks(
                 layouts,
                 now,
                 task=prompts.DECIDE_TASK,
+                work_answers=False,
             ),
         )
-    return (prompts.surface_block(space_view.external, space_view.open_work),)
+    return (prompts.surface_block(space_view.external, space_view.open_work, work_answers=False),)
 
 
 def surface_part(
@@ -323,7 +324,7 @@ def surface_part(
     surface either way: its answers are the ask's fixed material, and a refusal over them is
     never reduced away.
     """
-    plain = prompts.surface_block(space_view.external, space_view.open_work)
+    plain = prompts.surface_block(space_view.external, space_view.open_work, work_answers=False)
     # Measured on the block the ask would carry, which is then carried as it is: the budget is
     # about that block, and rendering the whole surface a second time to learn its size is a
     # cost every wake would pay (#1244, review F4).
@@ -363,7 +364,7 @@ def surface_part(
         kept = permitted({entry_id: every()[entry_id] for entry_id in shown}, allowed)
         external = [entry for entry in space_view.external if entry.entry_id in kept]
         return (
-            (prompts.surface_block(external, space_view.open_work),),
+            (prompts.surface_block(external, space_view.open_work, work_answers=False),),
             kept_labels(kept),
             withheld_of(shown, every(), kept),
         )

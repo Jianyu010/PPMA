@@ -303,11 +303,15 @@ def noise_block(rows: Sequence[Mapping[str, object]]) -> ContextBlock:
 
 
 def surface_block(
-    external: Sequence[Entry], open_work: Mapping[str, Sequence[OpenWorkItem]]
+    external: Sequence[Entry],
+    open_work: Mapping[str, Sequence[OpenWorkItem]],
+    *,
+    work_answers: bool = True,
 ) -> ContextBlock:
-    """``SURFACE_EXTERNAL``: the external surface with pointers to each entry's open work."""
+    """``SURFACE_EXTERNAL``: the external surface with each entry's open work."""
     return ContextBlock(
-        label=SURFACE_EXTERNAL, content=render_surface(external, open_work, work_answers=False)
+        label=SURFACE_EXTERNAL,
+        content=render_surface(external, open_work, work_answers=work_answers),
     )
 
 
@@ -319,13 +323,20 @@ def stable_surface_block(
     now: datetime,
     *,
     task: str,
+    work_answers: bool = True,
 ) -> ContextBlock:
     """The same block through the stable, append-only layout (#677), keyed by the space and the
     task, so this task's next ask extends the base its last ask built."""
     return ContextBlock(
         label=SURFACE_EXTERNAL,
         content=layouts.render(
-            space, SURFACE_EXTERNAL, external, open_work, now, task=task, work_answers=False
+            space,
+            SURFACE_EXTERNAL,
+            external,
+            open_work,
+            now,
+            task=task,
+            work_answers=work_answers,
         ),
     )
 

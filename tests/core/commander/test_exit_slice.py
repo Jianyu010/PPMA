@@ -131,9 +131,9 @@ def test_a_sliced_check_renders_the_whole_surface_once(monkeypatch: pytest.Monke
     sizes: list[int] = []
     real = render_surface
 
-    def counting(entries: Any, open_work: Any, *, work_answers: bool) -> str:
+    def counting(entries: Any, open_work: Any) -> str:
         sizes.append(len(entries))
-        return real(entries, open_work, work_answers=work_answers)
+        return real(entries, open_work)
 
     monkeypatch.setattr(exit_slice, "render_surface", counting)
     asyncio.run(_ask(filler=1500))
@@ -247,14 +247,21 @@ async def _shared_work_ask(confidence: float = 0.8) -> AskRequest:
 
 
 @pytest.mark.parametrize("confidence", [0.8, 0.2], ids=["external", "internal"])
-def test_shared_work_answer_appears_only_in_entry(confidence: float) -> None:
-    """Shared work repeats only c1's pointer; ENTRY alone carries its answer and labels."""
+def test_the_only_neighbour_does_not_re_render_the_entrys_work(confidence: float) -> None:
+    """#1187 F1: ``open_work`` maps c1 to every entry it is about, so w1 — the only neighbour,
+    close through that shared work — re-rendered the huge answer ENTRY already carries; kept
+    even alone over the budget, it blew SURFACE_EXTERNAL and sent the answer twice. The slice
+    renders without the entry's own work; w1 stays (the shared work still makes it close) and
+    c1's answer still stamps the ask, because ENTRY shows it (rule 13). An internal s1 is not on
+    the surface at all, so the slice picks every external entry: that is still a slice, not the
+    whole surface."""
     request = asyncio.run(_shared_work_ask(confidence))
     content, ids = _surface(request)
-    assert ids == (["s1", "w1"] if confidence >= 0.5 else ["w1"])
+    assert ids == ["w1"]
     assert estimate_tokens(content) <= EXIT_SLICE_TOKENS
-    for shown in json.loads(content):
-        assert all("answer" not in item for item in shown["open_work"])
+    shown = json.loads(content)[0]
+    assert shown["id"] == "w1"
+    assert "open_work" not in shown
     entry_block = json.loads(next(b for b in request.context if b.label == "ENTRY").content)
     assert entry_block["id"] == "s1"
     assert entry_block["open_work"][0]["id"] == "c1"

@@ -81,7 +81,7 @@ def blocks(
     """The decide ask's blocks for a selection: ``SURFACE_EXTERNAL`` only. The slice never holds
     an internal entry (``surface`` above), so ``internal`` is always empty and rendered by
     nothing."""
-    return (prompts.surface_block(external, open_work),)
+    return (prompts.surface_block(external, open_work, work_answers=False),)
 
 
 def named(external: Sequence[Entry], woke_by: WokeBy) -> frozenset[str]:

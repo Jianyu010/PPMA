@@ -68,10 +68,7 @@ def _score(entry: Entry, other: Entry, open_work: Work, words: frozenset[str]) -
 
 def _cost(entry: Entry, open_work: Work) -> int:
     """An entry's rendered token cost (+1 for its separator)."""
-    line = json.dumps(
-        render_entry(entry, open_work.get(entry.entry_id, ()), work_answers=False),
-        ensure_ascii=False,
-    )
+    line = json.dumps(render_entry(entry, open_work.get(entry.entry_id, ())), ensure_ascii=False)
     return estimate_tokens(line) + 1
 
 
@@ -100,10 +97,7 @@ def fits(external: Iterable[Entry], open_work: Work) -> bool:
     entry is not on the surface, so its slice can hold every external entry and still be a
     slice, rendered without the entry's work (#1187 F1).
     """
-    return (
-        estimate_tokens(render_surface(list(external), open_work, work_answers=False))
-        <= EXIT_SLICE_TOKENS
-    )
+    return estimate_tokens(render_surface(list(external), open_work)) <= EXIT_SLICE_TOKENS
 
 
 def select(entry: Entry, external: Iterable[Entry], open_work: Work) -> list[Entry]:
@@ -158,9 +152,6 @@ def slice_neighbours(entry: Entry, external: Iterable[Entry], open_work: Work) -
         selected.append(other)
         used += cost
     # The exact render can differ from the sum of the lines (a challenge mark): drop from the end.
-    while (
-        len(selected) > 1
-        and estimate_tokens(render_surface(selected, work, work_answers=False)) > EXIT_SLICE_TOKENS
-    ):
+    while len(selected) > 1 and estimate_tokens(render_surface(selected, work)) > EXIT_SLICE_TOKENS:
         selected.pop()
     return selected
