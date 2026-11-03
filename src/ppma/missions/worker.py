@@ -162,12 +162,13 @@ def _failure(
     at: datetime,
     *,
     result: DispatchResult | None = None,
+    evidence: tuple[str, ...] = (),
 ) -> DispatchResult:
     return DispatchResult(
         dispatch_id=dispatch_id,
         outcome=outcome,
         report=result.report if result else "",
-        evidence=result.evidence if result else (),
+        evidence=(*result.evidence, *evidence) if result else evidence,
         artifacts=(),
         log=f"{log}\n{result.log}" if result and result.log else log,
         proposed_delta=None,
@@ -262,7 +263,9 @@ async def run_dispatch(
     """Run ``envelope`` on ``harness`` under its budget and return a staged ``DispatchResult``.
 
     A non-positive budget (wall clock or deadline) and an ``asyncio.TimeoutError`` both yield a
-    ``TIMED_OUT`` proposal. A COMPLETED result whose usage exceeds the cost or token budget yields
+    ``TIMED_OUT`` proposal; one the engine observed progress for carries that observation as
+    evidence, and its report and artifacts stay empty, so unfinished work never reads as a result
+    (#2240). A COMPLETED result whose usage exceeds the cost or token budget yields
     a ``BUDGET_EXCEEDED`` proposal. A harness exception, a result whose ``dispatch_id`` does not
     match the envelope, an artifact whose path escapes the workspace, or an artifact path that
     cannot be resolved (a symlink loop or an ``OSError``) yield a ``FAILED`` proposal.
@@ -305,6 +308,10 @@ async def run_dispatch(
             DispatchOutcome.TIMED_OUT,
             "dispatch exceeded its wall-clock or deadline budget; " + progress.diagnostic(),
             clock(),
+            # #2240: what the attempt observed reaches the Core as evidence it reviews, not only
+            # as a log line. It stays a TIMED_OUT proposal with no report, so nothing unfinished
+            # is presented as a result; an engine that reported no observation says nothing.
+            evidence=(_observed_evidence(progress),) if progress.observed() else (),
         )
     except Exception as exc:
         return _failure(
@@ -326,6 +333,10 @@ async def run_dispatch(
                 result,
                 log=f"{result.log}; {diagnostic}" if result.log else diagnostic,
             )
+        if result.outcome is DispatchOutcome.TIMED_OUT and progress.observed():
+            # The same structured evidence as the raised timeout (#2240), beside whatever the
+            # harness itself reported.
+            result = replace(result, evidence=(*result.evidence, _observed_evidence(progress)))
     if result.outcome is DispatchOutcome.COMPLETED and progress.observed():
         # #1466: the Core reviews a proposal from what the engine actually did. The mission's
         # own evidence is its claims; this line is PPMA's content-free observation of the

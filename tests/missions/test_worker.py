@@ -146,6 +146,87 @@ async def test_outer_timeout_retains_attempt_progress_after_cancellation(tmp_pat
 
 
 @pytest.mark.anyio
+async def test_a_timed_out_dispatch_carries_what_it_observed_as_evidence(
+    tmp_path: Path,
+) -> None:
+    """#2240: the attempt's retained observations reach the Core as evidence, not only a log line.
+
+    The dispatch is still ``TIMED_OUT`` with an empty report and no artifacts, so nothing
+    unfinished reads as a completed result; what the engine did report is there for the review.
+    """
+    observed = asyncio.Event()
+
+    class WorkingHarness:
+        name = "roster"
+
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            assert envelope.progress is not None
+            envelope.progress.engine = "claude-code:test-model"
+            envelope.progress.phase = "tool"
+            envelope.progress.tool_calls = 46
+            envelope.progress.tool_results = 45
+            observed.set()
+            await asyncio.Event().wait()
+            raise AssertionError("not reached")
+
+    async def timer(seconds: float) -> None:
+        await observed.wait()
+
+    result = await run_dispatch(WorkingHarness(), _envelope(tmp_path), sleep=timer)
+    assert result.outcome is DispatchOutcome.TIMED_OUT
+    assert result.report == ""
+    assert result.artifacts == ()
+    assert result.proposed_delta is None
+    assert len(result.evidence) == 1
+    assert result.evidence[0].startswith("PPMA observed: ")
+    assert "engine=claude-code:test-model; phase=tool" in result.evidence[0]
+    assert "tool_calls=46; tool_results=45" in result.evidence[0]
+
+
+@pytest.mark.anyio
+async def test_a_timed_out_dispatch_with_nothing_observed_reports_no_evidence(
+    tmp_path: Path,
+) -> None:
+    """An uninstrumented engine says nothing rather than claiming a zero (#2240)."""
+
+    class SilentHarness:
+        name = "fake"
+
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            await asyncio.Event().wait()
+            raise AssertionError("not reached")
+
+    async def timer(seconds: float) -> None:
+        await asyncio.sleep(0)
+
+    result = await run_dispatch(SilentHarness(), _envelope(tmp_path), sleep=timer)
+    assert result.outcome is DispatchOutcome.TIMED_OUT
+    assert result.evidence == ()
+
+
+@pytest.mark.anyio
+async def test_an_in_band_timeout_keeps_what_it_observed_as_evidence(tmp_path: Path) -> None:
+    """A harness that reports its own timeout also hands the review what the attempt observed."""
+
+    class InBandTimeoutHarness:
+        name = "claude-code"
+
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            assert envelope.progress is not None
+            envelope.progress.engine = "claude-code:test-model"
+            envelope.progress.phase = "tool"
+            envelope.progress.tool_calls = 3
+            envelope.progress.tool_results = 2
+            return replace(_result(), outcome=DispatchOutcome.TIMED_OUT, log="provider timeout")
+
+    result = await run_dispatch(InBandTimeoutHarness(), _envelope(tmp_path))
+    assert result.outcome is DispatchOutcome.TIMED_OUT
+    assert result.evidence[:-1] == ("e1",), "the harness's own evidence is kept verbatim"
+    assert "tool_calls=3; tool_results=2" in result.evidence[-1]
+    assert result.evidence[-1].startswith("PPMA observed: ")
+
+
+@pytest.mark.anyio
 async def test_failure_after_progress_keeps_the_diagnostic(tmp_path: Path) -> None:
     class FailingHarness:
         name = "claude-code"
