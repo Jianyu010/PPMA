@@ -103,15 +103,31 @@ def check_gui_evidence(needs: dict[str, Any], jobs: list[dict[str, Any]]) -> tup
     if not gui_jobs and not gui_needs:
         return False, "GUI evidence is absent: nightly requires GUI controls evidence"
     for job in gui_jobs:
-        if job.get("conclusion") == "skipped":
+        conclusion = job.get("conclusion")
+        if conclusion == "skipped":
             return False, f"GUI evidence is skipped: {job.get('name')} was skipped"
-        if job.get("conclusion") in ("failure", "cancelled"):
+        if conclusion != "success":
             return False, f"the night is red: {job.get('name')} did not succeed"
         for step in job.get("steps") or []:
-            if step.get("conclusion") == "skipped":
+            step_name = str(step.get("name", "")).lower()
+            step_conclusion = step.get("conclusion")
+            is_evidence = any(
+                k in step_name for k in ("test", "run", "gui", "evidence", "check", "playwright")
+            )
+            if is_evidence and step_conclusion == "skipped":
                 return False, f"GUI evidence is skipped: step {step.get('name')} was skipped"
-            if step.get("conclusion") in ("failure", "cancelled"):
+            if step_conclusion in ("failure", "cancelled"):
                 return False, f"the night is red: step {step.get('name')} did not succeed"
+    return True, ""
+
+
+def check_scenario_coverage(scenario_receipt: dict[str, Any] | None) -> tuple[bool, str]:
+    """Ensure scenario required coverage verdict is not FAIL or BLOCKED (#2039, F8)."""
+    if scenario_receipt is not None:
+        cov_verdict = scenario_receipt.get("required_coverage_verdict")
+        if cov_verdict in ("FAIL", "BLOCKED"):
+            reason = scenario_receipt.get("required_coverage_reason") or cov_verdict
+            return False, f"required coverage is {cov_verdict}: {reason}"
     return True, ""
 
 
@@ -123,6 +139,7 @@ def decide(
     jobs: list[dict[str, Any]],
     tags: dict[str, str],
     compare: Callable[[str], str],
+    scenario_receipt: dict[str, Any] | None = None,
 ) -> Decision:
     """Whether this nightly run tags ``sha``; ``tags`` maps every ``ppma-v*`` tag to its commit
     and ``compare(tag)`` is the compare API's status of ``tag...sha``."""
@@ -131,6 +148,9 @@ def decide(
     gui_ok, gui_reason = check_gui_evidence(needs, jobs)
     if not gui_ok:
         return Decision(None, gui_reason)
+    cov_ok, cov_reason = check_scenario_coverage(scenario_receipt)
+    if not cov_ok:
+        return Decision(None, cov_reason)
     failed = sorted(name for name, job in needs.items() if job.get("result") != "success")
     if failed:
         return Decision(None, f"the night is red: {', '.join(failed)} did not succeed")
@@ -241,7 +261,16 @@ class Tagger:
         return f"published {tag} as a prerelease"
 
 
-def run(gh: GitHub, *, ref: str, sha: str, run_id: str, needs: dict[str, Any], dry: bool) -> str:
+def run(
+    gh: GitHub,
+    *,
+    ref: str,
+    sha: str,
+    run_id: str,
+    needs: dict[str, Any],
+    dry: bool,
+    scenario_receipt: dict[str, Any] | None = None,
+) -> str:
     """Decide and, unless ``dry``, tag and publish; the line for the log and the run summary."""
     tagger = Tagger(gh)
     jobs = tagger.jobs(run_id) if ref == BASE_REF and needs else []
@@ -253,6 +282,7 @@ def run(gh: GitHub, *, ref: str, sha: str, run_id: str, needs: dict[str, Any], d
         jobs=jobs,
         tags=tags,
         compare=lambda tag: tagger.compare(tag, sha),
+        scenario_receipt=scenario_receipt,
     )
     if decision.tag is None:
         return f"nightly tag: none ({decision.reason})"
@@ -273,8 +303,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ci_nightly_tag", description=__doc__)
     parser.add_argument("--needs", required=True, help="toJSON(needs) of the tag job")
     parser.add_argument("--dry-run", action="store_true", help="read only, tag nothing")
+    parser.add_argument(
+        "--scenario-receipt",
+        type=str,
+        default=None,
+        help="path to scenario execution receipt JSON",
+    )
     args = parser.parse_args(argv)
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
+    receipt_data = None
+    if args.scenario_receipt and os.path.isfile(args.scenario_receipt):
+        with open(args.scenario_receipt, encoding="utf-8") as f:
+            receipt_data = json.load(f)
     try:
         line = run(
             gh,
@@ -283,6 +323,7 @@ def main(argv: list[str] | None = None) -> int:
             run_id=os.environ["GITHUB_RUN_ID"],
             needs=json.loads(args.needs),
             dry=args.dry_run,
+            scenario_receipt=receipt_data,
         )
     except (ValueError, KeyError, urllib.error.URLError) as exc:
         print(f"::error::nightly tag: {exc}", file=sys.stderr)

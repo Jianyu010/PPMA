@@ -329,6 +329,10 @@ def advance(
             f"Weekly proof not authenticated ({_flat(report.get('state'))}: "
             f"{_flat(report.get('reason'))})"
         )
+    if result.get("required_coverage_verdict") in ("FAIL", "BLOCKED"):
+        return block(
+            f"required coverage not verified ({_flat(result.get('required_coverage_verdict'))})"
+        )
     candidate = report.get("proven_nightly_sha")
     nightly_run_id = report.get("proven_nightly_run_id")
     nightly_attempt = report.get("proven_nightly_attempt")

@@ -630,6 +630,23 @@ class WeeklyCheckpointTests(unittest.TestCase):
                 assert result["checkpoint"]["state"] == "BLOCKED"
                 assert result["created"] is False
 
+    def test_failing_or_blocked_required_coverage_blocks_checkpoint(self) -> None:
+        """F1: Failing or blocked required coverage refuses checkpoint creation."""
+        for verdict in ("FAIL", "BLOCKED"):
+            with self.subTest(verdict=verdict):
+
+                def set_cov(payload: dict[str, Any], v: str = verdict) -> None:
+                    for val in payload.values():
+                        if isinstance(val, dict):
+                            val["required_coverage_verdict"] = v
+
+                self.setUp()
+                self.gh.replace("weekly", set_cov)
+                result = self.assess()
+                assert result["checkpoint"]["state"] == "BLOCKED"
+                assert "required coverage not verified" in result["checkpoint"]["reason"]
+                assert self.gh.posts == []
+
     def test_source_without_a_utc_creation_day_is_blocked(self) -> None:
         for value in (None, "2026-10-27T23:00:00+08:00", "yesterday", "2026-10-27"):
             with self.subTest(created_at=value):
@@ -767,6 +784,12 @@ class CheckpointFallbackTests(unittest.TestCase):
             "rows_blocked": [],
             "rows_not_configured": ["macos", "windows"],
             "rows_not_proven": [],
+            "coverage_manifest_sha256": "4" * 64,
+            "required_coverage_verdict": "PASS",
+            "recovery_verdict": "BLOCKED",
+            "performance_verdict": "NO_BASELINE",
+            "legacy_rollout_state": "REPORT_ONLY",
+            "full_cadence_contract": "NOT_AUTHORIZED",
         }
 
     def test_a_failed_script_still_uploads_a_blocked_receipt(self) -> None:
@@ -812,7 +835,19 @@ class CheckpointFallbackTests(unittest.TestCase):
             "rows_blocked": [],
             "rows_not_configured": [],
             "rows_not_proven": [],
+            "coverage_manifest_sha256": None,
+            "required_coverage_verdict": None,
+            "recovery_verdict": None,
+            "performance_verdict": None,
+            "legacy_rollout_state": "NOT_PERMITTED",
+            "full_cadence_contract": "NOT_AUTHORIZED",
         }
+
+    def test_real_advance_result_survives_fallback(self) -> None:
+        """F7: real advance() result with separated coverage states survives fallback."""
+        passing = self.passing()
+        fallback_result = self.fallback(passing, outcome="success")
+        assert fallback_result == passing
 
     def test_a_release_week_skip_survives_only_without_a_tag(self) -> None:
         skipping = self.skipping()

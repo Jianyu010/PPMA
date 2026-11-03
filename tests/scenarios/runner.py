@@ -710,6 +710,18 @@ def _case_result(
         d9, hard_failure = _d9_attempt(scenario, artifact_dir, secrets=handed + endpoint_secrets)
         result["d9_invariants"] = d9
         result["case_invariants"] = _case_invariants(artifact_dir)
+        hard_invs: dict[str, bool] = {}
+        if isinstance(d9, dict) and "results" in d9:
+            for r in d9["results"]:
+                if isinstance(r, dict) and "name" in r:
+                    hard_invs[r["name"]] = bool(r.get("passed", False))
+        case_invs = result["case_invariants"]
+        if isinstance(case_invs, dict) and "decided" in case_invs:
+            for k, v in case_invs["decided"].items():
+                hard_invs[k] = bool(v)
+        if isinstance(receipt, dict) and receipt.get("hard_invariants"):
+            hard_invs["hard_invariants"] = bool(receipt["hard_invariants"])
+        result["hard_invariants"] = hard_invs
         # Only allowlisted numeric counters; never promote a local status snapshot
         # to a trusted vote or invent missing provider/cost measurements.
         observed = observed_inference_usage(artifact_dir)
@@ -1075,6 +1087,10 @@ def run(
                 return 3
             return int(repeats)
 
+        report["repeats_by_case"] = {
+            f"{s.id}/{c.id}": case_repeats(s.id, c.id) for s, c, _ in selected
+        }
+
         # Nightly reserves its one predicate retry per case (spec §7.2); the checked-in nightly
         # budget already counts twice each case. Reserving it here keeps the hard cap honest.
         retry_reserve = 1 if tier == "nightly" else 0
@@ -1338,11 +1354,7 @@ def run(
             report["required_coverage"] = {}
 
         report["recovery_verdict"] = "BLOCKED"
-        report["performance_verdict"] = (
-            "PASS"
-            if (pack_valid and report["required_coverage_verdict"] == "PASS")
-            else ("NO_BASELINE" if not pack_valid else "BLOCKED")
-        )
+        report["performance_verdict"] = "NO_BASELINE" if pack_valid else "BLOCKED"
         report["legacy_rollout_state"] = "REPORT_ONLY"
 
         if rate_bar:

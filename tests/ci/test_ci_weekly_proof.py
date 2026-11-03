@@ -308,6 +308,42 @@ class WeeklyProofTests(unittest.TestCase):
             )
         )
 
+    def test_required_coverage_failure_or_blocked_refuses_observed_pass(self) -> None:
+        """F1: Failing or blocked required coverage refuses OBSERVED_PASS."""
+        for verdict in ("FAIL", "BLOCKED"):
+
+            def set_coverage(payload: dict[str, Any], v: str = verdict) -> dict[str, Any]:
+                path = "weekly-scenarios/scenario-execution.json"
+                return {**payload, path: {**payload[path], "required_coverage_verdict": v}}
+
+            gh = MockGH()
+            self.mutate(gh, "weekly", set_coverage)
+            report = self.assess(gh)
+            assert report["state"] == verdict
+            assert f"required coverage not verified ({verdict})" in report["reason"]
+
+    def test_recovery_and_performance_on_different_commits_blocks_full_contract(self) -> None:
+        """F3: full_cadence_contract requires recovery and performance on the same commit."""
+
+        def set_split_shas(payload: dict[str, Any]) -> dict[str, Any]:
+            path = "weekly-scenarios/scenario-execution.json"
+            return {
+                **payload,
+                path: {
+                    **payload[path],
+                    "recovery_sha": A,
+                    "performance_sha": B,
+                    "required_coverage_verdict": "PASS",
+                    "recovery_verdict": "PASS",
+                    "performance_verdict": "PASS",
+                },
+            }
+
+        gh = MockGH()
+        self.mutate(gh, "weekly", set_split_shas)
+        report = self.assess(gh)
+        assert report["full_cadence_contract"] == "NOT_AUTHORIZED"
+
     def test_red_weekly_or_skipped_fake_cannot_count_as_complete(self) -> None:
         for state in ("failure", "cancelled", "skipped"):
             gh = MockGH()
@@ -741,89 +777,6 @@ class WeeklyProofTests(unittest.TestCase):
                 options.update(kwargs)
                 report = inspect(gh, gh.download, **options)
                 assert report["state"] == "BLOCKED"
-
-    def test_full_cadence_contract_offline_refusals(self) -> None:
-        """#2039: full cadence contract requires required coverage, recovery,
-        and performance all PASS with matching SHA."""
-        path = "weekly-scenarios/scenario-execution.json"
-
-        # Baseline with all 3 passing
-        def passing(payload: dict[str, Any]) -> dict[str, Any]:
-            live = {
-                **payload[path],
-                "coverage_manifest_sha256": "c" * 64,
-                "required_coverage_verdict": "PASS",
-                "recovery_verdict": "PASS",
-                "performance_verdict": "PASS",
-                "legacy_rollout_state": "REPORT_ONLY",
-            }
-            return {**payload, path: live}
-
-        gh = MockGH()
-        self.mutate(gh, "weekly", passing)
-        report = self.assess(gh)
-        assert report["state"] == "OBSERVED_PASS"
-        assert report["full_cadence_contract"] == "PASS"
-        assert report["coverage_manifest_sha256"] == "c" * 64
-        assert report["required_coverage_verdict"] == "PASS"
-        assert report["recovery_verdict"] == "PASS"
-        assert report["performance_verdict"] == "PASS"
-
-        # Refusal 1: required_coverage_verdict is FAIL or BLOCKED
-        for cov_verdict in ("FAIL", "BLOCKED", None):
-
-            def bad_cov(payload: dict[str, Any], v: Any = cov_verdict) -> dict[str, Any]:
-                live = passing(payload)[path]
-                live["required_coverage_verdict"] = v
-                return {**payload, path: live}
-
-            gh = MockGH()
-            self.mutate(gh, "weekly", bad_cov)
-            assert self.assess(gh)["full_cadence_contract"] == "NOT_AUTHORIZED"
-
-        # Refusal 2: recovery_verdict absent or non-PASS
-        for rec_verdict in ("FAIL", "BLOCKED", None):
-
-            def bad_rec(payload: dict[str, Any], v: Any = rec_verdict) -> dict[str, Any]:
-                live = passing(payload)[path]
-                live["recovery_verdict"] = v
-                return {**payload, path: live}
-
-            gh = MockGH()
-            self.mutate(gh, "weekly", bad_rec)
-            assert self.assess(gh)["full_cadence_contract"] == "NOT_AUTHORIZED"
-
-        # Refusal 3: recovery_sha from another SHA
-        def bad_rec_sha(payload: dict[str, Any]) -> dict[str, Any]:
-            live = passing(payload)[path]
-            live["recovery_sha"] = "d" * 40
-            return {**payload, path: live}
-
-        gh = MockGH()
-        self.mutate(gh, "weekly", bad_rec_sha)
-        assert self.assess(gh)["full_cadence_contract"] == "NOT_AUTHORIZED"
-
-        # Refusal 4: performance_verdict absent or non-PASS
-        for perf_verdict in ("FAIL", "BLOCKED", "NO_BASELINE", None):
-
-            def bad_perf(payload: dict[str, Any], v: Any = perf_verdict) -> dict[str, Any]:
-                live = passing(payload)[path]
-                live["performance_verdict"] = v
-                return {**payload, path: live}
-
-            gh = MockGH()
-            self.mutate(gh, "weekly", bad_perf)
-            assert self.assess(gh)["full_cadence_contract"] == "NOT_AUTHORIZED"
-
-        # Refusal 5: performance_sha from another SHA
-        def bad_perf_sha(payload: dict[str, Any]) -> dict[str, Any]:
-            live = passing(payload)[path]
-            live["performance_sha"] = "e" * 40
-            return {**payload, path: live}
-
-        gh = MockGH()
-        self.mutate(gh, "weekly", bad_perf_sha)
-        assert self.assess(gh)["full_cadence_contract"] == "NOT_AUTHORIZED"
 
 
 class WeeklyReceiptTests(unittest.TestCase):

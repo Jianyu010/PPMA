@@ -728,8 +728,32 @@ def evaluate_capability_coverage(
             deterministic=True,
         )
 
+    if capability.in_suite:
+        for sel in capability.in_suite:
+            verdict_item = case_verdicts.get(sel)
+            if not verdict_item:
+                return CapabilityResult(
+                    capability_id=capability.id,
+                    state="BLOCKED",
+                    reason=f"missing in_suite selector evidence for {sel}",
+                    deterministic=True,
+                )
+            sel_state = (
+                verdict_item.get("state")
+                if isinstance(verdict_item, Mapping)
+                else getattr(verdict_item, "verdict", None)
+            )
+            if sel_state != "PASS":
+                return CapabilityResult(
+                    capability_id=capability.id,
+                    state="FAIL" if sel_state == "FAIL" else "BLOCKED",
+                    reason=f"in_suite selector {sel} {sel_state or 'failed'}",
+                    deterministic=True,
+                )
+
     for binding in capability.cases:
         target_id = binding.case
+        using_replacement = False
         # Use replacement if original was not in verdicts and replacement exists
         if (
             target_id not in case_verdicts
@@ -737,6 +761,7 @@ def evaluate_capability_coverage(
             and binding.replacement in case_verdicts
         ):
             target_id = binding.replacement
+            using_replacement = True
 
         if target_id not in case_verdicts:
             return CapabilityResult(
@@ -748,6 +773,27 @@ def evaluate_capability_coverage(
 
         verdict_item = case_verdicts[target_id]
         scenario_id, _, case_id = target_id.partition("/")
+
+        # Ensure the case counts and is active (unless a reviewed replacement supplied the evidence)
+        counts = (
+            verdict_item.get("counts", True)
+            if isinstance(verdict_item, Mapping)
+            else getattr(verdict_item, "counts", True)
+        )
+        status = (
+            verdict_item.get("status")
+            if isinstance(verdict_item, Mapping)
+            else getattr(verdict_item, "status", None)
+        )
+        not_active = not counts or status in ("probation", "quarantined", "retired")
+        if not_active and not using_replacement:
+            stat_name = status or "uncounted"
+            return CapabilityResult(
+                capability_id=capability.id,
+                state="BLOCKED",
+                reason=f"case {target_id} is not active ({stat_name}) without a replacement",
+                deterministic=True,
+            )
 
         # Locate attempts for this case
         case_attempts = [
@@ -794,7 +840,18 @@ def evaluate_capability_coverage(
         if capability.required_invariants:
             for req_inv in capability.required_invariants:
                 for a in case_attempts:
-                    invs = a.get("hard_invariants", {})
+                    invs = a.get("hard_invariants")
+                    if not isinstance(invs, Mapping):
+                        invs = {}
+                        d9_val = a.get("d9_invariants")
+                        if isinstance(d9_val, Mapping) and "results" in d9_val:
+                            for r in d9_val["results"]:
+                                if isinstance(r, Mapping) and "name" in r:
+                                    invs[r["name"]] = r.get("passed", False)
+                        case_val = a.get("case_invariants")
+                        if isinstance(case_val, Mapping) and "decided" in case_val:
+                            for k, v in case_val["decided"].items():
+                                invs[k] = bool(v)
                     if not isinstance(invs, Mapping) or not invs.get(req_inv):
                         return CapabilityResult(
                             capability_id=capability.id,
@@ -804,14 +861,15 @@ def evaluate_capability_coverage(
                         )
 
         # Check case hash
-        if binding.hash:
+        target_hash = binding.replacement_hash if using_replacement else binding.hash
+        if target_hash:
             for a in case_attempts:
                 att_hash = (
                     a.get("case_sha256")
                     or a.get("case_hash")
                     or (a.get("pin") or {}).get("case_hash")
                 )
-                if att_hash and att_hash != binding.hash:
+                if att_hash and att_hash != target_hash:
                     return CapabilityResult(
                         capability_id=capability.id,
                         state="BLOCKED",
@@ -832,11 +890,11 @@ def evaluate_capability_coverage(
                 reason="case execution failed",
                 deterministic=len(case_attempts) <= 1,
             )
-        elif case_state in ("BLOCKED", "STALE"):
+        elif case_state != "PASS":
             return CapabilityResult(
                 capability_id=capability.id,
                 state="BLOCKED",
-                reason=f"case execution {case_state}",
+                reason=f"case execution {case_state or 'missing'}",
                 deterministic=len(case_attempts) <= 1,
             )
 
@@ -857,6 +915,16 @@ def evaluate_capability_coverage(
                     reason="repeat_majority",
                     deterministic=False,
                 )
+        else:
+            for a in case_attempts:
+                att_state = a.get("state")
+                if att_state not in ("PASS", "OBSERVED_PASS"):
+                    return CapabilityResult(
+                        capability_id=capability.id,
+                        state="FAIL" if att_state == "FAIL" else "BLOCKED",
+                        reason=f"attempt {att_state or 'missing'} for {target_id}",
+                        deterministic=True,
+                    )
 
     return CapabilityResult(
         capability_id=capability.id,
@@ -885,6 +953,10 @@ def evaluate_coverage(
     for cap in applicable:
         res = evaluate_capability_coverage(cap, case_verdicts, attempts, candidate_sha)
         results[cap.id] = res
+        # F13: The performance pack capability result is recorded in results, but does not
+        # turn required_coverage_verdict into BLOCKED when awaiting #2061 benchmark cases.
+        if cap.id == "short-task-performance-pack":
+            continue
         if res.state == "FAIL" and failed_cap is None:
             failed_cap = res
         elif res.state in ("BLOCKED", "STALE") and blocked_cap is None:

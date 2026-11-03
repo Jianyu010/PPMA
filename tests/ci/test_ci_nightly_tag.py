@@ -134,6 +134,60 @@ def test_red_gui_evidence_refuses_tag() -> None:
     assert "did not succeed" in decision_jobs.reason or "red" in decision_jobs.reason
 
 
+def test_gui_conditional_step_skipped_does_not_block_tag() -> None:
+    """F12: conditional non-evidence step skipped on green run must not block tag."""
+    jobs = [j for j in FULL if j["name"] != "gui-fake"] + [
+        {
+            "name": "gui-fake",
+            "conclusion": "success",
+            "steps": [
+                GUI_STEP,
+                {"name": "Upload failure artifact", "conclusion": "skipped"},
+            ],
+        }
+    ]
+    decision = _decide(jobs=jobs)
+    assert decision.tag == "ppma-v0.1.1"
+
+
+def test_gui_job_unsuccessful_conclusion_refuses_tag() -> None:
+    """F6: GUI job that is queued, running, or neutral must not pass."""
+    for conc in (None, "neutral"):
+        jobs = [j for j in FULL if j["name"] != "gui-fake"] + [
+            {"name": "gui-fake", "conclusion": conc, "steps": [GUI_STEP]}
+        ]
+        decision = _decide(jobs=jobs)
+        assert decision.tag is None
+        assert "not succeed" in decision.reason or "red" in decision.reason
+
+
+def test_scenario_receipt_blocked_or_failed_coverage_refuses_tag() -> None:
+    """F8: Nightly tag refuses if scenario required coverage verdict is FAIL or BLOCKED."""
+    decision_fail = decide(
+        ref=MAIN,
+        sha=SHA,
+        needs=GREEN,
+        jobs=FULL,
+        tags={"ppma-v0.1.0": "s" * 40},
+        compare=lambda _: "ahead",
+        scenario_receipt={"required_coverage_verdict": "FAIL"},
+    )
+    assert decision_fail.tag is None
+    assert "required coverage is FAIL" in decision_fail.reason
+
+    decision_blocked = decide(
+        ref=MAIN,
+        sha=SHA,
+        needs=GREEN,
+        jobs=FULL,
+        tags={"ppma-v0.1.0": "s" * 40},
+        compare=lambda _: "ahead",
+        scenario_receipt={"required_coverage_verdict": "BLOCKED"},
+    )
+    assert decision_blocked.tag is None
+    assert "required coverage is BLOCKED" in decision_blocked.reason
+
+
 def test_a_commit_already_tagged_is_left_alone() -> None:
     nightly = {"ppma-v0.1.0": "s" * 40, "ppma-v0.1.1": SHA}  # a re-run of a tagged night
     assert _decide(tags=nightly) == Decision(None, f"{SHA[:7]} is already tagged ppma-v0.1.1")

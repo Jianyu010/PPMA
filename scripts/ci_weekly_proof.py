@@ -561,9 +561,12 @@ def inspect(
             "attempts": verdict_attempts,
             "counted_attempts": verdict_counted,
         }
-        recovery_sha = weekly_scenario.get("recovery_sha", nightly_sha)
-        performance_sha = weekly_scenario.get("performance_sha", nightly_sha)
-        sha_valid = recovery_sha in (nightly_sha, sha) and performance_sha in (nightly_sha, sha)
+        evidence_sha = nightly_sha or sha
+        recovery_sha = weekly_scenario.get("recovery_sha")
+        performance_sha = weekly_scenario.get("performance_sha")
+        sha_valid = bool(
+            evidence_sha and recovery_sha == evidence_sha and performance_sha == evidence_sha
+        )
         if (
             sha_valid
             and result["required_coverage_verdict"] == "PASS"
@@ -573,6 +576,11 @@ def inspect(
             result["full_cadence_contract"] = "PASS"
         else:
             result["full_cadence_contract"] = "NOT_AUTHORIZED"
+        if result.get("required_coverage_verdict") in ("FAIL", "BLOCKED"):
+            return block(
+                f"required coverage not verified ({result['required_coverage_verdict']})",
+                state=result["required_coverage_verdict"],
+            )
         return block(
             "all source artifacts and required steps verified; "
             "Weekly full-suite release authorization not yet established",

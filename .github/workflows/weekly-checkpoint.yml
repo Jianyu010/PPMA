@@ -142,6 +142,9 @@ jobs:
               # #2100: what the checkpoint manifest is built from; a PASS fills every one.
               "version", "backend", "model", "judge", "artifact_sha256",
               "source_completed_at",
+              # #2039: separated coverage, recovery, and performance states
+              "coverage_manifest_sha256", "required_coverage_verdict", "recovery_verdict",
+              "performance_verdict", "legacy_rollout_state", "full_cadence_contract",
           }
 
           def valid_ref(value):
@@ -206,6 +209,20 @@ jobs:
                   not isinstance(env_digest, str)
                   or re.fullmatch(r"[0-9a-f]{64}", env_digest) is None
               ):
+                  return False
+              cov_digest = report.get("coverage_manifest_sha256")
+              if cov_digest is not None and (
+                  not isinstance(cov_digest, str)
+                  or re.fullmatch(r"[0-9a-f]{64}", cov_digest) is None
+              ):
+                  return False
+              for vkey in ("required_coverage_verdict", "recovery_verdict", "performance_verdict"):
+                  vval = report.get(vkey)
+                  if vval is not None and vval not in ("PASS", "FAIL", "BLOCKED", "NO_BASELINE"):
+                      return False
+              if report.get("legacy_rollout_state") not in ("PERMITTED", "NOT_PERMITTED", "REPORT_ONLY"):
+                  return False
+              if report.get("full_cadence_contract") not in ("PASS", "NOT_AUTHORIZED", "BLOCKED"):
                   return False
               def valid_label(value, limit):
                   # Bounded printable ASCII: the values are quoted in the release body and
@@ -367,6 +384,12 @@ jobs:
                   "rows_blocked": [],
                   "rows_not_configured": [],
                   "rows_not_proven": [],
+                  "coverage_manifest_sha256": None,
+                  "required_coverage_verdict": None,
+                  "recovery_verdict": None,
+                  "performance_verdict": None,
+                  "legacy_rollout_state": "NOT_PERMITTED",
+                  "full_cadence_contract": "NOT_AUTHORIZED",
               }
               target.parent.mkdir(parents=True, exist_ok=True)
               # If replacement fails, never upload the invalid original.

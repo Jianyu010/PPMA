@@ -297,6 +297,7 @@ class CaseBinding(StrictModel):
     case: str
     hash: str | None = None
     replacement: str | None = None
+    replacement_hash: str | None = None
 
     @field_validator("case", "replacement")
     @classmethod
@@ -310,7 +311,7 @@ class CaseBinding(StrictModel):
         slug(case_id)
         return value
 
-    @field_validator("hash")
+    @field_validator("hash", "replacement_hash")
     @classmethod
     def valid_hash(cls, value: str | None) -> str | None:
         if value is not None and not (
@@ -494,8 +495,8 @@ def validate_performance_pack(
             or fake_only(case)
             or getattr(case, "repeats", 1) != 3
             or not getattr(case, "metrics", [])
-            or case.status == "retired"
-            or scenario.status == "retired"
+            or case.status != "active"
+            or scenario.status != "active"
         ):
             return False, set()
         pack_cases.add(target_id)
@@ -572,32 +573,45 @@ def load_coverage(
                 )
 
             effective_case = case
-            if (
-                case.status in ("probation", "quarantined", "retired")
-                or scenario.status == "retired"
-            ):
-                if require_active and not binding.replacement:
+            if case.status in ("quarantined", "retired") or scenario.status == "retired":
+                if not binding.replacement:
                     problems.append(
                         f"{cap.id}: case {target_id!r} is {case.status} "
                         "without a reviewed replacement"
                     )
-                elif binding.replacement:
-                    repl_id = binding.replacement
-                    if repl_id not in cases_map:
-                        problems.append(f"{cap.id}: replacement case {repl_id!r} unknown")
+            elif case.status == "probation" and require_active and not binding.replacement:
+                problems.append(
+                    f"{cap.id}: case {target_id!r} is probation without a reviewed replacement"
+                )
+
+            if (
+                case.status in ("probation", "quarantined", "retired")
+                or scenario.status == "retired"
+            ) and binding.replacement:
+                repl_id = binding.replacement
+                if repl_id not in cases_map:
+                    problems.append(f"{cap.id}: replacement case {repl_id!r} unknown")
+                else:
+                    repl_case, repl_hash, repl_scenario = cases_map[repl_id]
+                    if repl_case.status != "active" or repl_scenario.status != "active":
+                        problems.append(
+                            f"{cap.id}: replacement case {repl_id!r} is "
+                            f"{repl_case.status}, must be active"
+                        )
+                    elif repl_case.implementation == "documented" or not repl_case.entrypoint:
+                        problems.append(
+                            f"{cap.id}: replacement case {repl_id!r} is documented/unexecutable"
+                        )
                     else:
-                        repl_case, _, repl_scenario = cases_map[repl_id]
-                        if repl_case.status != "active" or repl_scenario.status != "active":
+                        if (
+                            binding.replacement_hash is not None
+                            and binding.replacement_hash != repl_hash
+                        ):
                             problems.append(
-                                f"{cap.id}: replacement case {repl_id!r} is "
-                                f"{repl_case.status}, must be active"
+                                f"{cap.id}: stale replacement_hash for case {repl_id!r} "
+                                f"(expected {binding.replacement_hash[:16]}, got {repl_hash[:16]})"
                             )
-                        elif repl_case.implementation == "documented" or not repl_case.entrypoint:
-                            problems.append(
-                                f"{cap.id}: replacement case {repl_id!r} is documented/unexecutable"
-                            )
-                        else:
-                            effective_case = repl_case
+                        effective_case = repl_case
 
             for row in cap.rows:
                 if row.platform not in effective_case.platforms or not backend_applies(

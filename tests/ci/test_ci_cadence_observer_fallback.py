@@ -113,6 +113,13 @@ def weekly_receipt(*, state: str = "PASS") -> dict[str, Any]:
         "rows_blocked": [],
         "rows_not_configured": ["macos", "windows"],
         "rows_not_proven": [],
+        # #2039: separated coverage, recovery, and performance states
+        "coverage_manifest_sha256": DIGEST if state == "PASS" else None,
+        "required_coverage_verdict": "PASS" if state == "PASS" else None,
+        "recovery_verdict": "PASS" if state == "PASS" else None,
+        "performance_verdict": "NO_BASELINE" if state == "PASS" else None,
+        "legacy_rollout_state": "REPORT_ONLY",
+        "full_cadence_contract": "NOT_AUTHORIZED",
     }
 
 

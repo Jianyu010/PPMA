@@ -71,6 +71,11 @@ def main(argv: list[str] | None = None) -> int:
         help="refuse to run unless the session probe confirms --platform (#1286)",
     )
     parser.add_argument(
+        "--require-active",
+        action="store_true",
+        help="require all coverage cases to be active without probation (#2039)",
+    )
+    parser.add_argument(
         "--impact",
         action="store_true",
         help="nightly only: run the impact-selected core plus a shadow sample (#2095)",
@@ -190,7 +195,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"scenario impact: {exc}", file=sys.stderr)
             return 1
         try:
-            coverage, cov_digest = load_coverage(args.root.resolve(), entries)
+            coverage, cov_digest = load_coverage(
+                args.root.resolve(), entries, require_active=args.require_active
+            )
         except ValidationProblem as exc:
             print(f"scenario coverage: {exc}", file=sys.stderr)
             return 1

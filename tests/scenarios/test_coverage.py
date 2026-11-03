@@ -833,3 +833,168 @@ def test_evaluate_coverage_stochastic_variants_permitted_two_thirds() -> None:
         candidate_sha="a" * 40,
     )
     assert result.state == "PASS"
+
+
+def test_in_suite_selector_without_passing_evidence_blocks() -> None:
+    """F11: Capabilities bound via in_suite selectors must have passing evidence."""
+    manifest = CoverageManifest(
+        version=1,
+        capabilities=[
+            Capability(
+                id="in-suite-cap",
+                title="In Suite Capability",
+                description="Testing in_suite selector",
+                cadence="nightly",
+                proof_kind=["F"],
+                rows=[RequiredRow(platform="linux", backend="fake")],
+                in_suite=["tests/api/test_app.py::test_app"],
+            )
+        ],
+    )
+    result = evaluate_coverage(
+        manifest,
+        tier="nightly",
+        case_verdicts={},
+        attempts=[],
+        candidate_sha="a" * 40,
+    )
+    assert result.state == "BLOCKED"
+    assert result.reason is not None
+    assert "in_suite selector" in result.reason
+
+    # Passing in_suite evidence passes
+    result_pass = evaluate_coverage(
+        manifest,
+        tier="nightly",
+        case_verdicts={"tests/api/test_app.py::test_app": {"state": "PASS"}},
+        attempts=[],
+        candidate_sha="a" * 40,
+    )
+    assert result_pass.state == "PASS"
+
+
+def test_probation_case_without_replacement_blocks_coverage() -> None:
+    """F5: A probation or quarantined case without replacement blocks coverage."""
+    manifest = CoverageManifest(
+        version=1,
+        capabilities=[
+            Capability(
+                id="probation-cap",
+                title="Probation Capability",
+                description="Testing probation case",
+                cadence="nightly",
+                proof_kind=["F"],
+                rows=[RequiredRow(platform="linux", backend="fake")],
+                cases=[CaseBinding(case="sc/case-probation")],
+            )
+        ],
+    )
+    case_verdicts = {
+        "sc/case-probation": {
+            "scenario_id": "sc",
+            "case_id": "case-probation",
+            "state": "PASS",
+            "counts": False,
+            "status": "probation",
+        }
+    }
+    attempts = [
+        {
+            "scenario_id": "sc",
+            "case_id": "case-probation",
+            "state": "OBSERVED_PASS",
+            "sha": "a" * 40,
+        }
+    ]
+    result = evaluate_coverage(
+        manifest,
+        tier="nightly",
+        case_verdicts=case_verdicts,
+        attempts=attempts,
+        candidate_sha="a" * 40,
+    )
+    assert result.state == "BLOCKED"
+    assert result.reason is not None
+    assert "not active" in result.reason
+
+
+def test_replacement_with_replacement_hash_passes() -> None:
+    """F10: Replacement with replacement_hash validates against replacement hash."""
+    manifest = CoverageManifest(
+        version=1,
+        capabilities=[
+            Capability(
+                id="repl-cap",
+                title="Replacement Capability",
+                description="Testing replacement hash",
+                cadence="nightly",
+                proof_kind=["F"],
+                rows=[RequiredRow(platform="linux", backend="fake")],
+                cases=[
+                    CaseBinding(
+                        case="sc/case-old",
+                        hash="1" * 64,
+                        replacement="sc/case-new",
+                        replacement_hash="2" * 64,
+                    )
+                ],
+            )
+        ],
+    )
+    case_verdicts = {
+        "sc/case-new": {
+            "scenario_id": "sc",
+            "case_id": "case-new",
+            "state": "PASS",
+            "counts": True,
+            "status": "active",
+        }
+    }
+    attempts = [
+        {
+            "scenario_id": "sc",
+            "case_id": "case-new",
+            "state": "OBSERVED_PASS",
+            "case_sha256": "2" * 64,
+            "sha": "a" * 40,
+        }
+    ]
+    result = evaluate_coverage(
+        manifest,
+        tier="nightly",
+        case_verdicts=case_verdicts,
+        attempts=attempts,
+        candidate_sha="a" * 40,
+    )
+    assert result.state == "PASS"
+
+
+def test_validate_performance_pack_rejects_probation_or_quarantined_case() -> None:
+    """F15: validate_performance_pack rejects cases in probation or quarantine."""
+    case_probation = _make_dummy_case(
+        case_id="case-perf",
+        tier="nightly",
+        repeats=3,
+        metrics=["wall_seconds"],
+        status="probation",
+        backends=["fake"],
+    )
+    scenario = _make_dummy_scenario(scenario_id="scenario-perf", floor="nightly")
+    entries = [(scenario, [(case_probation, "0" * 64)])]
+    manifest = CoverageManifest(
+        version=1,
+        capabilities=[
+            Capability(
+                id="short-task-performance-pack",
+                title="Short Task Performance Pack",
+                description="Testing perf pack",
+                cadence="nightly",
+                proof_kind=["F"],
+                rows=[RequiredRow(platform="linux", backend="fake")],
+                cases=[CaseBinding(case="scenario-perf/case-perf")],
+            )
+        ],
+    )
+    valid, pack_cases = validate_performance_pack(manifest, entries)
+    assert valid is False
+    assert pack_cases == set()
