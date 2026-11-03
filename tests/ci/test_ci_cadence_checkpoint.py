@@ -141,6 +141,9 @@ class FakeGH:
             "mode": "report-only; no promotion",
             "state": "BLOCKED",
             "weekly_checkpoint": "NOT_AUTHORIZED",
+            # #2100: what the checkpoint manifest pins, recorded by the lane's own receipt.
+            "version": "0.0.42",
+            "model": "openai/gpt-5.1",
         }
         fake = {
             "candidate_sha": B,
@@ -321,6 +324,18 @@ class WeeklyCheckpointTests(unittest.TestCase):
         assert result["proven_nightly_sha"] == B
         assert result["proof_manifest_sha256"] is not None
         assert len(result["proof_manifest_sha256"]) == 64
+        # #2100: the receipt records what a durable manifest pins and attests.
+        assert result["version"] == "0.0.42"
+        assert result["backend"] == "openai-compat"
+        assert result["model"] == "openai/gpt-5.1"
+        assert result["judge"] == "none"
+        artifact_digests: dict[str, str] = {}
+        for kind, item in zip(ARTIFACTS, self.gh.artifacts, strict=True):
+            digest = item["digest"]
+            assert isinstance(digest, str)
+            artifact_digests[kind] = digest.removeprefix("sha256:")
+        assert result["artifact_sha256"] == artifact_digests
+        assert result["source_completed_at"] == "2026-10-27T19:30:00Z"
         assert result["biweekly_candidate"] == "NOT_AUTHORIZED"
         assert result["stable_release"] == "NOT_AUTHORIZED"
 
@@ -428,6 +443,38 @@ class WeeklyCheckpointTests(unittest.TestCase):
                 assert self.assess()["checkpoint"]["state"] != "PASS"
                 assert self.gh.posts == []
                 assert self.gh.tags == {}
+
+    def test_only_a_pass_records_manifest_inputs(self) -> None:
+        """#2100: no durable manifest is ever built from an unproven or partial decision."""
+        empty: dict[str, object] = {
+            "version": None,
+            "backend": None,
+            "model": None,
+            "judge": None,
+            "artifact_sha256": {},
+            "source_completed_at": None,
+        }
+        self.gh.cadence[1]["steps"][1]["conclusion"] = "skipped"
+        blocked = self.assess()
+        assert blocked["checkpoint"]["state"] == "BLOCKED"
+        assert {key: blocked[key] for key in empty} == empty
+        self.setUp()
+        assert {key: self.assess()[key] for key in empty} != empty
+
+    def test_a_lane_that_records_no_version_still_tags_but_publishes_no_manifest(self) -> None:
+        """The tag is the rollback point; the manifest is refused, not invented."""
+
+        def strip(payload: dict[str, Any]) -> None:
+            for value in payload.values():
+                if isinstance(value, dict):
+                    value.pop("version", None)
+                    value.pop("model", None)
+
+        self.gh.replace("weekly", strip)
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "PASS"
+        assert result["version"] is None
+        assert result["model"] is None
 
     def test_skipped_weekly_step_or_tampered_artifact_never_writes(self) -> None:
         self.gh.cadence[1]["steps"][1]["conclusion"] = "skipped"
@@ -682,6 +729,12 @@ class CheckpointFallbackTests(unittest.TestCase):
             "checkpoint": {"state": "PASS", "reason": "created once", "ref": NAME},
             "proof_manifest_sha256": "0" * 64,
             "environment_digest": "0" * 64,
+            "version": "0.0.42",
+            "backend": "openai-compat",
+            "model": "openai/gpt-5.1",
+            "judge": "none",
+            "artifact_sha256": {"audit": "1" * 64, "weekly": "2" * 64, "weekly_fake": "3" * 64},
+            "source_completed_at": "2026-10-27T19:30:00Z",
             "created": True,
             "biweekly_candidate": "NOT_AUTHORIZED",
             "stable_release": "NOT_AUTHORIZED",
@@ -721,6 +774,12 @@ class CheckpointFallbackTests(unittest.TestCase):
             "checkpoint": {"state": "SKIPPED", "reason": NO_WEEKLY_CHECKPOINT, "ref": None},
             "proof_manifest_sha256": None,
             "environment_digest": None,
+            "version": None,
+            "backend": None,
+            "model": None,
+            "judge": None,
+            "artifact_sha256": {},
+            "source_completed_at": None,
             "created": False,
             "biweekly_candidate": "NOT_AUTHORIZED",
             "stable_release": "NOT_AUTHORIZED",
@@ -755,6 +814,17 @@ class CheckpointFallbackTests(unittest.TestCase):
             {**passing, "proof_manifest_sha256": "z" * 64},
             {**passing, "checkpoint": {**passing["checkpoint"], "ref": "weekly-2026-13-45"}},
             {**passing, "checkpoint": {**passing["checkpoint"], "reason": "x" * 257}},
+            # #2100: a PASS without what a manifest pins publishes no manifest, so it is not
+            # a trustworthy PASS either; and a non-PASS never carries them.
+            {**passing, "version": None},
+            {**passing, "backend": None},
+            {**passing, "model": "gpt-5\n1"},
+            {**passing, "judge": "x" * 121},
+            {**passing, "artifact_sha256": {"weekly": "0" * 64}},
+            {**passing, "artifact_sha256": {"weekly": "0" * 63, "audit": "1" * 64}},
+            {**passing, "source_completed_at": "2026-10-27T19:30:00+08:00"},
+            {**passing, "source_completed_at": None},
+            {**passing, "checkpoint": {**passing["checkpoint"], "state": "BLOCKED"}},
             {key: value for key, value in passing.items() if key != "mode"},
         )
         for candidate in cases:

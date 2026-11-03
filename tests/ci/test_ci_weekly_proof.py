@@ -248,6 +248,39 @@ class WeeklyProofTests(unittest.TestCase):
         self.mutate(gh, "weekly", retier("weekly-scenarios/scenario-execution.json", "nightly"))
         assert self.assess(gh)["state"] == "BLOCKED"
 
+    def test_a_pass_records_what_its_checkpoint_manifest_is_built_from(self) -> None:
+        """#2100: the observer's PASS names the backend, version and model it froze."""
+
+        def label(payload: dict[str, Any]) -> dict[str, Any]:
+            path = "weekly-execution.json"
+            item = {**payload[path], "version": "0.0.42", "model": "openai/gpt-5.1"}
+            return {**payload, path: item}
+
+        gh = MockGH()
+        self.mutate(gh, "weekly", label)
+        report = self.assess(gh)
+        assert report["state"] == "OBSERVED_PASS", report
+        assert report["weekly_backend"] == "openai-compat"
+        assert report["weekly_version"] == "0.0.42"
+        assert report["weekly_model"] == "openai/gpt-5.1"
+
+    def test_a_late_veto_clears_the_manifest_inputs_but_keeps_its_reason(self) -> None:
+        """A BLOCKED record freezes nothing, so it names no backend, version or model."""
+
+        def veto(payload: dict[str, Any]) -> dict[str, Any]:
+            path = "weekly-fake/scenario-execution.json"
+            return {**payload, path: {**payload[path], "observed_calls_used": 1}}
+
+        gh = MockGH()
+        # The weekly artifact is read before weekly_fake: its labels must not survive the veto.
+        self.mutate(gh, "weekly_fake", veto)
+        report = self.assess(gh)
+        assert report["state"] == "BLOCKED"
+        assert report["reason"] == "weekly_fake: not a complete zero-call observation"
+        assert report["weekly_backend"] is None
+        assert report["weekly_version"] is None
+        assert report["weekly_model"] is None
+
     def test_complete_evidence_is_observed_but_never_authorizes_tag(self) -> None:
         gh = MockGH()
         report = self.assess(gh)
@@ -793,6 +826,10 @@ class WeeklyReceiptTests(unittest.TestCase):
             {**verified, "reason": "x" * 257},
             {**verified, "state": "BLOCKED", "job_results": {"untrusted": "success"}},
             {**verified, "state": "FAIL", "artifact_sha256": {"weekly": "z" * 64}},
+            # #2100: only a PASS names its manifest inputs, and only in bounded ASCII.
+            {**verified, "weekly_version": "x" * 41},
+            {**verified, "weekly_backend": "bad\nvalue"},
+            {**verified, "state": "BLOCKED", "weekly_model": "openai/gpt-5.1"},
         )
         for candidate in cases:
             with self.subTest(candidate=candidate):
@@ -827,6 +864,10 @@ class WeeklyReceiptTests(unittest.TestCase):
                     "job_results": {},
                     "artifact_sha256": {},
                     "weekly_verdict": None,
+                    # #2100: a non-PASS names no backend, version or model (inspect blocks them).
+                    "weekly_backend": None,
+                    "weekly_version": None,
+                    "weekly_model": None,
                 }
                 assert self.fallback(json.dumps(report), outcome="success") == report
                 crashed = self.fallback(json.dumps(report), outcome="failure")

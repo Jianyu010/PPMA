@@ -87,6 +87,8 @@ jobs:
               "state", "reason", "job_results", "artifact_sha256", "weekly_verdict",
               "pass_rate", "pass_rate_warning",
               "environment_digest", "environment_drift",
+              # #2100: what the checkpoint manifest the observer publishes is built from.
+              "weekly_backend", "weekly_version", "weekly_model",
               "weekly_checkpoint", "latest_weekly_pass",
               "biweekly_candidate", "stable_release",
           }
@@ -148,6 +150,27 @@ jobs:
               ):
                   return False
               if type(proof["environment_drift"]) is not bool:
+                  return False
+              def valid_label(value, limit):
+                  # Bounded printable ASCII, exactly as ci_weekly_proof._label emits it: the
+                  # value is later quoted in a release body and a #1370 comment, never rendered.
+                  return value is None or (
+                      isinstance(value, str)
+                      and 0 < len(value) <= limit
+                      and value.isascii()
+                      and value.isprintable()
+                  )
+              if not (
+                  valid_label(proof["weekly_version"], 40)
+                  and valid_label(proof["weekly_backend"], 120)
+                  and valid_label(proof["weekly_model"], 120)
+              ):
+                  return False
+              # #2100: only a fully observed Weekly names what its checkpoint froze.
+              if proof["state"] != "OBSERVED_PASS" and any(
+                  proof[field] is not None
+                  for field in ("weekly_backend", "weekly_version", "weekly_model")
+              ):
                   return False
               verdict = proof["weekly_verdict"]
               if verdict is not None and (
@@ -216,6 +239,9 @@ jobs:
                   "pass_rate_warning": False,
                   "environment_digest": None,
                   "environment_drift": False,
+                  "weekly_backend": None,
+                  "weekly_version": None,
+                  "weekly_model": None,
                   "weekly_checkpoint": "NOT_AUTHORIZED",
                   "latest_weekly_pass": "NOT_AUTHORIZED",
                   "biweekly_candidate": "NOT_AUTHORIZED",

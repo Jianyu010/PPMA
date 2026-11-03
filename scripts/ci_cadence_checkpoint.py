@@ -42,6 +42,9 @@ from scripts.ci_weekly_proof import _good_identity, inspect, write_proof_atomic
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 _JOBS = {"audit", "weekly", "weekly_fake"}
+# The Weekly lane runs `tests.scenarios run` with no `--judge-model`, so a PASS means no judge
+# model scored an answer; the manifest pin records that fact instead of leaving the pin empty.
+_JUDGE_UNUSED = "none"
 _MAX_TEXT = 200
 _API_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
@@ -232,6 +235,14 @@ def advance(
         "checkpoint": {"state": "BLOCKED", "reason": "evidence unavailable", "ref": None},
         "proof_manifest_sha256": None,
         "environment_digest": None,
+        # #2100: what the checkpoint manifest pins, and the authenticated artifact digests it
+        # attests. Only a PASS fills them; every other decision leaves them empty.
+        "version": None,
+        "backend": None,
+        "model": None,
+        "judge": None,
+        "artifact_sha256": {},
+        "source_completed_at": None,
         "created": False,
         "biweekly_candidate": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
@@ -435,6 +446,18 @@ def advance(
         "reason": _flat(checkpoint.reason),
         "ref": proof.planned_ref,
     }
+    if checkpoint.state == "PASS":
+        # #2100: what a durable manifest is built from, fixed at the moment the tag was proven.
+        # They come from the digest-authenticated Weekly receipt (version, model), the
+        # authenticated scenario receipt (backend) and the artifact API (ZIP digests); a lane that
+        # records none of them publishes no manifest, because the build refuses an empty field.
+        result["version"] = report.get("weekly_version")
+        result["backend"] = report.get("weekly_backend")
+        result["model"] = report.get("weekly_model")
+        result["judge"] = _JUDGE_UNUSED
+        result["artifact_sha256"] = {name: artifacts[name] for name in sorted(artifacts)}
+        # The proof's own completion instant, so a rebuild publishes the same manifest.
+        result["source_completed_at"] = run.get("updated_at")
     try:
         sec_ev = secondary_evidence
         if sec_ev is None and candidate:

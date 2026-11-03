@@ -97,6 +97,15 @@ def weekly_receipt(*, state: str = "PASS") -> dict[str, Any]:
         },
         "proof_manifest_sha256": DIGEST if state == "PASS" else None,
         "environment_digest": DIGEST if state == "PASS" else None,
+        # #2100: a PASS carries what its durable manifest is built from.
+        "version": "0.0.42" if state == "PASS" else None,
+        "backend": "openai-compat" if state == "PASS" else None,
+        "model": "openai/gpt-5.1" if state == "PASS" else None,
+        "judge": "none" if state == "PASS" else None,
+        "artifact_sha256": (
+            {"audit": DIGEST, "weekly": DIGEST, "weekly_fake": DIGEST} if state == "PASS" else {}
+        ),
+        "source_completed_at": "2026-10-31T09:00:00Z" if state == "PASS" else None,
         "created": state == "PASS",
         "biweekly_candidate": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",

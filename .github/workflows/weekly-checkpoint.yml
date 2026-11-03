@@ -1,5 +1,7 @@
 # #1284: the one place a Weekly rollback checkpoint is created. It observes a *completed*
 # Weekly run (weekly-proof.yml stays read-only) and writes only refs/tags/weekly-YYYY-MM-DD.
+# #2100: on a PASS it also publishes that checkpoint's manifest as a release asset on the tag and
+# records its digest on #1370, so the evidence outlives the artifacts.
 # Not a release gate: no candidate freeze, stable release, gate status or model key.
 name: Weekly checkpoint (create-only)
 
@@ -27,6 +29,8 @@ jobs:
     permissions:
       actions: read
       contents: write
+      # #2100: one digest comment per checkpoint on the pinned reservoir index (#1370).
+      issues: write
     steps:
       # The Weekly lane runs the candidate tree, so this job never checks anything out:
       # it fetches the trusted scripts from the default branch tip (github.sha), never
@@ -42,7 +46,8 @@ jobs:
           chmod 700 "$RUNNER_TEMP/weekly-checkpoint"
           for name in ci_gate.py ci_cadence.py ci_cadence_actions.py ci_cadence_audit.py \
                       ci_cadence_week.py ci_cadence_refs.py ci_weekly_proof.py \
-                      ci_cadence_checkpoint.py ci_env_fingerprint.py; do
+                      ci_cadence_checkpoint.py ci_env_fingerprint.py \
+                      ci_checkpoint.py ci_checkpoint_manifest.py; do
             # The bearer token must never appear in curl's argv or logs.
             printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
               curl -fsSL --config - --connect-timeout 10 --max-time 30 --retry 2 \
@@ -71,6 +76,50 @@ jobs:
             --run-id "$SOURCE_RUN_ID" --attempt "$SOURCE_ATTEMPT" --sha "$SOURCE_SHA" \
             --policy-approved \
             --out "$RUNNER_TEMP/weekly-checkpoint-result/checkpoint.json"
+
+      # #2100: the durable record of what the tag froze. The tag is fetched into a scratch
+      # repository so the manifest's tree digests describe the commit the tag names; nothing is
+      # checked out or executed from it. A manifest the verifier does not accept is never
+      # published, and publishing one authorizes nothing.
+      - name: Publish the checkpoint manifest (release asset, #2100)
+        if: ${{ steps.checkpoint.outcome == 'success' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          decision="$RUNNER_TEMP/weekly-checkpoint-result/checkpoint.json"
+          read_field() {
+            python3 -I -c \
+              'import json,sys; print(json.load(open(sys.argv[1]))["checkpoint"][sys.argv[2]] or "")' \
+              "$decision" "$1"
+          }
+          state=$(read_field state)
+          if [[ "$state" != "PASS" ]]; then
+            echo "no manifest: the checkpoint decision is $state"
+            exit 0
+          fi
+          tag=$(read_field ref)
+          [[ "$tag" =~ ^weekly-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || {
+            echo "::error::the PASS decision names no weekly checkpoint tag"; exit 2; }
+          tree="$RUNNER_TEMP/weekly-checkpoint-tree"
+          rm -rf "$tree"
+          mkdir -p "$tree"
+          git init -q "$tree"
+          # The bearer token must never appear in git's argv or logs.
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
+          git -C "$tree" fetch -q --depth=1 --no-tags \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$tag:refs/tags/$tag"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          cd "$RUNNER_TEMP/weekly-checkpoint"
+          PYTHONPATH="$RUNNER_TEMP/weekly-checkpoint" PYTHONSAFEPATH=1 python3 \
+            -m scripts.ci_checkpoint_manifest \
+            --decision "$decision" --root "$tree" \
+            --out "$RUNNER_TEMP/weekly-checkpoint-result/$tag.json" \
+            --receipt "$RUNNER_TEMP/weekly-checkpoint-result/manifest.json"
 
       - name: Write fail-closed receipt even when the fetch or script fails
         id: fallback
@@ -102,6 +151,9 @@ jobs:
               "proof_manifest_sha256", "environment_digest", "created",
               "biweekly_candidate", "stable_release",
               "rows_ran", "rows_blocked", "rows_not_configured", "rows_not_proven",
+              # #2100: what the checkpoint manifest is built from; a PASS fills every one.
+              "version", "backend", "model", "judge", "artifact_sha256",
+              "source_completed_at",
           }
 
           def valid_ref(value):
@@ -167,6 +219,50 @@ jobs:
                   or re.fullmatch(r"[0-9a-f]{64}", env_digest) is None
               ):
                   return False
+              def valid_label(value, limit):
+                  # Bounded printable ASCII: the values are quoted in the release body and
+                  # the #1370 comment, never rendered as Markdown or a link.
+                  return value is None or (
+                      isinstance(value, str)
+                      and 0 < len(value) <= limit
+                      and value.isascii()
+                      and value.isprintable()
+                  )
+              if not valid_label(report["version"], 40) or not all(
+                  valid_label(report[key], 120) for key in ("backend", "model", "judge")
+              ):
+                  return False
+              artifact_digests = report["artifact_sha256"]
+              if (
+                  not isinstance(artifact_digests, dict)
+                  or any(
+                      name not in ("audit", "weekly", "weekly_fake")
+                      or not isinstance(value, str)
+                      or re.fullmatch(r"[0-9a-f]{64}", value) is None
+                      for name, value in artifact_digests.items()
+                  )
+              ):
+                  return False
+              completed_at = report["source_completed_at"]
+              if completed_at is not None:
+                  if not isinstance(completed_at, str) or len(completed_at) > 40:
+                      return False
+                  try:
+                      moment = datetime.datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+                  except ValueError:
+                      return False
+                  if moment.utcoffset() != datetime.timedelta(0):
+                      return False
+              # #2100: only a proven PASS carries a manifest's inputs.
+              manifest_inputs = (
+                  report["version"], report["backend"], report["model"], report["judge"],
+                  report["source_completed_at"],
+              )
+              if checkpoint["state"] != "PASS" and (
+                  artifact_digests
+                  or any(value is not None for value in manifest_inputs)
+              ):
+                  return False
               def valid_row(value):
                   # Producer IDs follow ci_cadence.ROW_ID_PATTERN; these
                   # are not free-form executor descriptions.
@@ -225,6 +321,10 @@ jobs:
                   or report.get("environment_digest") is None
                   or report["proven_nightly_sha"] is None
                   or report["proven_nightly_attempt"] is None
+                  # #2100: a PASS that records none of these publishes no manifest, so the
+                  # checkpoint would have no durable evidence. Loud, not silent.
+                  or any(value is None for value in manifest_inputs)
+                  or set(artifact_digests) != {"audit", "weekly", "weekly_fake"}
               ):
                   return False
               # A release week runs the biweekly lane, so no Weekly checkpoint, no ref
@@ -266,6 +366,12 @@ jobs:
                   },
                   "proof_manifest_sha256": None,
                   "environment_digest": None,
+                  "version": None,
+                  "backend": None,
+                  "model": None,
+                  "judge": None,
+                  "artifact_sha256": {},
+                  "source_completed_at": None,
                   "created": False,
                   "biweekly_candidate": "NOT_AUTHORIZED",
                   "stable_release": "NOT_AUTHORIZED",
@@ -299,7 +405,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: weekly-checkpoint-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
-          path: ${{ runner.temp }}/weekly-checkpoint-result/checkpoint.json
+          # The decision, and on a PASS the published manifest and its publication receipt.
+          path: ${{ runner.temp }}/weekly-checkpoint-result/
           # #2100: a Weekly receipt is checkpoint evidence; the standard keeps it a year.
           retention-days: 365
           if-no-files-found: warn
