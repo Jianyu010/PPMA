@@ -156,7 +156,7 @@ jobs:
 
       - name: Publish redacted audit for inspection
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cadence-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -717,7 +717,7 @@ jobs:
 
       - name: Publish redacted Weekly receipt and bounded soak checks (no raw model transcripts)
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: weekly-execution-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -910,7 +910,7 @@ jobs:
 
       - name: Publish redacted fake observations (never a promotion receipt)
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: weekly-fake-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -1031,7 +1031,7 @@ jobs:
       - name: Upload the decision
         if: ${{ always() }}
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: weekly-promotion-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/promotion-plan.json
@@ -1087,7 +1087,7 @@ jobs:
             --tier "$TIER" --backend "$BACKEND" --output .ppma/missions-cadence
       - name: Publish diagnostics (not release attestation)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: missions-${{ github.run_id }}-${{ github.run_attempt }}-openai-compat
           path: |
@@ -1147,7 +1147,7 @@ jobs:
 
       - name: Publish the audit record (not release attestation)
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: case-audit-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/case-audit/audit.json
@@ -1333,7 +1333,7 @@ jobs:
       - name: Publish candidate input observation (never a freeze or release)
         id: upload
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: candidate-inputs-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate-pins-receipt.json
@@ -1440,7 +1440,7 @@ jobs:
         # A report the guard refused is never published: an invalid or unbound verdict
         # must not survive as the candidate's evidence.
         if: ${{ always() && steps.guard.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-matrix-${{ needs.audit.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release-matrix/report.json

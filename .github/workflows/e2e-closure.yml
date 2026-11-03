@@ -45,7 +45,7 @@ jobs:
           cat "$RUNNER_TEMP/e2e-closure.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the bounded read-only report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-closure-${{ github.run_id }}-${{ github.run_attempt }}
           path: |

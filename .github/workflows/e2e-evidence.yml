@@ -392,7 +392,7 @@ jobs:
       - name: Upload the bounded evidence artifact
         if: ${{ always() }}
         timeout-minutes: 10
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-evidence-${{ inputs.issue }}-${{ inputs.route }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |

@@ -428,7 +428,7 @@ jobs:
       - name: Upload synthetic browser evidence (not release evidence)
         id: upload
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           # Attempt-unique, and deliberately ending at the run id: the Nightly findings job
           # downloads `*-<run_id>-*`, so a trailing attempt segment would pull GUI JSON and

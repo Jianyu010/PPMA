@@ -174,7 +174,7 @@ jobs:
           PY
 
       - name: Upload the sign-off artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: manual-signoff-${{ inputs.candidate_sha }}-${{ inputs.platform }}
           path: ${{ runner.temp }}/signoff/signoff.yaml

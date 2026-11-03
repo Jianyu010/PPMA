@@ -98,7 +98,7 @@ jobs:
         # Missing evidence is visible on this step but never blocks a release: it is an
         # observation, not the gate.
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-matrix-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/release/release-matrix-report.json
@@ -171,7 +171,7 @@ jobs:
       - name: Keep redacted stable ref audit with this run
         if: ${{ always() && steps.fetch.outcome == 'success' }}
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-stable-ref-audit-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
