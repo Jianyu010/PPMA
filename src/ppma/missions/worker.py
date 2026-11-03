@@ -335,19 +335,6 @@ async def run_dispatch(
                 result,
                 log=f"{result.log}; {diagnostic}" if result.log else diagnostic,
             )
-        if result.outcome is DispatchOutcome.TIMED_OUT:
-            # The same structured evidence as the raised timeout (#2240), beside whatever the
-            # harness itself reported; and no effect from an unfinished run: it stages no
-            # artifact and offers no proposed change, as ``BUDGET_EXCEEDED`` clears them, while
-            # its report, evidence and log stay as diagnosis (review F1).
-            result = replace(
-                result,
-                artifacts=(),
-                proposed_delta=None,
-                evidence=(*result.evidence, _observed_evidence(progress))
-                if progress.observed()
-                else result.evidence,
-            )
     if result.outcome is DispatchOutcome.COMPLETED and progress.observed():
         # #1466: the Core reviews a proposal from what the engine actually did. The mission's
         # own evidence is its claims; this line is PPMA's content-free observation of the
@@ -385,6 +372,21 @@ async def run_dispatch(
             "artifact path escapes the dispatch workspace",
             clock(),
             result=result,
+        )
+    if result.outcome is DispatchOutcome.TIMED_OUT:
+        # #2240: the structured evidence the raised timeout carries, beside whatever the harness
+        # itself reported — and no effect from a run that never finished: it stages no artifact
+        # and offers no proposed change, as ``BUDGET_EXCEEDED`` clears them, while its report,
+        # evidence and log stay as diagnosis (review F1). Its artifacts are cleared only after
+        # the containment check read them, so an escaping path is still the FAILED proposal it
+        # was rather than a TIMED_OUT whose guard never ran (review F2).
+        result = replace(
+            result,
+            artifacts=(),
+            proposed_delta=None,
+            evidence=(*result.evidence, _observed_evidence(progress))
+            if progress.observed()
+            else result.evidence,
         )
     if result.outcome is DispatchOutcome.COMPLETED:
         violation = _budget_violation(envelope, result)

@@ -263,6 +263,30 @@ async def test_an_in_band_timeout_stages_no_effect_from_the_unfinished_run(
 
 
 @pytest.mark.anyio
+async def test_an_escaping_artifact_still_fails_an_in_band_timeout(tmp_path: Path) -> None:
+    """#2240 F2: clearing a timed-out run's effects must not hide its escaping artifact path.
+
+    The containment check reads the harness's own artifacts, so a path that leaves the workspace
+    is still the FAILED proposal it was rather than a TIMED_OUT whose guard never ran.
+    """
+
+    class EscapingHarness:
+        name = "claude-code"
+
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            return replace(
+                _result(artifacts=(Artifact(Path("../outside.txt"), "text/plain", "output"),)),
+                outcome=DispatchOutcome.TIMED_OUT,
+                log="provider timeout",
+            )
+
+    result = await run_dispatch(EscapingHarness(), _envelope(tmp_path))
+    assert result.outcome is DispatchOutcome.FAILED
+    assert "artifact path escapes the dispatch workspace" in result.log
+    assert result.artifacts == ()
+
+
+@pytest.mark.anyio
 async def test_failure_after_progress_keeps_the_diagnostic(tmp_path: Path) -> None:
     class FailingHarness:
         name = "claude-code"
