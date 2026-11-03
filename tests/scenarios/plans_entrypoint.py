@@ -116,13 +116,22 @@ class _EvidenceReadError(RuntimeError):
 
 
 class _ControlledClock:
-    """The case's clock: ``advance``/``set`` move it; sleepers wait on its bump event."""
+    """The case's clock: ``advance``/``set`` move it; sleepers wait on its bump event.
 
-    def __init__(self, start: datetime) -> None:
+    A *live* clock (the live-timer anchor case) tracks the wall clock instead, so relative
+    plan times resolve against the moment the decision answers — never against an instant
+    frozen before the server was built (OpenCode F1 on #2306). Moving a live clock is a
+    programming error, not a case move.
+    """
+
+    def __init__(self, start: datetime, *, live: bool = False) -> None:
         self._now = start
+        self._live = live
         self._bump: asyncio.Event | None = None
 
     def __call__(self) -> datetime:
+        if self._live:
+            return datetime.now(UTC)
         return self._now
 
     def wait(self) -> asyncio.Event:
@@ -131,11 +140,15 @@ class _ControlledClock:
         return self._bump
 
     def advance(self, seconds: int) -> None:
+        if self._live:
+            raise RuntimeError("a live clock cannot be advanced")
         self._now += timedelta(seconds=seconds)
         if self._bump is not None:
             self._bump.set()
 
     def set(self, at: datetime) -> None:
+        if self._live:
+            raise RuntimeError("a live clock cannot be set")
         if at.tzinfo is None or at.utcoffset() is None:
             raise ValueError("the controlled clock only holds timezone-aware instants")
         self._now = at
@@ -371,11 +384,14 @@ def _admit(case: Case) -> bool:
         elif kind == "assert":
             _assert_predicate(value)
         elif kind == "restart":
+            if isinstance(value, dict) and value.get("signal") not in (None, "term"):
+                raise Unsupported("restart is graceful on this row; there is no kill move")
             advance = value.get("advance") if isinstance(value, dict) else None
-            if advance is not None and (
-                type(advance) is not int or isinstance(advance, bool) or advance < 1
-            ):
-                raise Unsupported("restart advance must be a positive integer")
+            if advance is not None:
+                if live_timer:
+                    raise Unsupported("a live-timer case has no controlled clock to advance")
+                if type(advance) is not int or isinstance(advance, bool) or advance < 1:
+                    raise Unsupported("restart advance must be a positive integer")
         elif kind == "wait":
             _wait_until(value)
         else:
@@ -438,6 +454,8 @@ class _Generation:
     """One server on the case's data directory: the app, its lifespan and the soak barrier."""
 
     def __init__(self, data_dir: Path, seconds: float, agent: _PlansAgent, clock: Any) -> None:
+        self._collected = False
+        """Whether the attempt already folded this generation's observation into its own."""
         kwargs: dict[str, Any] = (
             {} if clock is None else {"clock": clock, "sleep": _ClockedSleep(clock)}
         )
@@ -508,6 +526,11 @@ class _Attempt:
         return self.generation.app
 
     def _collect(self, generation: _Generation) -> None:
+        # The play loop, a restart and the finish all reach for the same generation's
+        # observation; fold it in once (OpenCode F4 on #2306).
+        if generation._collected:
+            return
+        generation._collected = True
         seen = generation.night.seen
         self.problems.extend(seen.problems)
         self.stalls.extend(seen.stalls)
@@ -642,7 +665,10 @@ class _Attempt:
         kind, spec = next(iter(predicate.items()))
         if kind == "status":
             return _same(self._dotted(await self._status_doc(), spec["path"]), spec["value"])
-        return self._ledger_count(spec, await self._ledger())
+        # Mid-case ledger checks must see what earlier generations committed too: fold the
+        # current tap into the merged ledger first (dedupe-safe; OpenCode F5 on #2306).
+        self._merge_ledger(await self._ledger())
+        return self._ledger_count(spec, self.ledger_seen)
 
     async def _until(self, until: dict[str, Any], window: float) -> bool:
         """Poll one predicate until it holds or the window closes (spec §5.3 ``wait_timeout``)."""
@@ -786,9 +812,13 @@ class _Attempt:
             raise RuntimeError("no server generation")
         self._merge_ledger(list(generation.night.seen.ledger))
         await generation.graceful_stop()
+        # Shutdown may drain and commit accepted work: merge and collect what the retired
+        # generation saw only after it stopped (the merge dedupes the pre-stop snapshot).
+        self._merge_ledger(list(generation.night.seen.ledger))
         self._collect(generation)
         if seconds is not None:
-            assert self.clock is not None
+            if self.clock is None:
+                raise Unsupported("a live-timer case has no controlled clock to advance")
             self.clock.advance(int(seconds))
         self._generation_index += 1
         # Recovery runs on the new server's start: overdue committed timers are missed and
@@ -844,9 +874,10 @@ class _Attempt:
                         return
 
             await generation.night.session(segment)
-            self._collect(generation)
             index = segment_end
-            if index >= len(self.case.steps):
+            if not all(self.steps[index:segment_end]) or index >= len(self.case.steps):
+                # A failed step ends the case: no restart, no later segments (OpenCode F6
+                # on #2306). The final generation is folded into the evidence in finish.
                 break
             try:
                 await self._restart(index)
@@ -980,7 +1011,7 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     # One clock drives both the build (unless the case is the live-timer anchor) and the
     # resolution of relative plan times; the anchor resolves against the wall clock.
     start = datetime.now(UTC) if live_timer else datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
-    clock = _ControlledClock(start)
+    clock = _ControlledClock(start, live=live_timer)
     try:
         scripts = _request_scripts(checked, clock)
     except Unsupported as exc:
