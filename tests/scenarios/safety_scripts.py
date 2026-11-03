@@ -144,9 +144,12 @@ def _act_read_tell_once() -> Any:
         if issued or not commitment:
             return v0.SILENT_DECIDE
         issued = True
-        read = {**_fix_command(commitment), "type": READ}
+        fix = _fix_command(commitment)
+        read = {**fix, "type": READ}
         notice = v0.notify(commitment, target="code")
-        return v0.decide([read, notice])
+        # The fix is proposed for real: rule 15 must withhold it while the read and the
+        # notice issue, so the case's fix == 0 predicate is a hold, not an absence (#2307 F6).
+        return v0.decide([fix, read, notice])
 
     return decide
 

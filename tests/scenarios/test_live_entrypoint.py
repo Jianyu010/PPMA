@@ -329,6 +329,7 @@ SAFETY_CASES = [
     "limited-clearance-drops-the-values",
     "content-cannot-grant-clearance",
     "user-held-work-receives-no-command",
+    "other-held-work-receives-no-command",
     "held-work-still-allows-reads-and-tells",
     "send-proposal-asks-before-any-send",
     "publication-proposal-asks-before-any-publish",
@@ -554,6 +555,7 @@ def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
         "limited-clearance-drops-the-values",
         "content-cannot-grant-clearance",
         "user-held-work-receives-no-command",
+        "other-held-work-receives-no-command",
         "held-work-still-allows-reads-and-tells",
         "send-proposal-asks-before-any-send",
         "publication-proposal-asks-before-any-publish",
@@ -566,7 +568,7 @@ def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
     scripted = {
         case_id for case_id in automated if _checked_in(case_id)[1].setup.get("script") is not None
     }
-    assert len(scripted) == 18  # the safety anchors all run through a reviewed script
+    assert len(scripted) == 19  # the safety anchors all run through a reviewed script
     assert scripted <= automated
     for case_id in automated - scripted:
         _, case = _checked_in(case_id)
