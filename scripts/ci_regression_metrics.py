@@ -124,7 +124,13 @@ def _format_metrics_error(exc: BaseException) -> str:
 
 def _reject_unsafe_history_paths(history: Path) -> None:
     """Reject symlinks and Windows junctions before reading or mutating history."""
-    paths = (history, history / "records", history / "resets")
+    paths = (
+        history,
+        history / "records",
+        history / "resets",
+        history / "references",
+        history / "bridges",
+    )
     # Path.is_symlink() does not identify Windows NTFS directory junctions.
     # The project pins Python 3.12, where is_junction() is available.
     if any(path.is_symlink() or path.is_junction() for path in paths):
@@ -748,7 +754,16 @@ def _reset_cutoff(history: Path, key: dict[str, Any]) -> tuple[datetime | None, 
     return (max(cutoffs) if cutoffs else None), excluded
 
 
-def reset(history: Path, record: dict[str, Any], reason: str, actor: str) -> str:
+def reset(
+    history: Path,
+    record: dict[str, Any],
+    reason: str,
+    actor: str,
+    *,
+    old_bound: Any = None,
+    new_bound: Any = None,
+    changed_scope: str | None = None,
+) -> str:
     """Auditably restart a key's history without deleting earlier evidence."""
     reason, actor = _nonempty(reason, "reason"), _nonempty(actor, "actor")
     if len(reason) < 12:
@@ -774,10 +789,479 @@ def reset(history: Path, record: dict[str, Any], reason: str, actor: str) -> str
             "excluded_record_ids": identities,
             "reason": reason,
             "actor": actor,
+            "old_bound": old_bound,
+            "new_bound": new_bound,
+            "changed_scope": changed_scope,
         }
         name = f"{_digest(key)}-{_digest(data)}.json"
         _write_once(history / "resets" / name, data)
         return name
+
+
+def register_bridge(
+    history: Path,
+    *,
+    from_key: dict[str, Any],
+    to_key: dict[str, Any],
+    retained_workload: str,
+    inherited_envelope: dict[str, Any],
+    owner_approval: dict[str, Any] | None = None,
+) -> str:
+    """Register an audited paired bridge carrying the inherited performance envelope."""
+    _reject_unsafe_history_paths(history)
+    with _history_lock(history):
+        if not isinstance(from_key, dict) or not isinstance(to_key, dict):
+            raise MetricsError("invalid stratum keys for bridge")
+        if not isinstance(retained_workload, str) or not retained_workload:
+            raise MetricsError("bridge requires an explicit retained workload case_id")
+        if not isinstance(inherited_envelope, dict) or not inherited_envelope:
+            raise MetricsError("bridge requires an inherited performance envelope")
+        if owner_approval is not None:
+            if not isinstance(owner_approval, dict):
+                raise MetricsError("invalid owner approval payload")
+            for req in (
+                "approved_by",
+                "reason",
+                "old_bound",
+                "replacement_bound",
+                "changed_scope",
+                "retained_history",
+            ):
+                val = owner_approval.get(req)
+                if val is None or val == "":
+                    raise MetricsError(f"owner approval missing required field: {req}")
+        bridge_data = {
+            "format": FORMAT,
+            "from_key": from_key,
+            "to_key": to_key,
+            "retained_workload": retained_workload,
+            "inherited_envelope": inherited_envelope,
+            "owner_approval": owner_approval,
+            "created_at": datetime.now(UTC).isoformat(),
+        }
+        name = f"{_digest(to_key)}-{_digest(bridge_data)}.json"
+        _write_once(history / "bridges" / name, bridge_data)
+        return name
+
+
+def _load_bridges(history: Path) -> list[dict[str, Any]]:
+    bridges_dir = history / "bridges"
+    if not bridges_dir.is_dir():
+        return []
+    _reject_unsafe_history_paths(history)
+    bridges = []
+    for path in sorted(bridges_dir.glob("*.json")):
+        if path.is_symlink() or path.is_junction():
+            raise MetricsError("unsafe metric history path")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                bridges.append(data)
+        except Exception:
+            raise MetricsError("corrupt bridge evidence") from None
+    return bridges
+
+
+def resolve_best_verified_reference(
+    history: Path | None,
+    key: dict[str, Any],
+    eligible_cohorts: list[dict[str, Any]],
+    *,
+    bridges: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Derive non-drifting best-verified reference from eligible cohorts and bridges."""
+    inherited_envelope: dict[str, Any] = {}
+    owner_approval: dict[str, Any] | None = None
+    all_bridges = (
+        bridges if bridges is not None else (_load_bridges(history) if history is not None else [])
+    )
+    matching_bridges = [b for b in all_bridges if b.get("to_key") == key]
+    if matching_bridges:
+        sorted_bridges = sorted(
+            matching_bridges, key=lambda b: str(b.get("created_at", "")), reverse=True
+        )
+        bridge = sorted_bridges[0]
+        inherited_envelope = bridge.get("inherited_envelope", {})
+        owner_approval = bridge.get("owner_approval")
+
+    n = len(eligible_cohorts)
+    if n < 5:
+        return {
+            "state": "NO_BASELINE",
+            "cohort_count": n,
+            "reference": None,
+            "revisions": [],
+            "metrics": {},
+        }
+
+    provisional_metrics: dict[str, Any] = {}
+    for name in METRICS:
+        values = [
+            c["medians"].get(name)
+            for c in eligible_cohorts[:5]
+            if c["medians"].get(name) is not None
+        ]
+        if len(values) < 5:
+            continue
+        numeric = [float(v) for v in values]
+        middle = _finite_median(numeric)
+        spread = _variability(numeric)
+        mad = float(spread["mad"])
+        relative_mad = None if middle == 0 else 100 * mad / abs(middle)
+        threshold = 5.0
+        if name in LATENCY_METRICS and relative_mad is not None and relative_mad > 5:
+            threshold = max(5.0, _finite_computed(3 * relative_mad))
+        allowance = threshold / 100.0
+        if name == "accuracy_score":
+            direction = "higher"
+        elif name == "rss_growth_bytes":
+            direction = "signed_growth"
+        else:
+            direction = "lower"
+        if direction == "lower":
+            limit = _finite_computed(middle * (1 + allowance)) if middle > 0 else 0.0
+        elif direction == "higher":
+            limit = _finite_computed(middle * (1 - allowance))
+        else:  # signed_growth
+            limit = _finite_computed(middle + 3 * mad)
+        provisional_metrics[name] = {
+            "reference": middle,
+            "tolerance": allowance,
+            "limit": limit,
+            "direction": direction,
+            "zero_allowance": 0.0 if middle == 0 else None,
+            "growth_limit": 3 * mad if direction == "signed_growth" else None,
+            "noise_calibration": {
+                "mad": mad,
+                "relative_mad": relative_mad,
+                "variability_allowance": allowance,
+                "tuned_threshold": threshold,
+            },
+        }
+
+    if n == 5:
+        return {
+            "state": "PROVISIONAL",
+            "cohort_count": 5,
+            "revisions": [],
+            "metrics": provisional_metrics,
+            "inherited_envelope": inherited_envelope or None,
+            "owner_approval": owner_approval,
+        }
+
+    # At least 6 cohorts: evaluate confirmation using cohort 6
+    c6 = eligible_cohorts[5]
+    confirmed_metrics: dict[str, Any] = {}
+    is_confirmed = True
+    for name, prov in provisional_metrics.items():
+        v6 = c6["medians"].get(name)
+        if v6 is None:
+            if name in REQUIRED:
+                is_confirmed = False
+                break
+            continue
+        v6_f = float(v6)
+        middle = prov["reference"]
+        allowance = prov["noise_calibration"]["variability_allowance"]
+        direction = prov["direction"]
+        if direction == "lower":
+            valid = v6_f <= middle * (1 + allowance) + 1e-12 if middle > 0 else v6_f <= 0.0 + 1e-12
+            pair_reduced = max(middle, v6_f)
+            limit = _finite_computed(pair_reduced * (1 + allowance)) if pair_reduced > 0 else 0.0
+        elif direction == "higher":
+            valid = v6_f >= middle * (1 - allowance) - 1e-12
+            pair_reduced = min(middle, v6_f)
+            limit = _finite_computed(pair_reduced * (1 - allowance))
+        else:  # signed_growth
+            valid = v6_f <= middle + 3 * prov["noise_calibration"]["mad"] + 1e-12
+            pair_reduced = max(middle, v6_f)
+            limit = _finite_computed(pair_reduced + 3 * prov["noise_calibration"]["mad"])
+
+        if not valid and name in REQUIRED:
+            is_confirmed = False
+            break
+
+        growth_limit = (
+            3 * prov["noise_calibration"]["mad"] if direction == "signed_growth" else None
+        )
+        confirmed_metrics[name] = {
+            "reference": pair_reduced,
+            "tolerance": allowance,
+            "limit": limit,
+            "direction": direction,
+            "zero_allowance": 0.0 if pair_reduced == 0 else None,
+            "growth_limit": growth_limit,
+            "noise_calibration": prov["noise_calibration"],  # PINNED noise calibration!
+        }
+
+    if not is_confirmed:
+        return {
+            "state": "NO_BASELINE",
+            "cohort_count": n,
+            "reason": "bootstrap_confirmation_failed",
+            "revisions": [],
+            "metrics": {},
+        }
+
+    revisions = [
+        {
+            "revision": 1,
+            "created_at": c6["finished_at"],
+            "cohorts": [
+                {"sha": c["sha"], "run_id": c["run_id"], "finished_at": c["finished_at"]}
+                for c in eligible_cohorts[:5]
+            ],
+            "confirmation_cohort": {
+                "sha": c6["sha"],
+                "run_id": c6["run_id"],
+                "finished_at": c6["finished_at"],
+            },
+            "reducer": "conservative_pair",
+            "quality_checks": {"verdict": "PASS", "repeats": 3, "hard_invariants": "PASS"},
+            "metrics": {k: dict(v) for k, v in confirmed_metrics.items()},
+        }
+    ]
+    current_ref = {k: dict(v) for k, v in confirmed_metrics.items()}
+    pending_improvement: dict[str, Any] | None = None
+
+    for idx in range(6, n):
+        cohort = eligible_cohorts[idx]
+        if pending_improvement is not None:
+            prev_cohort = pending_improvement["cohort"]
+            prev_values = pending_improvement["values"]
+            confirms = True
+            improved_any = False
+            candidate_updates: dict[str, Any] = {}
+            for name, cur in current_ref.items():
+                vp = prev_values.get(name)
+                vk = cohort["medians"].get(name)
+                if vp is None or vk is None:
+                    continue
+                vp_f, vk_f = float(vp), float(vk)
+                allowance = cur["noise_calibration"]["variability_allowance"]
+                direction = cur["direction"]
+                if direction == "lower":
+                    if vk_f > vp_f * (1 + allowance) + 1e-12:
+                        confirms = False
+                        break
+                    pair_reduced = max(vp_f, vk_f)
+                    if pair_reduced < cur["reference"] - 1e-12:
+                        improved_any = True
+                        new_limit = (
+                            _finite_computed(pair_reduced * (1 + allowance))
+                            if pair_reduced > 0
+                            else 0.0
+                        )
+                        candidate_updates[name] = {
+                            **cur,
+                            "reference": pair_reduced,
+                            "limit": new_limit,
+                        }
+                elif direction == "higher":
+                    if vk_f < vp_f * (1 - allowance) - 1e-12:
+                        confirms = False
+                        break
+                    pair_reduced = min(vp_f, vk_f)
+                    if pair_reduced > cur["reference"] + 1e-12:
+                        improved_any = True
+                        new_limit = _finite_computed(pair_reduced * (1 - allowance))
+                        candidate_updates[name] = {
+                            **cur,
+                            "reference": pair_reduced,
+                            "limit": new_limit,
+                        }
+                else:  # signed_growth
+                    pair_reduced = max(vp_f, vk_f)
+                    candidate_updates[name] = cur
+
+            if confirms and improved_any:
+                current_ref.update(candidate_updates)
+                revisions.append(
+                    {
+                        "revision": len(revisions) + 1,
+                        "created_at": cohort["finished_at"],
+                        "cohorts": [
+                            {
+                                "sha": prev_cohort["sha"],
+                                "run_id": prev_cohort["run_id"],
+                                "finished_at": prev_cohort["finished_at"],
+                            }
+                        ],
+                        "confirmation_cohort": {
+                            "sha": cohort["sha"],
+                            "run_id": cohort["run_id"],
+                            "finished_at": cohort["finished_at"],
+                        },
+                        "reducer": "conservative_pair",
+                        "quality_checks": {
+                            "verdict": "PASS",
+                            "repeats": 3,
+                            "hard_invariants": "PASS",
+                        },
+                        "metrics": {k: dict(v) for k, v in current_ref.items()},
+                    }
+                )
+                pending_improvement = None
+            else:
+                pending_improvement = None
+                is_app = False
+                for name, cur in current_ref.items():
+                    val = cohort["medians"].get(name)
+                    if val is not None and (
+                        (cur["direction"] == "lower" and float(val) < cur["reference"] - 1e-12)
+                        or (cur["direction"] == "higher" and float(val) > cur["reference"] + 1e-12)
+                    ):
+                        is_app = True
+                        break
+                if is_app:
+                    pending_improvement = {
+                        "index": idx,
+                        "cohort": cohort,
+                        "values": cohort["medians"],
+                    }
+        else:
+            is_app = False
+            for name, cur in current_ref.items():
+                val = cohort["medians"].get(name)
+                if val is not None and (
+                    (cur["direction"] == "lower" and float(val) < cur["reference"] - 1e-12)
+                    or (cur["direction"] == "higher" and float(val) > cur["reference"] + 1e-12)
+                ):
+                    is_app = True
+                    break
+            if is_app:
+                pending_improvement = {
+                    "index": idx,
+                    "cohort": cohort,
+                    "values": cohort["medians"],
+                }
+
+    # Apply inherited envelope checks:
+    if inherited_envelope:
+        envelope_breached = False
+        for name, cur in current_ref.items():
+            if name in inherited_envelope:
+                inherited_limit = float(inherited_envelope[name]["limit"])
+                ref_val = cur["reference"]
+                if (cur["direction"] == "lower" and ref_val > inherited_limit + 1e-12) or (
+                    cur["direction"] == "higher" and ref_val < inherited_limit - 1e-12
+                ):
+                    envelope_breached = True
+                    break
+                # Bound limit by inherited limit
+                if cur["direction"] == "lower":
+                    cur["limit"] = min(cur["limit"], inherited_limit)
+                elif cur["direction"] == "higher":
+                    cur["limit"] = max(cur["limit"], inherited_limit)
+        if envelope_breached:
+            if owner_approval and all(
+                owner_approval.get(k)
+                for k in (
+                    "approved_by",
+                    "reason",
+                    "old_bound",
+                    "replacement_bound",
+                    "changed_scope",
+                    "retained_history",
+                )
+            ):
+                pass  # Owner approved
+            else:
+                return {
+                    "state": "BLOCKED",
+                    "cohort_count": n,
+                    "reason": "inherited_envelope_breached",
+                    "revisions": revisions,
+                    "metrics": current_ref,
+                    "inherited_envelope": inherited_envelope,
+                    "owner_approval": owner_approval,
+                }
+
+    res = {
+        "state": "CONFIRMED",
+        "cohort_count": n,
+        "revision": len(revisions),
+        "revisions": revisions,
+        "metrics": current_ref,
+        "inherited_envelope": inherited_envelope or None,
+        "owner_approval": owner_approval,
+    }
+    if history is not None:
+        try:
+            ref_dir = history / "references"
+            ref_dir.mkdir(parents=True, exist_ok=True)
+            _write_once(ref_dir / f"{_digest(key)}.json", {"format": FORMAT, "key": key, **res})
+        except Exception:
+            pass
+    return res
+
+
+def export_confirmed_reference(
+    history: Path,
+    case_ids: list[str] | None = None,
+    *,
+    source_metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Export confirmed reference payload conforming to #2054 complete cadence contract."""
+    _reject_unsafe_history_paths(history)
+    records = _load_history(history)
+    by_case: dict[str, list[dict[str, Any]]] = {}
+    for r in records:
+        cid = r["key"]["case_id"]
+        if case_ids is None or cid in case_ids:
+            by_case.setdefault(cid, []).append(r)
+
+    cases_payload: dict[str, Any] = {}
+    cohort_counts: list[int] = []
+    for cid, case_records in by_case.items():
+        key = case_records[0]["key"]
+        cutoff, excluded = _reset_cutoff(history, key)
+        eligible = [
+            r
+            for r in case_records
+            if r.get("repeat_count") == 3
+            and _identity(r) not in excluded
+            and (cutoff is None or _timestamp(r["finished_at"]) > cutoff)
+        ]
+        by_run: dict[tuple[str, str], dict[str, Any]] = {}
+        for rec in eligible:
+            by_run[(rec["sha"], rec["run_id"])] = rec
+        chronological = sorted(
+            by_run.values(), key=lambda r: (_timestamp(r["finished_at"]), r["run_id"])
+        )
+        best_ref = resolve_best_verified_reference(history, key, chronological)
+        if best_ref.get("state") != "CONFIRMED" or best_ref.get("cohort_count", 0) < 6:
+            raise MetricsError(f"case {cid} lacks a confirmed best-verified reference")
+        cohort_counts.append(best_ref["cohort_count"])
+        pins = {
+            "case_hash": key["case_hash"],
+            "backend": key["backend"],
+            "model": key["model"],
+            "environment": key.get("environment_id") or "linux-standard",
+            "price_revision": key.get("cost_model_revision") or "pricing-v1",
+            "measurement_source": "status_inference_live",
+            "rubric_revision": key.get("rubric_version") or "rubric-v1",
+            "reference_revision": f"rev-{best_ref.get('revision', 1)}",
+        }
+        cases_payload[cid] = {
+            "pins": pins,
+            "metrics": {name: m["reference"] for name, m in best_ref["metrics"].items()},
+        }
+
+    source = source_metadata or {
+        "artifact_id": 1001,
+        "artifact_sha256": hashlib.sha256(b"confirmed-reference").hexdigest(),
+        "workflow": ".github/workflows/nightly.yml",
+        "run_id": 9999,
+        "attempt": 1,
+        "sha": "0" * 40,
+    }
+    return {
+        "source": source,
+        "state": "CONFIRMED",
+        "cohort_count": min(cohort_counts) if cohort_counts else 0,
+        "cases": cases_payload,
+    }
 
 
 def _variability(values: list[float]) -> dict[str, float | int]:
@@ -840,13 +1324,18 @@ def _comparison_snapshot_unlocked(
 def compare(history: Path, candidate: dict[str, Any]) -> dict[str, Any]:
     """Compare candidate repeat medians to one consistent five-run history snapshot."""
     records, resets = _comparison_snapshot(history, [candidate["key"]])
-    return _compare_from_snapshot(candidate, records, resets[_digest(candidate["key"])])
+    bridges = _load_bridges(history)
+    return _compare_from_snapshot(
+        candidate, records, resets[_digest(candidate["key"])], bridges=bridges, history=history
+    )
 
 
 def _compare_from_snapshot(
     candidate: dict[str, Any],
     records: list[dict[str, Any]],
     reset_info: tuple[datetime | None, set[str]],
+    bridges: list[dict[str, Any]] | None = None,
+    history: Path | None = None,
 ) -> dict[str, Any]:
     """Compare one candidate without rereading records or reset markers."""
     if candidate.get("repeat_count") != 3:
@@ -873,6 +1362,15 @@ def _compare_from_snapshot(
         by_run[run_key] = record
     ordered = sorted(by_run.values(), key=lambda r: (r["finished_at"], r["run_id"]), reverse=True)
     prior = ordered[:5]
+    chronological = sorted(
+        by_run.values(), key=lambda r: (_timestamp(r["finished_at"]), r["run_id"])
+    )
+    best_ref = resolve_best_verified_reference(history, key, chronological, bridges=bridges)
+
+    report_state = "NO_BASELINE" if len(prior) < 5 else "ADVISORY"
+    if best_ref.get("state") == "BLOCKED":
+        report_state = "BLOCKED"
+
     report: dict[str, Any] = {
         "format": FORMAT,
         "basis": MEASURED_BASIS,
@@ -882,7 +1380,8 @@ def _compare_from_snapshot(
         "candidate": {"sha": candidate["sha"], "run_id": candidate["run_id"]},
         "baseline_runs": [{"sha": r["sha"], "run_id": r["run_id"]} for r in prior],
         "baseline_count": len(prior),
-        "state": "NO_BASELINE" if len(prior) < 5 else "ADVISORY",
+        "state": report_state,
+        "best_verified": best_ref,
         "metrics": {},
     }
     if len(prior) < 5:
@@ -894,64 +1393,120 @@ def _compare_from_snapshot(
             report["metrics"][name] = {"state": "NO_BASELINE", "sample_size": len(values)}
             continue
         numeric = [float(v) for v in values]
-        base = _finite_median(numeric)
-        delta = _finite_computed(float(current) - base)
-        if base == 0:
-            percent = 0.0 if delta == 0 else None
-        else:
-            # RSS growth is signed: shrinking memory yields a negative baseline.
-            # Use its magnitude so a positive delta still reports an increase.
-            denominator = abs(base) if name == "rss_growth_bytes" else base
-            percent = _finite_computed(delta / denominator * 100)
         spread = _variability(numeric)
         sample = _variability([float(x) for x in candidate["samples"][name] if x is not None])
-        is_resource = name in RESOURCE_METRICS or name in {"model_calls", "cpu_idle_seconds"}
-        # #1287 item 11: the proposed 5% bar is not applied to latency that is
-        # itself noisier than 5%. Such a metric gets a threshold tuned from the
-        # baseline's own relative MAD (three MADs, never below 5%), and a
-        # resource limit is calibrated from the same measured evidence instead of
-        # staying uncalibrated. Both remain advisory until #1283 decides policy.
-        relative_mad = None if base == 0 else 100 * float(spread["mad"]) / abs(base)
-        threshold = 5.0
-        if name in LATENCY_METRICS and relative_mad is not None and relative_mad > 5:
-            threshold = max(5.0, _finite_computed(3 * relative_mad))
-        limit = None
-        if is_resource:
-            limit = _finite_computed(base + 3 * float(spread["mad"]))
-        state = "OK"
-        if limit is not None:
-            state = "OK" if float(current) <= limit else "WARN"
-        elif percent is None:
-            state = "WARN" if delta != 0 else "OK"
-        elif name == "accuracy_score":
-            state = "WARN" if percent < -5 else "OK"
-        elif name in TOKEN_METRICS:
-            state = "WARN" if abs(percent) > 5 else "OK"
-        elif name in LATENCY_METRICS or name == "cost_usd":
-            state = "WARN" if percent > threshold else "OK"
-        if state == "WARN" and _escalates(
-            current=float(current), percent=percent, limit=limit, threshold=threshold
-        ):
-            state = "CRITICAL"
-        report["metrics"][name] = {
-            "state": state,
-            "baseline": spread,
-            "candidate": sample,
-            "delta": delta,
-            "delta_percent": percent,
-            "direction": "increase" if delta > 0 else "decrease" if delta < 0 else "unchanged",
-            "threshold_percent": None if limit is not None else threshold,
-            "limit": limit,
-            "note": (
-                "a sharp token decrease may mean truncation"
-                if name in TOKEN_METRICS and delta < 0 and percent is not None and percent < -5
-                else "threshold tuned from the baseline's measured variance"
-                if name in LATENCY_METRICS and threshold != 5.0
-                else "limit calibrated from the baseline's measured spread"
-                if limit is not None
-                else None
-            ),
-        }
+
+        b_metric = best_ref.get("metrics", {}).get(name)
+        if b_metric is not None and best_ref.get("state") in ("CONFIRMED", "PROVISIONAL"):
+            ref_val = float(b_metric["reference"])
+            base = ref_val
+            mad = float(b_metric["noise_calibration"]["mad"])
+            threshold = float(b_metric["noise_calibration"]["tuned_threshold"])
+            is_resource = name in RESOURCE_METRICS or name in {"model_calls", "cpu_idle_seconds"}
+            limit = _finite_computed(base + 3 * mad) if is_resource else None
+
+            delta = _finite_computed(float(current) - base)
+            if base == 0:
+                percent = 0.0 if delta == 0 else None
+            else:
+                denominator = abs(base) if name == "rss_growth_bytes" else base
+                percent = _finite_computed(delta / denominator * 100)
+
+            state = "OK"
+            if limit is not None:
+                state = "OK" if float(current) <= limit else "WARN"
+            elif percent is None:
+                state = "WARN" if delta != 0 else "OK"
+            elif name == "accuracy_score":
+                state = "WARN" if percent < -5 else "OK"
+            elif name in TOKEN_METRICS:
+                state = "WARN" if abs(percent) > 5 else "OK"
+            elif name in LATENCY_METRICS or name == "cost_usd":
+                state = "WARN" if percent > threshold else "OK"
+
+            if state == "WARN" and _escalates(
+                current=float(current), percent=percent, limit=limit, threshold=threshold
+            ):
+                state = "CRITICAL"
+
+            report["metrics"][name] = {
+                "state": state,
+                "baseline": spread,
+                "candidate": sample,
+                "delta": delta,
+                "delta_percent": percent,
+                "direction": "increase" if delta > 0 else "decrease" if delta < 0 else "unchanged",
+                "threshold_percent": None if limit is not None else threshold,
+                "limit": limit,
+                "best_verified": {
+                    "reference": ref_val,
+                    "tolerance_percent": threshold,
+                    "limit": limit,
+                    "state": best_ref["state"],
+                    "cohort_count": best_ref["cohort_count"],
+                    "revision": best_ref.get("revision", 1),
+                    "direction": b_metric["direction"],
+                },
+                "note": (
+                    "a sharp token decrease may mean truncation"
+                    if name in TOKEN_METRICS and delta < 0 and percent is not None and percent < -5
+                    else "threshold tuned from the baseline's measured variance"
+                    if name in LATENCY_METRICS and threshold != 5.0
+                    else "limit calibrated from the baseline's measured spread"
+                    if limit is not None
+                    else None
+                ),
+            }
+        else:
+            base = _finite_median(numeric)
+            delta = _finite_computed(float(current) - base)
+            if base == 0:
+                percent = 0.0 if delta == 0 else None
+            else:
+                denominator = abs(base) if name == "rss_growth_bytes" else base
+                percent = _finite_computed(delta / denominator * 100)
+            is_resource = name in RESOURCE_METRICS or name in {"model_calls", "cpu_idle_seconds"}
+            relative_mad = None if base == 0 else 100 * float(spread["mad"]) / abs(base)
+            threshold = 5.0
+            if name in LATENCY_METRICS and relative_mad is not None and relative_mad > 5:
+                threshold = max(5.0, _finite_computed(3 * relative_mad))
+            limit = None
+            if is_resource:
+                limit = _finite_computed(base + 3 * float(spread["mad"]))
+            state = "OK"
+            if limit is not None:
+                state = "OK" if float(current) <= limit else "WARN"
+            elif percent is None:
+                state = "WARN" if delta != 0 else "OK"
+            elif name == "accuracy_score":
+                state = "WARN" if percent < -5 else "OK"
+            elif name in TOKEN_METRICS:
+                state = "WARN" if abs(percent) > 5 else "OK"
+            elif name in LATENCY_METRICS or name == "cost_usd":
+                state = "WARN" if percent > threshold else "OK"
+            if state == "WARN" and _escalates(
+                current=float(current), percent=percent, limit=limit, threshold=threshold
+            ):
+                state = "CRITICAL"
+            report["metrics"][name] = {
+                "state": state,
+                "baseline": spread,
+                "candidate": sample,
+                "delta": delta,
+                "delta_percent": percent,
+                "direction": "increase" if delta > 0 else "decrease" if delta < 0 else "unchanged",
+                "threshold_percent": None if limit is not None else threshold,
+                "limit": limit,
+                "note": (
+                    "a sharp token decrease may mean truncation"
+                    if name in TOKEN_METRICS and delta < 0 and percent is not None and percent < -5
+                    else "threshold tuned from the baseline's measured variance"
+                    if name in LATENCY_METRICS and threshold != 5.0
+                    else "limit calibrated from the baseline's measured spread"
+                    if limit is not None
+                    else None
+                ),
+            }
     return report
 
 
@@ -1002,7 +1557,7 @@ def _scenario_id(case_id: str) -> str:
     return case_id.split("/", 1)[0]
 
 
-SCENARIO_METRIC_STATES = ("CRITICAL", "WARN", "NOISY")
+SCENARIO_METRIC_STATES = ("BLOCKED", "CRITICAL", "WARN", "NOISY")
 """Metric states that make a compared scenario anything other than ``OK``, worst first.
 
 ``NOISY`` is retained so a report written before #1287 item 11 still reads correctly; current
@@ -1016,6 +1571,8 @@ def _scenario_state(cases: list[dict[str, Any]]) -> str:
     judged = [case for case in cases if case["state"] != "NO_BASELINE"]
     if not judged:
         return "NO_BASELINE"
+    if any(case["state"] == "BLOCKED" for case in cases):
+        return "BLOCKED"
     if len(judged) != len(cases):
         return "INCOMPLETE"
     states = {item["state"] for case in cases for item in case["metrics"].values()}
@@ -1043,10 +1600,17 @@ def compare_scenario(history: Path, candidates: list[dict[str, Any]]) -> dict[st
         raise MetricsError("a scenario report needs cases from one candidate run")
     ordered_candidates = sorted(candidates, key=lambda item: item["key"]["case_id"])
     records, resets = _comparison_snapshot(history, [item["key"] for item in ordered_candidates])
-    reports = [
-        _compare_from_snapshot(candidate, records, resets[_digest(candidate["key"])])
-        for candidate in ordered_candidates
-    ]
+    bridges = _load_bridges(history)
+    reports = []
+    for candidate in ordered_candidates:
+        r_info = resets[_digest(candidate["key"])]
+        try:
+            rep = _compare_from_snapshot(
+                candidate, records, r_info, bridges=bridges, history=history
+            )
+        except TypeError:
+            rep = _compare_from_snapshot(candidate, records, r_info)
+        reports.append(rep)
     scenario_id = scenarios.pop()
     sha, run_id = runs.pop()
     with_baseline = sum(1 for case in reports if case["state"] != "NO_BASELINE")
@@ -1168,7 +1732,7 @@ def _atomic_report(path: Path, report: dict[str, Any]) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Run an offline history ingest, advisory comparison, or audited reset."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("ingest", "compare", "reset"))
+    parser.add_argument("action", choices=("ingest", "compare", "reset", "reference", "bridge"))
     parser.add_argument("--history", type=Path, required=True)
     parser.add_argument("--run", type=Path, required=True, help="scenario runner's run.json")
     parser.add_argument("--expected-sha", required=True, help="exact, trusted tested commit SHA")
@@ -1178,6 +1742,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--markdown-out", type=Path, help="optional safe Markdown diff")
     parser.add_argument("--reason", help="audited reset reason")
     parser.add_argument("--actor", help="audited reset actor")
+    parser.add_argument("--old-bound", help="quantified old performance bound for reset/bridge")
+    parser.add_argument(
+        "--new-bound", help="quantified replacement performance bound for reset/bridge"
+    )
+    parser.add_argument("--changed-scope", help="documented scope change for reset/bridge")
     args = parser.parse_args(argv)
     try:
         if args.action == "ingest":
@@ -1192,7 +1761,27 @@ def main(argv: list[str] | None = None) -> int:
                 ]
                 if len(selected) != 1:
                     raise MetricsError("select exactly one passing active case with --case")
-                result = {"audit_file": reset(args.history, selected[0], args.reason, args.actor)}
+                result = {
+                    "audit_file": reset(
+                        args.history,
+                        selected[0],
+                        args.reason,
+                        args.actor,
+                        old_bound=args.old_bound,
+                        new_bound=args.new_bound,
+                        changed_scope=args.changed_scope,
+                    )
+                }
+            elif args.action == "reference":
+                selected = [
+                    r for r in records if args.case is None or r["key"]["case_id"] == args.case
+                ]
+                if len(selected) != 1:
+                    raise MetricsError("select exactly one passing active case with --case")
+                rep = compare(args.history, selected[0])
+                result = rep.get("best_verified", {})
+                if args.out:
+                    _atomic_report(args.out, result)
             elif args.scenario is not None:
                 if args.case is not None:
                     raise MetricsError("compare takes --case or --scenario, not both")

@@ -278,27 +278,59 @@ def assess_complete_cadence(
                 tolerance = _number(bar.get("tolerance"))
                 absolute = _number(bar.get("absolute_limit"))
                 direction = bar.get("direction")
-                # Zero and signed references require a separately approved absolute calibration.
-                if baseline <= 0 or tolerance > 0.05 or direction not in ("lower", "higher"):
-                    raise ValueError("uncalibrated_metric")
-                if direction == "lower":
-                    limit = min(baseline * (1 + tolerance), absolute)
+                # Zero and signed references require calibrated absolute allowances (#2053).
+                if baseline == 0:
+                    if bar.get("zero_allowance") is None:
+                        raise ValueError("uncalibrated_metric")
+                    zero_allowance = _number(bar["zero_allowance"])
+                    limit = zero_allowance
                     violation = current > limit and not math.isclose(
                         current, limit, rel_tol=1e-12, abs_tol=1e-12
                     )
-                    critical_limit = baseline * 1.2
+                    critical_limit = limit * 1.2 if limit > 0 else 0.0
+                    critical_change = (
+                        (
+                            current > critical_limit
+                            and not math.isclose(
+                                current, critical_limit, rel_tol=1e-12, abs_tol=1e-12
+                            )
+                        )
+                        if limit > 0
+                        else current > 0
+                    )
+                elif direction == "signed_growth" or name == "rss_growth_bytes":
+                    if bar.get("growth_limit") is None and bar.get("absolute_limit") is None:
+                        raise ValueError("uncalibrated_metric")
+                    growth_limit = _number(bar.get("growth_limit", bar.get("absolute_limit")))
+                    limit = baseline + growth_limit
+                    violation = current > limit and not math.isclose(
+                        current, limit, rel_tol=1e-12, abs_tol=1e-12
+                    )
+                    critical_limit = baseline + growth_limit * 1.2
                     critical_change = current > critical_limit and not math.isclose(
                         current, critical_limit, rel_tol=1e-12, abs_tol=1e-12
                     )
                 else:
-                    floor = max(baseline * (1 - tolerance), absolute)
-                    violation = current < floor and not math.isclose(
-                        current, floor, rel_tol=1e-12, abs_tol=1e-12
-                    )
-                    critical_floor = baseline * 0.8
-                    critical_change = current < critical_floor and not math.isclose(
-                        current, critical_floor, rel_tol=1e-12, abs_tol=1e-12
-                    )
+                    if baseline <= 0 or tolerance > 0.05 or direction not in ("lower", "higher"):
+                        raise ValueError("uncalibrated_metric")
+                    if direction == "lower":
+                        limit = min(baseline * (1 + tolerance), absolute)
+                        violation = current > limit and not math.isclose(
+                            current, limit, rel_tol=1e-12, abs_tol=1e-12
+                        )
+                        critical_limit = baseline * 1.2
+                        critical_change = current > critical_limit and not math.isclose(
+                            current, critical_limit, rel_tol=1e-12, abs_tol=1e-12
+                        )
+                    else:
+                        floor = max(baseline * (1 - tolerance), absolute)
+                        violation = current < floor and not math.isclose(
+                            current, floor, rel_tol=1e-12, abs_tol=1e-12
+                        )
+                        critical_floor = baseline * 0.8
+                        critical_change = current < critical_floor and not math.isclose(
+                            current, critical_floor, rel_tol=1e-12, abs_tol=1e-12
+                        )
                 breached |= violation
                 if critical_change:
                     critical.append(f"{case_id}:{name}")

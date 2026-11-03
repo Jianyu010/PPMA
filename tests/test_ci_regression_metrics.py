@@ -1008,6 +1008,319 @@ class TestRegressionMetrics(unittest.TestCase):
         assert len(list((self.history / "records").glob("*.json"))) == 5
         assert compare(self.history, candidate)["state"] == "NO_BASELINE"
 
+    def test_counterexample_best_verified_no_cumulative_tolerance_drift(self) -> None:
+        """Reference 100 with 5% tolerance gives candidates 104/105/109 = pass/pass/fail."""
+        # Six cohorts of 100 establish confirmed best-verified reference 100:
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        # Five intervening runs of 104 shift the rolling-five diagnostic trend to 104:
+        for i in range(7, 12):
+            self._ingest(run(i, 104))
+        # Candidate 104 passes:
+        c104 = self._compare(run(20, 104))
+        assert c104["metrics"]["input_tokens"]["state"] == "OK"
+        # Candidate 105 passes (100 * 1.05 = 105):
+        c105 = self._compare(run(20, 105))
+        assert c105["metrics"]["input_tokens"]["state"] == "OK"
+        # Candidate 109 MUST FAIL (109 > 105) even though rolling-five is 104 (104 * 1.05 = 109.2):
+        c109 = self._compare(run(20, 109))
+        assert c109["metrics"]["input_tokens"]["state"] == "WARN"
+        assert c109["best_verified"]["metrics"]["input_tokens"]["reference"] == 100
+        # Rolling-five median is preserved as diagnostic trend:
+        assert c109["metrics"]["input_tokens"]["baseline"]["median"] == 104
+
+    def test_sudden_regression_escalates_to_critical(self) -> None:
+        """A worsening metric deviation greater than 20% escalates to CRITICAL."""
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        result = self._compare(run(20, 125))["metrics"]["input_tokens"]
+        assert result["state"] == "CRITICAL"
+        assert result["delta_percent"] == 25.0
+
+    def test_real_improvement_with_confirmation_updates_best_verified_conservatively(self) -> None:
+        """Real improvement confirmed by a subsequent cohort updates best verified reference."""
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        # Initial reference is 100
+        initial_ref = self._compare(run(20, 100))["best_verified"]["metrics"]["input_tokens"]
+        assert initial_ref["reference"] == 100
+
+        # Run 7 is an apparent improvement (90), but not yet confirmed:
+        self._ingest(run(7, 90))
+        rep7 = self._compare(run(20, 100))
+        assert rep7["best_verified"]["metrics"]["input_tokens"]["reference"] == 100
+
+        # Run 8 confirms within variability allowance (92):
+        self._ingest(run(8, 92))
+        rep8 = self._compare(run(20, 100))
+        # Conservative pair reducer max(90, 92) = 92
+        assert rep8["best_verified"]["metrics"]["input_tokens"]["reference"] == 92
+        assert rep8["best_verified"]["revision"] == 2
+
+        # Under new reference 92 (limit 92 * 1.05 = 96.6):
+        assert self._compare(run(20, 96))["metrics"]["input_tokens"]["state"] == "OK"
+        assert self._compare(run(20, 98))["metrics"]["input_tokens"]["state"] == "WARN"
+
+    def test_lucky_low_outlier_cannot_establish_best(self) -> None:
+        """An unconfirmed lucky low outlier cannot establish or lower a reference."""
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        # Run 7 is a lucky low outlier (50):
+        self._ingest(run(7, 50))
+        # Run 8 does not confirm (100):
+        self._ingest(run(8, 100))
+        rep = self._compare(run(20, 102))
+        assert rep["best_verified"]["metrics"]["input_tokens"]["reference"] == 100
+        assert rep["metrics"]["input_tokens"]["state"] == "OK"
+
+    def test_accepted_worse_observations_never_relax_reference(self) -> None:
+        """Accepted worse observations never relax the verified reference."""
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        for i in range(7, 13):
+            self._ingest(run(i, 104))
+        rep = self._compare(run(20, 105))
+        assert rep["best_verified"]["metrics"]["input_tokens"]["reference"] == 100
+        assert rep["metrics"]["input_tokens"]["state"] == "OK"
+        # 106 exceeds reference 100 * 1.05 = 105:
+        assert self._compare(run(20, 106))["metrics"]["input_tokens"]["state"] == "WARN"
+
+    def test_accuracy_higher_is_better_and_conservative_reduction(self) -> None:
+        """Accuracy score is higher-is-better; confirmed pairs use min reducer."""
+        for i in range(1, 6):
+            r = run(i)
+            for a in r["scenarios"][0]["cases"][0]["attempts"]:
+                a["metrics"]["accuracy_score"] = 0.95
+            self._ingest(r)
+        r6 = run(6)
+        for a in r6["scenarios"][0]["cases"][0]["attempts"]:
+            a["metrics"]["accuracy_score"] = 0.94
+        self._ingest(r6)
+        # Conservative pair min(0.95, 0.94) = 0.94
+        cand = run(20)
+        for a in cand["scenarios"][0]["cases"][0]["attempts"]:
+            a["metrics"]["accuracy_score"] = 0.90
+        rep = self._compare(cand)
+        assert rep["best_verified"]["metrics"]["accuracy_score"]["reference"] == 0.94
+        # 5% floor: 0.94 * 0.95 = 0.893; 0.90 >= 0.893 -> OK
+        assert rep["metrics"]["accuracy_score"]["state"] == "OK"
+
+        # Below floor: 0.88 < 0.893 -> WARN
+        for a in cand["scenarios"][0]["cases"][0]["attempts"]:
+            a["metrics"]["accuracy_score"] = 0.88
+        assert self._compare(cand)["metrics"]["accuracy_score"]["state"] == "WARN"
+
+        # Real improvement with confirmation:
+        r7 = run(7)
+        for a in r7["scenarios"][0]["cases"][0]["attempts"]:
+            a["metrics"]["accuracy_score"] = 0.98
+        self._ingest(r7)
+        r8 = run(8)
+        for a in r8["scenarios"][0]["cases"][0]["attempts"]:
+            a["metrics"]["accuracy_score"] = 0.97
+        self._ingest(r8)
+        # min(0.98, 0.97) = 0.97; updates reference to 0.97
+        rep_updated = self._compare(cand)
+        assert rep_updated["best_verified"]["metrics"]["accuracy_score"]["reference"] == 0.97
+        # New floor: 0.97 * 0.95 = 0.9215; 0.90 now fails
+        for a in cand["scenarios"][0]["cases"][0]["attempts"]:
+            a["metrics"]["accuracy_score"] = 0.90
+        assert self._compare(cand)["metrics"]["accuracy_score"]["state"] == "WARN"
+
+    def test_bootstrap_requires_five_cohorts_and_sixth_confirmation(self) -> None:
+        """Initial reference uses 5 cohorts (provisional) and 6th confirms."""
+        for i in range(1, 5):
+            self._ingest(run(i, 100))
+        assert self._compare(run(20, 100))["state"] == "NO_BASELINE"
+
+        # 5th run makes provisional
+        self._ingest(run(5, 100))
+        rep5 = self._compare(run(20, 100))
+        assert rep5["best_verified"]["state"] == "PROVISIONAL"
+        assert rep5["best_verified"]["cohort_count"] == 5
+
+        # 6th run that breaches variability band (e.g. 150 vs 100) fails confirmation
+        self._ingest(run(6, 150))
+        rep6 = self._compare(run(20, 100))
+        assert rep6["best_verified"]["state"] == "NO_BASELINE"
+        assert rep6["best_verified"]["reason"] == "bootstrap_confirmation_failed"
+
+    def test_inherited_envelope_across_successive_bridges(self) -> None:
+        """Successive bridges must carry forward inherited performance envelope."""
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        rec_a = extract(run(1), SHA)[0]
+        key_a = rec_a["key"]
+
+        # Stratum B: changed model
+        r_b1 = run(10, 104)
+        r_b1["model"] = "candidate-model-v2"
+        rec_b = extract(r_b1, SHA)[0]
+        key_b = rec_b["key"]
+
+        from scripts.ci_regression_metrics import register_bridge
+
+        # Register bridge A -> B with inherited envelope 100 (limit 105)
+        register_bridge(
+            self.history,
+            from_key=key_a,
+            to_key=key_b,
+            retained_workload="core-confidence/respond-once",
+            inherited_envelope={
+                "input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05}
+            },
+        )
+        # Six cohorts in B with 104 (within limit 105)
+        for i in range(10, 16):
+            r = run(i, 104)
+            r["model"] = "candidate-model-v2"
+            self._ingest(r)
+
+        cand_b = run(30, 104)
+        cand_b["model"] = "candidate-model-v2"
+        rep_b = self._compare(cand_b)
+        assert rep_b["best_verified"]["state"] == "CONFIRMED"
+        assert rep_b["best_verified"]["metrics"]["input_tokens"]["limit"] <= 105.0
+
+        # Stratum C: changed model again
+        r_c1 = run(20, 108)
+        r_c1["model"] = "candidate-model-v3"
+        rec_c = extract(r_c1, SHA)[0]
+        key_c = rec_c["key"]
+
+        # Register bridge B -> C carrying original inherited envelope (limit 105)
+        register_bridge(
+            self.history,
+            from_key=key_b,
+            to_key=key_c,
+            retained_workload="core-confidence/respond-once",
+            inherited_envelope={
+                "input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05}
+            },
+        )
+        # In stratum C, runs have 108 (which exceeds inherited limit 105)
+        for i in range(20, 26):
+            r = run(i, 108)
+            r["model"] = "candidate-model-v3"
+            self._ingest(r)
+
+        cand_c = run(27, 108)
+        cand_c["model"] = "candidate-model-v3"
+        rep_c = self._compare(cand_c)
+        # 108 breaches inherited envelope 105 without owner approval -> BLOCKED!
+        assert rep_c["state"] == "BLOCKED"
+        assert rep_c["best_verified"]["state"] == "BLOCKED"
+
+    def test_100_to_200_cost_change_cannot_bootstrap_worse_reference(self) -> None:
+        """A 100-to-200 change cannot bootstrap a worse reference without owner approval."""
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        rec_a = extract(run(1), SHA)[0]
+        key_a = rec_a["key"]
+
+        r_d = run(10, 200)
+        r_d["model"] = "expensive-model"
+        key_d = extract(r_d, SHA)[0]["key"]
+
+        from scripts.ci_regression_metrics import register_bridge
+
+        register_bridge(
+            self.history,
+            from_key=key_a,
+            to_key=key_d,
+            retained_workload="core-confidence/respond-once",
+            inherited_envelope={
+                "input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05}
+            },
+        )
+        for i in range(10, 16):
+            r = run(i, 200)
+            r["model"] = "expensive-model"
+            self._ingest(r)
+
+        cand_d = run(30, 200)
+        cand_d["model"] = "expensive-model"
+        rep_d = self._compare(cand_d)
+        assert rep_d["state"] == "BLOCKED"
+        assert rep_d["best_verified"]["reason"] == "inherited_envelope_breached"
+
+    def test_owner_approved_reset_and_bridge_audit(self) -> None:
+        """Explicit owner approval allows regressing bridge and audited reset."""
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        rec_a = extract(run(1), SHA)[0]
+        key_a = rec_a["key"]
+
+        r_e = run(10, 200)
+        r_e["model"] = "approved-model"
+        key_e = extract(r_e, SHA)[0]["key"]
+
+        from scripts.ci_regression_metrics import register_bridge
+
+        register_bridge(
+            self.history,
+            from_key=key_a,
+            to_key=key_e,
+            retained_workload="core-confidence/respond-once",
+            inherited_envelope={
+                "input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05}
+            },
+            owner_approval={
+                "approved_by": "maintainer-owner",
+                "reason": "upgraded reasoning model with higher context requirement",
+                "old_bound": 105.0,
+                "replacement_bound": 210.0,
+                "changed_scope": "core-confidence complex reasoning",
+                "retained_history": True,
+            },
+        )
+        for i in range(10, 16):
+            r = run(i, 200)
+            r["model"] = "approved-model"
+            self._ingest(r)
+
+        cand_e = run(30, 200)
+        cand_e["model"] = "approved-model"
+        rep_e = self._compare(cand_e)
+        assert rep_e["best_verified"]["state"] == "CONFIRMED"
+        assert rep_e["metrics"]["input_tokens"]["state"] == "OK"
+
+        # Audited reset with old and replacement bounds
+        audit_file = reset(
+            self.history,
+            extract(cand_e, SHA)[0],
+            "calibrated environment updated to new runner image",
+            "maintainer-owner",
+            old_bound=105.0,
+            new_bound=210.0,
+            changed_scope="standard runner pool",
+        )
+        assert (self.history / "resets" / audit_file).is_file()
+        reset_text = (self.history / "resets" / audit_file).read_text(encoding="utf-8")
+        reset_content = json.loads(reset_text)
+        assert reset_content["old_bound"] == 105.0
+        assert reset_content["new_bound"] == 210.0
+        assert reset_content["changed_scope"] == "standard runner pool"
+        assert reset_content["old_bound"] == 105.0
+        assert reset_content["new_bound"] == 210.0
+        assert reset_content["changed_scope"] == "standard runner pool"
+
+    def test_export_confirmed_reference_integrates_with_promotion_consumer(self) -> None:
+        """Exported confirmed reference conforms to #2054 complete-cadence contract."""
+        for i in range(1, 7):
+            r = run(i, 100)
+            r["cost_model"] = {"revision": "pricing-v1"}
+            for a in r["scenarios"][0]["cases"][0]["attempts"]:
+                a["metrics"]["cost_usd"] = 0.01
+            self._ingest(r)
+
+        from scripts.ci_regression_metrics import export_confirmed_reference
+
+        ref_payload = export_confirmed_reference(self.history, ["core-confidence/respond-once"])
+        assert ref_payload["state"] == "CONFIRMED"
+        assert ref_payload["cohort_count"] >= 6
+        assert "core-confidence/respond-once" in ref_payload["cases"]
+
 
 class TestScenarioComparison(unittest.TestCase):
     """Per-scenario trends keep each case's own baseline (#1287).
