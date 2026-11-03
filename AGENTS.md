@@ -426,9 +426,12 @@ restore/rollback and best-verified historical performance bounds. M4 owns mechan
    `X.(Y+1).0` or the release is skipped. The only writer today is
    `.github/workflows/weekly-checkpoint.yml` (#1284): a `workflow_run` observer that re-authenticates
    a finished `cadence-evidence.yml` run and its three ZIPs, then creates `weekly-YYYY-MM-DD` once.
-   It holds `contents: write`, never checks out candidate or PR code, and cannot freeze a candidate,
-   publish a release or write a gate status. A second `workflow_run` observer,
-   `.github/workflows/biweekly-candidate.yml`, freezes the release-week candidate: it reads only
+   On a PASS it also publishes that checkpoint's durable manifest (#2100) as a `<tag>.json` release
+   asset on the tag — verified before it is attached — and records its digest on #1370. It holds
+   `contents: write` and `issues: write`, never checks out candidate or PR code and runs none of
+   it, and cannot freeze a candidate, publish a software release or write a gate status. A second
+   `workflow_run` observer, `.github/workflows/biweekly-candidate.yml`, freezes the release-week
+   candidate: it reads only
    that run and attempt's `candidate-inputs-*` receipt, requires all seven pinned inputs, and
    re-authenticates the Nightly before creating `biweekly-candidate-YYYY-MM-DD` once. A Weekly
    Tuesday, a dispatch and a non-green Nightly write nothing. The release binding is still

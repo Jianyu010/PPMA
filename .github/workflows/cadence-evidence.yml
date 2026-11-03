@@ -496,6 +496,11 @@ jobs:
           SCENARIOS: ${{ steps.scenarios.outcome }}
           SOAK: ${{ steps.soak.outcome }}
           LIVE: ${{ steps.live.outcome }}
+          # #2100: the checkpoint manifest pins the build it froze and the model behind the name.
+          VERSION: ${{ steps.candidate-version.outputs.version }}
+          # The lane resolves an unset vars.SOAK_MODEL to DEFAULT_LLM_MODEL inside the scenarios
+          # step; the receipt must pin the model that really ran, not the empty variable (#2286 F1).
+          RESOLVED_MODEL: ${{ steps.scenarios.outputs.resolved_model }}
         run: |
           # A checked-out candidate must not shadow stdlib during receipt creation.
           cd "$RUNNER_TEMP"
@@ -600,6 +605,11 @@ jobs:
               "mode": "report-only; no promotion",
               "tier": os.environ.get("CADENCE_TIER", ""),
               "candidate_sha": sha if re.fullmatch(r"[0-9a-f]{40}", sha) else None,
+              # #2100: what the checkpoint froze, recorded where the manifest can authenticate it.
+              "version": bounded(os.environ.get("VERSION", ""), 40),
+              "model": bounded(
+                  os.environ.get("RESOLVED_MODEL") or os.environ.get("SOAK_MODEL", ""), 120
+              ),
               "nightly_run_id": int(source_run) if source_run.isdigit() else None,
               "nightly_attempt": int(attempt) if attempt.isdigit() else None,
               "steps": steps,

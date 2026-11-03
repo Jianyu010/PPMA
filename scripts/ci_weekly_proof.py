@@ -204,6 +204,14 @@ def _case_verdicts(rows: Any, *, repeats: Any, planned: Any) -> list[dict[str, A
     return verdicts
 
 
+def _label(value: Any, limit: int = 120) -> str | None:
+    """A printable, bounded label from a receipt field, or ``None`` when it names nothing."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split())[:limit]
+    return text if text and text.isascii() and text.isprintable() else None
+
+
 def _name_failures(items: list[dict[str, Any]], *, limit: int = 3) -> str:
     """`` (scenario/case passes/attempts, ...)``: the cause, bounded for a receipt reason.
 
@@ -248,6 +256,9 @@ def inspect(
         "weekly_verdict": None,
         "environment_digest": None,
         "environment_drift": False,
+        "weekly_backend": None,
+        "weekly_version": None,
+        "weekly_model": None,
         "pass_rate": None,
         "pass_rate_warning": False,
         "weekly_checkpoint": "NOT_AUTHORIZED",
@@ -258,6 +269,12 @@ def inspect(
 
     def block(reason: str, *, state: str = "BLOCKED") -> dict[str, Any]:
         result["state"], result["reason"] = state, reason
+        if state != "OBSERVED_PASS":
+            # #2100: a non-PASS freezes no checkpoint, so it names no backend, version or model
+            # for a manifest -- cleared even when the Weekly artifact was read before the veto.
+            result["weekly_backend"] = None
+            result["weekly_version"] = None
+            result["weekly_model"] = None
         return result
 
     if (
@@ -486,6 +503,12 @@ def inspect(
                     verdict_counted = sum(item["attempts"] for item in counted)
                     result["environment_digest"] = scenario.get("environment_digest")
                     result["environment_drift"] = scenario.get("environment_drift", False)
+                    # #2100: what the checkpoint froze, for the manifest the observer publishes.
+                    # The backend comes from the authenticated scenario receipt; the version and
+                    # the model name travel in the lane's own receipt in the same artifact.
+                    result["weekly_backend"] = _label(scenario.get("backend"))
+                    result["weekly_version"] = _label(evidence.get("version"), 40)
+                    result["weekly_model"] = _label(evidence.get("model"))
                 if job_name == "weekly_fake" and (
                     scenario.get("backend") != "fake"
                     or repeats != 1
