@@ -264,8 +264,10 @@ async def run_dispatch(
 
     A non-positive budget (wall clock or deadline) and an ``asyncio.TimeoutError`` both yield a
     ``TIMED_OUT`` proposal; one the engine observed progress for carries that observation as
-    evidence, and its report and artifacts stay empty, so unfinished work never reads as a result
-    (#2240). A COMPLETED result whose usage exceeds the cost or token budget yields
+    evidence (#2240). A timed-out proposal stages no artifact and offers no proposed change, so
+    unfinished work never reads as a result: the raised path has no report at all, while a harness
+    that reported its own timeout keeps its report and evidence as diagnosis. A COMPLETED result
+    whose usage exceeds the cost or token budget yields
     a ``BUDGET_EXCEEDED`` proposal. A harness exception, a result whose ``dispatch_id`` does not
     match the envelope, an artifact whose path escapes the workspace, or an artifact path that
     cannot be resolved (a symlink loop or an ``OSError``) yield a ``FAILED`` proposal.
@@ -333,10 +335,19 @@ async def run_dispatch(
                 result,
                 log=f"{result.log}; {diagnostic}" if result.log else diagnostic,
             )
-        if result.outcome is DispatchOutcome.TIMED_OUT and progress.observed():
+        if result.outcome is DispatchOutcome.TIMED_OUT:
             # The same structured evidence as the raised timeout (#2240), beside whatever the
-            # harness itself reported.
-            result = replace(result, evidence=(*result.evidence, _observed_evidence(progress)))
+            # harness itself reported; and no effect from an unfinished run: it stages no
+            # artifact and offers no proposed change, as ``BUDGET_EXCEEDED`` clears them, while
+            # its report, evidence and log stay as diagnosis (review F1).
+            result = replace(
+                result,
+                artifacts=(),
+                proposed_delta=None,
+                evidence=(*result.evidence, _observed_evidence(progress))
+                if progress.observed()
+                else result.evidence,
+            )
     if result.outcome is DispatchOutcome.COMPLETED and progress.observed():
         # #1466: the Core reviews a proposal from what the engine actually did. The mission's
         # own evidence is its claims; this line is PPMA's content-free observation of the

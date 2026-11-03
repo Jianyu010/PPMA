@@ -227,6 +227,42 @@ async def test_an_in_band_timeout_keeps_what_it_observed_as_evidence(tmp_path: P
 
 
 @pytest.mark.anyio
+async def test_an_in_band_timeout_stages_no_effect_from_the_unfinished_run(
+    tmp_path: Path,
+) -> None:
+    """#2240 F1: a timed-out run offers no artifacts or proposed change, only diagnosis.
+
+    The raised-timeout path returns no artifacts and stages nothing; a harness that reports its
+    own timeout must not carry the unfinished attempt's effects into the staged result. Its own
+    report, evidence and log stay as diagnosis, the way ``BUDGET_EXCEEDED`` keeps them.
+    """
+    (tmp_path / "half.txt").write_text("unfinished")
+    artifact = Artifact(Path("half.txt"), "text/plain", "output")
+
+    class InBandTimeoutHarness:
+        name = "claude-code"
+
+        async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+            assert envelope.progress is not None
+            envelope.progress.tool_calls = 4
+            return replace(
+                _result(artifacts=(artifact,)),
+                outcome=DispatchOutcome.TIMED_OUT,
+                report="partial",
+                proposed_delta={"space": "me"},
+                log="provider timeout",
+            )
+
+    result = await run_dispatch(InBandTimeoutHarness(), _envelope(tmp_path))
+    assert result.outcome is DispatchOutcome.TIMED_OUT
+    assert result.artifacts == ()
+    assert result.proposed_delta is None
+    assert result.report == "partial", "the harness's own report stays as diagnosis"
+    assert result.evidence[:-1] == ("e1",)
+    assert "tool_calls=4" in result.evidence[-1]
+
+
+@pytest.mark.anyio
 async def test_failure_after_progress_keeps_the_diagnostic(tmp_path: Path) -> None:
     class FailingHarness:
         name = "claude-code"
