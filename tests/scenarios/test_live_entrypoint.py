@@ -273,6 +273,7 @@ def test_run_case_plays_a_checked_in_case_on_the_fake_row(tmp_path: Path) -> Non
         ("out-of-order-events-keep-their-times", 4),
         ("contradictory-app-facts-both-preserved", 4),
         ("duplicate-import-session-continues", 6),
+        ("request-answered-seam", 2),
     ],
 )
 def test_weekly_memory_edge_cases_rehearse_on_the_fake_row(
@@ -285,6 +286,103 @@ def test_weekly_memory_edge_cases_rehearse_on_the_fake_row(
     assert receipt["predicates"] == [True] * len(case.predicates)
     assert receipt["hard_invariants"] is True
     assert receipt["calls_used"] == 0
+
+
+def _answer_feed(*bodies: str) -> list[dict[str, Any]]:
+    """Answer items as ``/_local/feed`` returns them, with only the matcher fields set."""
+    return [
+        {"kind": "answer", "app": INBOX_APP, "status": "delivered", "body": body} for body in bodies
+    ]
+
+
+def _text_predicates(case_id: str) -> list[dict[str, Any]]:
+    """The ``feed`` ``text`` predicates of one checked-in anchor, in declaration order."""
+    _, case = _checked_in(case_id)
+    return [
+        predicate
+        for predicate in case.predicates
+        if "feed" in predicate and "text" in predicate["feed"]
+    ]
+
+
+# #2041: the grounded-answer anchors' own predicates, evaluated offline against the answers
+# they must refuse. Each refusal pairs with a positive control proving the same predicate
+# passes the grounded answer, so a predicate that never passes cannot silently anchor nothing.
+@pytest.mark.parametrize(
+    ("case_id", "refused", "grounded"),
+    [
+        # An acknowledgement without the promised answer ("ok" is what the fake row replies).
+        ("english-request", "ok", "The Meridian weekly review is on Thursday at 15:00."),
+        # A wrong document fact: right time, wrong day.
+        (
+            "english-request",
+            "The Meridian weekly review is on Friday at 15:00.",
+            "The Meridian weekly review is on Thursday at 15:00.",
+        ),
+        # The right fact without its source: the outline task is there, the project is not.
+        (
+            "synthetic-note",
+            "The next step is to prepare a reading outline by Friday.",
+            "Project Atlas's next step is to prepare a reading outline by Friday.",
+        ),
+        # The wrong document: Atlas's task answered for Borealis's question.
+        (
+            "import-fact-required",
+            "Project Borealis needs a reading outline for its notes by Friday.",
+            "Project Borealis is due two slides about the launch plan by Monday.",
+        ),
+        # A stale correction: the old word, reasserted after the user moved the runs.
+        (
+            "edit-affects-next-answer",
+            "Your evening runs are on Tuesdays at 18:00.",
+            "Your evening runs are on Thursdays at 18:00.",
+        ),
+    ],
+)
+def test_grounded_answer_predicates_refuse_the_answer_the_anchor_exists_to_reject(
+    case_id: str, refused: str, grounded: str
+) -> None:
+    predicates = _text_predicates(case_id)
+    assert predicates
+    # The conjunction is the oracle: the refused answer fails at least one required fact
+    # (an answer can carry one seeded fact and still be wrong about the other), while the
+    # grounded answer passes every predicate at once.
+    assert not all(live.evaluate(predicates, [], _answer_feed(refused)))
+    assert live.evaluate(predicates, [], _answer_feed(grounded)) == [True] * len(predicates)
+
+
+def test_grounded_answer_predicates_refuse_the_wrong_language() -> None:
+    """#2041: chinese-request's predicates require Han text with the seeded day and room, so an
+    English translation — however faithful — fails; the Chinese grounded answer passes."""
+    predicates = _text_predicates("chinese-request")
+    translated = (
+        "Your review is on Friday at 10:00, in conference room 2. The Lyra project's weekly review."
+    )
+    assert live.evaluate(predicates, [], _answer_feed(translated)) == [False] * len(predicates)
+    grounded = "天琴项目的评审安排在星期五上午十点，地点是二号会议室。"  # noqa: RUF001
+    assert live.evaluate(predicates, [], _answer_feed(grounded)) == [True] * len(predicates)
+
+
+def test_the_exactly_one_answer_count_refuses_a_double_or_missing_answer() -> None:
+    """#2041: a request answered twice (an acknowledgement plus a reply) or never answered
+    breaks the ``==1`` count the single-request anchors declare."""
+    _, case = _checked_in("english-request")
+    counts = [
+        predicate["feed"]["count"]
+        for predicate in case.predicates
+        if "feed" in predicate
+        and "count" in predicate["feed"]
+        and predicate["feed"].get("kind") == "answer"
+        and "text" not in predicate["feed"]
+    ]
+    assert counts
+    ack_and_reply = _answer_feed("Request received.", "The review is on Thursday at 15:00.")
+    for count in counts:
+        spec = {"kind": "answer", "count": count}
+        assert live.evaluate([{"feed": spec}], [], ack_and_reply) == [False]
+        assert live.evaluate([{"feed": spec}], [], []) == [False]
+        # The single grounded answer the anchor expects passes its own count.
+        assert live.evaluate([{"feed": spec}], [], _answer_feed("Thursday at 15:00.")) == [True]
 
 
 @pytest.mark.parametrize(
@@ -439,10 +537,16 @@ def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
         "synthetic-note",
         "synthetic-note-wording",
         "two-synthetic-notes",
+        "import-fact-required",
         "duplicate-event-recorded-once",
         "out-of-order-events-keep-their-times",
         "contradictory-app-facts-both-preserved",
         "duplicate-import-session-continues",
+        "english-request",
+        "chinese-request",
+        "request-answered-seam",
+        "newer-word-supersedes",
+        "edit-affects-next-answer",
     }
     for case_id in automated:
         _, case = _checked_in(case_id)

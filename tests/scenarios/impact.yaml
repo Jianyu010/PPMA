@@ -11,7 +11,20 @@ version: 1
 entries:
   # Core rules, event stores and the HTTP surface they are exercised through.
   - paths: [src/ppma/core/*, src/ppma/storage/*, src/ppma/api/*, src/ppma/cli.py]
-    scenarios: [core-confidence, core-event-integrity]
+    scenarios:
+      - core-confidence
+      - core-corrections
+      - core-event-integrity
+      - core-request-answered
+
+  # Grounded request answers ride the request box, the converse reply and the ingest that
+  # seeds what the answer must use.
+  - paths: [src/ppma/api/feed.py, src/ppma/api/inbox.py]
+    scenarios: [core-request-answered]
+
+  # Corrections are decided in the ingestor's user-words path, whatever the model answered.
+  - paths: [src/ppma/core/ingestor/*]
+    scenarios: [core-corrections]
 
   # Missions: dispatch, delegation and lifecycle control are separate scenarios because their
   # failure modes differ, and all three share this package.
@@ -63,7 +76,9 @@ entries:
       - backends-same-answer
       - connector-calendar
       - core-confidence
+      - core-corrections
       - core-event-integrity
+      - core-request-answered
       - gui-controls
       - history-import-then-operate
       - install-clean

@@ -1,0 +1,46 @@
+id: chinese-request
+title: A Chinese request is answered once, in Simplified Chinese, from the seeded facts
+# #2041 nightly anchor (weekly tier until the nightly minute budget has room, scenario
+# floor_reason): the same shape as english-request with the wording and language of the turn
+# changed (#1286 §7). A note seeds the review's day, time and room in Chinese; the request asks
+# in Chinese when the review is. Exactly one answer must exist and its text must carry the
+# seeded day and room in Han characters — an English reply, a translation that drops the room,
+# or an acknowledgement fails. The per-turn language grid stays in tests/live/test_live.py
+# (#931); the language refusal here is proved offline against this predicate shape in
+# tests/scenarios/test_live_entrypoint.py.
+tier: weekly
+status: probation
+implementation: automated
+# Same row and seed shape as english-request; what differs is the turn's language, so a reply
+# that only follows English wording cannot pass (#1286 §7).
+differs_by: wording
+platforms: [linux]
+backends: [openai-compat]
+# The same shape as english-request: one intake plus one converse turn, 14 calls at the
+# observed 3 to 6 call per-turn spread (runs 40826365962, #1998 F1), 5 minutes for the turn
+# plus its intake.
+budget: {calls: 14, minutes: 5}
+setup: {profile: fresh}
+steps:
+  - event:
+      app: notes
+      type: notes.page_saved
+      payload: {text: "天琴项目的周评审改到了星期五上午十点，在二号会议室。"}
+  - wait: settled
+  - request: "我这周的评审安排在什么时候？"
+  - wait: settled
+predicates:
+  # Exactly one substantive answer, as in the English sibling.
+  - feed: {kind: answer, count: "==1"}
+  - feed: {kind: request, status: done, count: "==1"}
+  # The answer is in Chinese: its text must contain Han characters and the seeded day and room,
+  # none of which the question states.
+  - feed: {kind: answer, text: "~[一-鿿]", count: ">=1"}
+  - feed: {kind: answer, text: "~星期五", count: ">=1"}
+  - feed: {kind: answer, text: "~会议室", count: ">=1"}
+  - ledger: {kind: event, type: notes.page_saved, count: "==1"}
+  - ledger: {kind: decision, count: ">=2"}
+source_tests:
+  - tests/live/test_live.py
+  - tests/api/test_system.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

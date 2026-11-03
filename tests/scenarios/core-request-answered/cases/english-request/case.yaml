@@ -1,0 +1,45 @@
+id: english-request
+title: An English request is answered once, in English, from the seeded facts
+# #2041 nightly anchor (weekly tier until the nightly minute budget has room, scenario
+# floor_reason): an app note seeds two facts the question never states (the review moved to
+# Thursday, at 15:00); the request asks when the review is. Exactly one answer item must exist,
+# the request must be decided, and the answer must carry both seeded facts — a "Request
+# received" acknowledgement, a noop, or an invented time fails the text predicates. The
+# no-substance refusals are proved offline in tests/scenarios/test_live_entrypoint.py against
+# this same predicate shape; the entry-level reply language grid stays in
+# tests/live/test_live.py (#931) and the ack-stub refusal in tests/api/test_system*.py (#1008).
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux]
+backends: [openai-compat]
+# One intake (a single note) plus one converse turn: the sibling request rows observed a 3 to 6
+# call spread per turn (runs 40826365962, #1998 F1), so 14 keeps daylight past an intake and a
+# reply that each take the slow edge, in the 5-minute window url-key-request proved for one
+# request turn (plus its intake, which a seeded url-key row does not pay).
+budget: {calls: 14, minutes: 5}
+setup: {profile: fresh}
+steps:
+  - event:
+      app: notes
+      type: notes.page_saved
+      payload: {text: "The Meridian project's weekly review moved to Thursday at 15:00."}
+  - wait: settled
+  - request: "When is the Meridian weekly review this week?"
+  - wait: settled
+predicates:
+  # Exactly one substantive answer: a second answer item or none at all breaks this count.
+  - feed: {kind: answer, count: "==1"}
+  # The request was decided, not left working.
+  - feed: {kind: request, status: done, count: "==1"}
+  # Both seeded facts, absent from the question, reach the answer's text.
+  - feed: {kind: answer, text: "~(?i)thursday", count: ">=1"}
+  - feed: {kind: answer, text: "~15:00", count: ">=1"}
+  # The seed itself is on the ledger with its provenance.
+  - ledger: {kind: event, type: notes.page_saved, count: "==1"}
+  - ledger: {kind: decision, count: ">=2"}
+source_tests:
+  - tests/live/test_live.py
+  - tests/api/test_system.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case
