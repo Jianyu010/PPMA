@@ -249,8 +249,7 @@ export function renderModel(root) {
             const matchesDraft = !isDirty(slot);
             if (pill && matchesDraft) {
               pill.className = `status status-${next.status}`;
-              const label = pill.querySelector(".engine-status-label");
-              if (label) label.textContent = STATUS_TEXT[next.status] ?? next.status;
+              paintPill(pill, STATUS_TEXT[next.status] ?? next.status);
             }
             // The saved-connections row reads this view too, and the poll replaces it in place:
             // repaint the row so it never shows a connection the slot already left (#1464 F23).
@@ -311,8 +310,7 @@ export function renderModel(root) {
             const pill = root.querySelector(`[data-engine-status="${slot}"]`);
             if (pill && !isDirty(slot)) {
               pill.className = "status status-failing";
-              const label = pill.querySelector(".engine-status-label");
-              if (label) label.textContent = t("Disconnected");
+              paintPill(pill, t("Disconnected"));
             }
             // The row's current line carries this status too (#1464 F23).
             refreshRow(slot);
@@ -1468,13 +1466,20 @@ export function renderModel(root) {
           const draft = isDirty(slot);
           const status = draft ? "untested" : (state[slot]?.status ?? "not_configured");
           pill.className = `status status-${status}`;
-          const label = pill.querySelector(".engine-status-label");
-          if (label) label.textContent = draft ? t("Not saved") : (STATUS_TEXT[status] ?? status);
+          paintPill(pill, draft ? t("Not saved") : (STATUS_TEXT[status] ?? status));
         }
         refreshTestAvailability(slot);
       },
     });
     return h("label", { class: "field" }, h("span", { class: "field-label" }, label), input);
+  };
+
+  // Repaint a live pill in place: the visible label and the accessible name move together,
+  // because a status role names from the author and every verdict change must rename it (#2302 F7).
+  const paintPill = (pill, text) => {
+    const label = pill.querySelector(".engine-status-label");
+    if (label) label.textContent = text;
+    pill.setAttribute("aria-label", text);
   };
 
   const statusPill = (view, slot) => {
@@ -1616,8 +1621,7 @@ export function renderModel(root) {
     const pill = root.querySelector(`[data-engine-status="${slot}"]`);
     if (pill) {
       pill.className = `status status-${status}`;
-      const label = pill.querySelector(".engine-status-label");
-      if (label) label.textContent = draft ? t("Not saved") : (STATUS_TEXT[status] ?? status);
+      paintPill(pill, draft ? t("Not saved") : (STATUS_TEXT[status] ?? status));
     }
     // The old saved engine's diagnostic must not be presented as draft health.
     const detail = root.querySelector(`[data-engine-detail="${slot}"]`);

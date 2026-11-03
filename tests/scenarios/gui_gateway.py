@@ -24,7 +24,6 @@ import argparse
 import json
 import os
 import selectors
-import signal
 import socket
 import subprocess
 import sys
@@ -507,23 +506,20 @@ class _Server(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-def _stop_process_group(process: subprocess.Popen[bytes]) -> None:
-    """The same group-sweep teardown the browser launcher uses for its server."""
-    pid = getattr(process, "pid", None)
-    if os.name == "posix" and isinstance(pid, int) and pid > 0:
-        if getattr(process, "returncode", None) is not None:
-            return
-        with suppress(OSError):
-            os.killpg(pid, signal.SIGTERM)
-        time.sleep(0.1)
-        with suppress(OSError):
-            os.killpg(pid, signal.SIGKILL)
-        with suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=5)
-        return
+def _stop_child(process: subprocess.Popen[bytes]) -> None:
+    """Stop the fake PPMA child by PID: it lives in this process's group, so its PID is
+    not a process-group ID and signalling it as one would be swallowed (#2302 F8)."""
     if process.poll() is None:
         with suppress(OSError):
             process.terminate()
+    try:
+        process.wait(timeout=5)
+        return
+    except subprocess.TimeoutExpired:
+        with suppress(OSError):
+            process.kill()
+    with suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=5)
 
 
 @contextmanager
@@ -625,10 +621,27 @@ def main(argv: list[str] | None = None) -> int:
         stderr=subprocess.DEVNULL,
     )
     try:
+        # Refuse to serve until the child owns the inner listener: the forwarder would
+        # otherwise hand every request — the dev bearer included — to any local process that
+        # grabbed the port between the probe and the child's bind (#2302 F6).
+        from tests.scenarios.gui_browser import _listener_owned_by_child
+
+        deadline = time.monotonic() + 20.0
+        while True:
+            if child.poll() is not None:
+                raise SystemExit("the fake PPMA child exited before binding its port")
+            owned = _listener_owned_by_child(child.pid, args.inner_port)
+            if owned is True:
+                break
+            if owned is None:
+                raise SystemExit("cannot verify the inner listener owner: Linux /proc unavailable")
+            if time.monotonic() >= deadline:
+                raise SystemExit("the fake PPMA child did not bind its port in time")
+            time.sleep(0.1)
         server.serve_forever(poll_interval=0.1)
     finally:
         server.server_close()
-        _stop_process_group(child)
+        _stop_child(child)
     return 0
 
 

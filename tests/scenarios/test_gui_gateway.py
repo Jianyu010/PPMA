@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -227,6 +228,53 @@ def test_proxy_streams_the_childs_answer_without_buffering() -> None:
         inner.shutdown()
         inner.server_close()
         inner_thread.join(timeout=5)
+
+
+def test_stop_child_terminates_by_pid_without_a_group_signal() -> None:
+    """F8: the child shares the gateway's group, so teardown must signal the PID, not a PGID."""
+    from tests.scenarios.gui_gateway import _stop_child
+
+    calls: list[str] = []
+
+    class Stubborn:
+        pid = 424242  # Deliberately not a PGID this test owns: killpg(pid, ...) must never run.
+        killed = False
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            calls.append("term")
+
+        def wait(self, timeout: float | None = None) -> int:
+            calls.append("wait")
+            if not self.killed and calls.count("wait") == 1:
+                raise subprocess.TimeoutExpired(
+                    cmd="ppma", timeout=timeout if timeout is not None else 5.0
+                )
+            return 0
+
+        def kill(self) -> None:
+            calls.append("kill")
+            self.killed = True
+
+    child = Stubborn()
+    _stop_child(child)  # type: ignore[arg-type]
+    assert calls[:3] == ["term", "wait", "kill"]
+    assert calls[-1] == "wait"
+
+    calls.clear()
+
+    class Gone:
+        def poll(self) -> int:
+            return 0
+
+        def wait(self, timeout: int | None = None) -> int:
+            calls.append("wait")
+            return 0
+
+    _stop_child(Gone())  # type: ignore[arg-type]
+    assert calls == ["wait"]
 
 
 def test_stub_gateway_serves_only_its_one_model_list() -> None:
