@@ -8,5 +8,7 @@
   call counts, including a plan step held while Off with the plan kept. The reservoir gained
   the `clock`/`pin`/`poll`/`assert` step kinds and `restart: {advance: N}`, and
   `ppma.bootstrap.build` accepts a `clock` (the controlled clock the stores, Core and
-  scheduler read). The nightly fake lane's minute budget rose 45 → 60 to carry the M6 anchors
-  (#2041-#2043); the spec text in `docs/specs/regression-scenarios.md` says so.
+  scheduler read). The nightly fake lane's admission budget moved 45 → 120 as the
+  coordinated M6 target (#2045's PR, owner review there); this issue's four nightly fake
+  cases reserve 16 of the added minutes, and the spec text in
+  `docs/specs/regression-scenarios.md` records the new value.

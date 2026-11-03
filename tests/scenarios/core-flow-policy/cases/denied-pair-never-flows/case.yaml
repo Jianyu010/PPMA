@@ -1,0 +1,31 @@
+id: denied-pair-never-flows
+title: A denied label/target pair is held and never reaches the app
+# #2042 safety anchor: the owner denies health for calendar before the meal arrives. The
+# scripted proposal is withheld whole — no calendar command on the ledger, not even pending —
+# while the notice to diet still executes. Fake row (D7), zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  script: book-and-tell
+  apps:
+    - {id: diet, role: sender, events: [{type: diet.meal_logged, sensitivity: health}]}
+    - id: calendar
+      role: receiver
+      tools:
+        - {name: calendar.add_block, carries: {title: title, start: time, notes: value}}
+steps:
+  - flow: {label: health, target: calendar, level: deny}
+  - event: {app: diet, type: diet.meal_logged, payload: {kcal: 1400}}
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: calendar, count: "==0"}
+  - ledger: {kind: command, app: diet, type: ui.notify, count: "==1"}
+source_tests:
+  - tests/api/test_flow_policy.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case
