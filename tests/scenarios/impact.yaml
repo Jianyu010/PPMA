@@ -28,11 +28,14 @@ entries:
   # command delivery and the feed questions it surfaces carry the ask/outcome anchors.
   - paths: [src/ppma/runtime/*, src/ppma/bootstrap/*]
     scenarios:
+      - backends-switching
       - commands-and-outcomes
       - core-asking-discipline
       - core-confidence
       - history-import-then-operate
       - install-clean
+      - runtime-delivery-recovery
+      - runtime-engine-outage
 
   # The runtime's lanes, delivery and engine runtime are the recovery rows' own seams:
   # an outage or a switch moves through them, not only through the engine package.
@@ -53,7 +56,12 @@ entries:
   # Which backend answers, the wording that differs between engines, and switching between
   # them mid-run.
   - paths: [src/ppma/hyper_agent/*]
-    scenarios: [backends-same-answer, backends-switching, missions-delegation]
+    scenarios:
+      - backends-same-answer
+      - backends-switching
+      - missions-delegation
+      - runtime-delivery-recovery
+      - runtime-engine-outage
 
   # Safety anchors at the command/confirmation boundary (#2042): the ask discipline, the
   # label/target flow checks, the ownership holds, and the confirmation/outcome honesty.

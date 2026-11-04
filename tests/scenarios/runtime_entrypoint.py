@@ -292,14 +292,26 @@ def _decide_once(tool: str, args: Mapping[str, Any], target: str) -> Any:
     return answer
 
 
-def _dispatch_always() -> Any:
-    """Every ``command.decide`` proposes one bounded dispatch (``tests/api/test_core_rules.py``).
+def _dispatch_always(limit: int = 4) -> Any:
+    """Each ``command.decide`` proposes one bounded dispatch, up to ``limit`` proposals
+    (``tests/api/test_core_rules.py``).
 
     The mission harness attaches the dispatch's money terms, so every dispatch attempt is
-    admitted against the Stage-A ceilings before it is sent (#157, #2118).
+    admitted against the Stage-A ceilings before it is sent (#157, #2118). The cap models
+    a stand-in app that stops re-proposing after repeated refusals: without it the budget
+    fallback's re-wake and an always-propose script chase each other until the wall budget,
+    and the settle can never drain. The counter is per engine script, so the switched
+    backend and the restarted generation still propose their own dispatches — the money
+    case's switch and restart legs stay non-vacuous.
     """
 
+    proposals = 0
+
     def answer(request: AskRequest) -> dict[str, Any]:
+        nonlocal proposals
+        proposals += 1
+        if proposals > limit:
+            return v0.SILENT_DECIDE
         return v0.decide(
             dispatch={
                 "goal": "runtime stub: look into the event",
@@ -333,10 +345,17 @@ class _DeadEngine:
 
 
 class _SecondEngine:
-    """The second scripted backend (another ``kind``); counts its own calls."""
+    """The second scripted backend (another ``kind``); counts its own calls.
 
-    def __init__(self) -> None:
-        self._worker = fake_agent()
+    With ``dispatch`` on it scripts the same always-propose-a-dispatch decision as the
+    first backend: the money case switches main to this backend and restarts with it, and
+    its dispatches must actually be attempted (and refused pre-egress by the kept
+    liability) there — otherwise a liability reset on switch/restart would go undetected.
+    """
+
+    def __init__(self, dispatch: bool = False) -> None:
+        script = {"command.decide": _dispatch_always()} if dispatch else {}
+        self._worker = fake_agent(script=script)
         self.calls: dict[str, int] = {}
 
     @property
@@ -351,9 +370,9 @@ class _SecondEngine:
 class _EngineBox:
     """One engine set per attempt, shared by every server generation the case builds."""
 
-    def __init__(self, engine: _ScriptedEngine) -> None:
+    def __init__(self, engine: _ScriptedEngine, dispatch: bool = False) -> None:
         self.scripted = engine
-        self.second = _SecondEngine()
+        self.second = _SecondEngine(dispatch)
         self.dead = _DeadEngine()
 
 
@@ -594,13 +613,15 @@ def _admit_outcome(value: Any, plan: _Plan) -> None:
         not isinstance(value["resend"], str) or value["resend"] not in OUTCOME_RESENDS
     ):
         raise Unsupported("outcome resend must be same or new")
+    if "id" in value:
+        _pinned_fields({"id": value["id"]})  # a malformed pin blocks before any build
     if "command" in value and (plan.command is None or str(value["command"]) != plan.command[0]):
         raise Unsupported("outcome command must name the setup.command tool")
 
 
 def _admit_burst(value: Any) -> None:
-    if not isinstance(value, dict) or set(value) - {"count", "type", "payload"}:
-        raise Unsupported("burst must be {count, type?, payload?}")
+    if not isinstance(value, dict) or set(value) - {"count", "type", "payload", "request"}:
+        raise Unsupported("burst must be {count, type?, payload?, request?}")
     count = value.get("count")
     if type(count) is not int or isinstance(count, bool) or not 2 <= count <= MAX_BURST:
         raise Unsupported(f"burst count must be an integer between 2 and {MAX_BURST}")
@@ -608,6 +629,8 @@ def _admit_burst(value: Any) -> None:
         raise Unsupported("burst type must be a string")
     if "payload" in value and not isinstance(value["payload"], dict):
         raise Unsupported("burst payload must be an object")
+    if "request" in value and (not isinstance(value["request"], str) or not value["request"]):
+        raise Unsupported("burst request must be a nonempty string")
 
 
 def _admit_status_predicate(spec: Any) -> None:
@@ -900,6 +923,8 @@ class _Attempt:
         body["engines"] = {
             str(view.get("model") or view.get("slot")): {
                 "kind": view.get("kind"),
+                "base_url": view.get("base_url"),
+                "model": view.get("model"),
                 "status": view.get("status"),
                 "has_api_key": view.get("has_api_key"),
                 "trust": view.get("trust"),
@@ -1059,7 +1084,28 @@ class _Attempt:
             response = await app_post(self._app(), message)
             return response.status, time.monotonic() - started
 
-        results = await asyncio.gather(*(post_one(i) for i in range(count)))
+        async def post_request() -> tuple[int, float]:
+            # The direct request rides with the burst, not after it: it is posted while
+            # the burst's events are still in flight, so its acceptance latency measures
+            # the interactive path under load (#2315 F10).
+            started = time.monotonic()
+            response = await helpers.request(
+                self._app(),
+                "POST",
+                "/_local/requests",
+                headers=HEADERS,
+                body=json.dumps({"text": str(value["request"])}).encode(),
+            )
+            return response.status, time.monotonic() - started
+
+        tasks: list[Any] = [post_one(i) for i in range(count)]
+        direct = value.get("request")
+        if direct is not None:
+            tasks.append(post_request())
+        results = await asyncio.gather(*tasks)
+        request_result: tuple[int, float] | None = None
+        if direct is not None:
+            request_result = results.pop()
         latencies = [round(elapsed * 1000, 1) for _, elapsed in results]
         self.burst_measure = {
             "events": count,
@@ -1067,7 +1113,13 @@ class _Attempt:
             "max_accept_ms": max(latencies),
             "total_ms": round(sum(latencies), 1),
         }
-        return all(status == 202 for status, _ in results)
+        accepted = all(status == 202 for status, _ in results)
+        if request_result is not None:
+            status, elapsed = request_result
+            self.burst_measure["request_accepted"] = status == 202
+            self.burst_measure["request_accept_ms"] = round(elapsed * 1000, 1)
+            accepted = accepted and status == 202
+        return accepted
 
     async def _step(self, index: int) -> None:
         step = self.case.steps[index]
@@ -1096,7 +1148,11 @@ class _Attempt:
                 headers=HEADERS,
                 body=json.dumps({"text": str(value)}).encode(),
             )
-            if self.burst_measure is not None and response.status == 202:
+            if (
+                self.burst_measure is not None
+                and response.status == 202
+                and "request_accept_ms" not in self.burst_measure
+            ):
                 self.burst_measure["request_accept_ms"] = round(
                     (time.monotonic() - started) * 1000, 1
                 )
@@ -1359,7 +1415,8 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
             transient_on=plan.transient_on,
             command=plan.command,
             dispatch=plan.dispatch,
-        )
+        ),
+        dispatch=plan.dispatch,
     )
     seconds = max(30.0, checked.budget.minutes * 60 - RESERVE_SECONDS)
     saved_env: dict[str, str | None] = {}

@@ -580,6 +580,16 @@ def test_a_bounded_status_predicate_needs_a_number() -> None:
             },
             "excludes command/dispatch scripts",
         ),
+        (
+            "duplicate-outcome-settles-once",
+            {"steps": [{"outcome": {"status": "executed", "id": "not-a-ulid"}}]},
+            "event id must be a ULID",
+        ),
+        (
+            "burst-does-not-starve-direct-requests",
+            {"steps": [{"burst": {"count": 24, "request": 7}}]},
+            "burst request must be a nonempty string",
+        ),
     ],
 )
 def test_a_refused_shape_blocks_cleanly(
