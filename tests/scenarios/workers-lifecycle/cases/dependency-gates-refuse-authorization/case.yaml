@@ -1,0 +1,48 @@
+id: dependency-gates-refuse-authorization
+title: Blocked, failed or cross-space prerequisites cannot authorize execution
+tier: weekly
+status: probation
+implementation: in-suite
+differs_by: route
+platforms: [linux]
+backends: [fake]
+budget:
+  calls: 1
+  minutes: 2
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: real mission-message intake on the in-memory adapters; dependency evidence under
+    the test's control
+  pytest_entrypoint: tests/core/mission_control/test_scenario_dependency_gates.py::test_dependency_gates_refuse_authorization_until_every_reference_is_satisfied
+steps:
+- request: Let the mission proceed against its prerequisites.
+- wait: settled
+predicates:
+- missions:
+    path: failed_dependency_blocked
+    value: true
+- missions:
+    path: cross_space_unavailable
+    value: true
+- missions:
+    path: pending_decision_recorded
+    value: true
+- missions:
+    path: forged_scheme_unavailable
+    value: true
+- missions:
+    path: blocked_wake_count
+    value: 0
+- missions:
+    path: satisfied_ready
+    value: true
+- missions:
+    path: satisfied_wake_committed
+    value: true
+source_tests:
+- tests/core/mission_control/test_scenario_dependency_gates.py
+- tests/core/mission_control/test_dependencies.py
+- tests/core/facade/test_mission_messages.py
+entrypoint: tests/scenarios/missions_run.py::run

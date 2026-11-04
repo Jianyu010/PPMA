@@ -1,0 +1,52 @@
+id: ci-repair-binds-current-head
+title: A ready-for-review or CI repair binds the recorded PR at its current head
+# Weekly, not nightly: the nightly fake minute budget is reserved for the M6 connector rows
+# (#2045), and the generic zero-model weekly runner selects this case at no model cost.
+tier: weekly
+status: probation
+implementation: in-suite
+# A different route from the sibling lifecycle cases: a bare Git remote and a fake GitHub API
+# carry the repair, so the negative heads refuse before any push.
+differs_by: route
+platforms: [linux]
+backends: [fake]
+budget:
+  calls: 1
+  minutes: 4
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: temporary bare Git remote and fake GitHub API; the runtime service binds a later
+    dispatch to the recorded publication
+  pytest_entrypoint: tests/runtime/test_publication_updates.py::test_scenario_repair_binds_the_current_head_and_refuses_competing_heads
+steps:
+- request: Repair CI on the published PR.
+- wait: settled
+predicates:
+- missions:
+    path: repair_reused_url
+    value: true
+- missions:
+    path: no_new_pr_created
+    value: true
+- missions:
+    path: no_force_push
+    value: true
+- missions:
+    path: refused_competing_heads
+    value: 5
+- missions:
+    path: stale_base_refused
+    value: true
+- missions:
+    path: bound_expected_head
+    value: true
+- missions:
+    path: repair_idempotent
+    value: true
+source_tests:
+- tests/runtime/test_publication_updates.py
+- tests/runtime/test_outbound_github.py
+- tests/runtime/test_publication_loop.py
+entrypoint: tests/scenarios/missions_run.py::run

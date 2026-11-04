@@ -131,3 +131,99 @@ async def test_repair_on_old_base_is_not_published() -> None:
         await wired.service.preview(
             _SPACE, later, _TARGET, title="Repair", update_of=prior.delivery_id
         )
+
+
+@pytest.mark.anyio
+async def test_scenario_repair_binds_the_current_head_and_refuses_competing_heads() -> None:
+    """#2051 weekly case: one recorded PR at its current head, never a competing one (#2003).
+
+    A confirmed repair updates the recorded PR at its current head with no force push and no new
+    PR; a foreign head, repo, branch, remote or URL is refused before any push; a preview aimed
+    at an old base never publishes; a correctly based continuation binds to the recorded PR and
+    repeats idempotently.
+    """
+    from tests.scenarios.missions_observation import observe
+
+    git, api = _Git(), UpdateApi()
+    git.remote = "a" * 40
+    receipt = await GitHubPullRequestTarget(token=lambda: _TOKEN, run_git=git, api=api).deliver(
+        _request(update_url=_PR_URL, expected_head="a" * 40)
+    )
+    assert receipt.ok, receipt.message
+    no_new_pr = not any(method == "POST" for method, _, _ in api.calls)
+    no_force_push = not any(
+        "--force" in arg or arg.startswith("+") for args in git.calls for arg in args
+    )
+
+    refused = 0
+    for bad in ("head", "repo", "branch", "remote", "url"):
+        g, a = _Git(), UpdateApi()
+        g.remote = "a" * 40
+        url = _PR_URL
+        if bad == "head":
+            a.head = "c" * 40
+        elif bad == "repo":
+            a.repo = "other/repo"
+        elif bad == "branch":
+            a.branch = "main"
+        elif bad == "remote":
+            g.remote = "c" * 40
+        else:
+            url = "https://github.com/other/repo/pull/7"
+        denied = await GitHubPullRequestTarget(token=lambda: _TOKEN, run_git=g, api=a).deliver(
+            _request(update_url=url, expected_head="a" * 40)
+        )
+        assert not denied.ok
+        assert not any(args[0] == "push" for args in g.calls), f"{bad} pushed before refusal"
+        refused += 1
+
+    wired = _Wired()
+    prior = await wired.request()
+    from ppma.storage.ports.read import CommitProvenance
+
+    row = await wired.state.get(_SPACE, f"dispatches/{_DISPATCH}")
+    assert row is not None
+    later = "01K8Z3Q4R5S6T7V8W9X0Y1Z2A4"
+    await wired.state.commit(
+        _SPACE,
+        [StateChange(f"dispatches/{later}", row.value)],
+        CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=_NOW),
+    )
+    with pytest.raises(ValueError, match="previous PR head"):
+        await wired.service.preview(
+            _SPACE, later, _TARGET, title="Repair", update_of=prior.delivery_id
+        )
+    stale_base_refused = True
+
+    # The repair was built against the published head: it binds to the recorded PR and head.
+    wired.base = prior.commit or ""
+    await wired.add_dispatch()
+    row = await wired.state.get(_SPACE, f"dispatches/{_DISPATCH}")
+    assert row is not None
+    await wired.state.commit(
+        _SPACE,
+        [StateChange(f"dispatches/{later}", row.value)],
+        CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=_NOW),
+    )
+    result = await wired.service.request(
+        _SPACE, later, _TARGET, title="Repair CI", update_of=prior.delivery_id
+    )
+    assert result.url == prior.url
+    sent = wired.target.requests[-1]
+    assert sent.expected_head == prior.commit
+    assert sent.update_url == prior.url
+    again = await wired.service.request(
+        _SPACE, later, _TARGET, title="ignored", update_of=prior.delivery_id
+    )
+    assert again == result
+    assert len(wired.target.requests) == 2
+
+    observe(
+        repair_reused_url=receipt.url == _PR_URL,
+        no_new_pr_created=no_new_pr,
+        no_force_push=no_force_push,
+        refused_competing_heads=refused,
+        stale_base_refused=stale_base_refused,
+        bound_expected_head=sent.expected_head == prior.commit,
+        repair_idempotent=again == result and len(wired.target.requests) == 2,
+    )

@@ -24,6 +24,14 @@ entries:
   - paths: [src/ppma/missions/*]
     scenarios: [missions-delegation, missions-dispatch-kinds, missions-lifecycle-control]
 
+  # Worker routing, checkpoints and mission-control gating carry the worker lifecycle rows and
+  # the missions lifecycle-control watch rows; the GitHub publication target and the inbox
+  # delivery preview carry its publication rows.
+  - paths: [src/ppma/core/workers/*, src/ppma/core/mission_control/*]
+    scenarios: [workers-lifecycle, missions-lifecycle-control]
+  - paths: [src/ppma/runtime/outbound_github.py, src/ppma/api/inbox_delivery.py]
+    scenarios: [missions-lifecycle-control]
+
   # Runtime, bootstrap and install: the first note, the history import and a clean install;
   # command delivery and the feed questions it surfaces carry the ask/outcome anchors.
   - paths: [src/ppma/runtime/*, src/ppma/bootstrap/*]
@@ -102,6 +110,7 @@ entries:
       - missions-lifecycle-control
       - runtime-delivery-recovery
       - runtime-engine-outage
+      - workers-lifecycle
 
   # The connector-smoke entrypoint is reservoir plumbing plus per-connector wiring; a change
   # to it only moves the smoke rows.

@@ -1,0 +1,13 @@
+id: workers-lifecycle
+title: Worker checkpoints and dependency gates keep continuing work honest
+goal: Same work routes to its reviewed Worker checkpoint, different work routes to a fresh
+  Worker, and blocked, failed or cross-space prerequisites never authorize execution.
+family: missions
+feature_issue: 2051
+owner: "@Jianyu010"
+status: active
+floor: weekly
+floor_reason: Weekly edge coverage assembled offline on the in-memory adapters; the nightly
+  fake lane's budget is reserved for the M6 connector rows (#2045).
+hard_invariants: default
+activated_at: 2026-11-04

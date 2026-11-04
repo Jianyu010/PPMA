@@ -1,0 +1,46 @@
+id: watch-authority-fencing
+title: Watch control refuses stale owner, epoch and revision authority
+# Weekly, not nightly: the nightly fake minute budget is reserved for the M6 connector rows
+# (#2045), and the generic zero-model weekly runner selects this case at no model cost.
+tier: weekly
+status: probation
+implementation: in-suite
+# A different route from adaptive-watch's extend/end evidence: the operation planning itself,
+# where the fencing refusals happen before anything is committed.
+differs_by: route
+platforms: [linux]
+backends: [fake]
+budget:
+  calls: 1
+  minutes: 2
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: real mission-control operations on the in-memory adapters; watch control
+    against running, stopped and retired-owner tasks
+  pytest_entrypoint: tests/core/mission_control/test_scenario_watch_fencing.py::test_watch_control_refuses_stale_owner_epoch_and_revision
+steps:
+- request: Extend the watch with stale authority.
+- wait: settled
+predicates:
+- missions:
+    path: unconfirmed_execution_refused
+    value: true
+- missions:
+    path: stale_revision_refused
+    value: true
+- missions:
+    path: stale_epoch_refused
+    value: true
+- missions:
+    path: retired_owner_refused
+    value: true
+- missions:
+    path: refused_outbox_writes
+    value: 0
+source_tests:
+- tests/core/mission_control/test_scenario_watch_fencing.py
+- tests/core/mission_control/test_watch.py
+- tests/core/facade/test_mission_messages.py
+entrypoint: tests/scenarios/missions_run.py::run
