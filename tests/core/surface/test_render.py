@@ -130,7 +130,7 @@ def test_render_entry_can_leave_the_answer_to_the_asks_open_work_block() -> None
             kind="dispatch", id="d1", title="look", status="answered", answer=answer, since=at(3)
         )
     ]
-    rendered = render_entry(entries["low"], work, answers=False)
+    rendered = render_entry(entries["low"], work, work_answers=False)
     assert rendered["open_work"] == [
         {
             "kind": "dispatch",
@@ -170,7 +170,7 @@ def test_render_surface_can_render_open_work_as_a_pointer() -> None:
         for entry in (*external, *internal)
     }
     for surface in (external, internal):
-        assert answer["reply"] not in render_surface(surface, work, answers=False)
+        assert answer["reply"] not in render_surface(surface, work, work_answers=False)
         assert answer["reply"] in render_surface(surface, work)
 
 

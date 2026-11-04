@@ -191,16 +191,16 @@ class Surfaces:
             self.space, SURFACE_INTERNAL, task
         )
 
-    def size(self, *, answers: bool = True) -> int:
+    def size(self, *, work_answers: bool = True) -> int:
         """The rendered size of both surfaces, in estimated tokens.
 
-        ``answers`` is the rendering measured: an ask that leaves each open record's answer to its
-        own block renders a pointer and is measured on it (#2296).
+        ``work_answers`` is the rendering measured: an ask that leaves each open record's answer
+        to its own block renders a pointer and is measured on it (#2296).
         """
         external, internal = self.split()
         return measure(
-            render_surface(external, self.open_work, answers=answers),
-            render_surface(internal, self.open_work, answers=answers),
+            render_surface(external, self.open_work, work_answers=work_answers),
+            render_surface(internal, self.open_work, work_answers=work_answers),
         )
 
     def resistance(self) -> int:

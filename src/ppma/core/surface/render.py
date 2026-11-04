@@ -5,7 +5,7 @@ confidence, tier, ``until``, links, ``challenged`` (#1143), ``unplaced`` (#262),
 (ADR-0039), ``handles`` (ADR-0046), open work, evidence count and times: never the evidence
 list (spec §14 rule 6). The rendering is JSON text, one entry per line, in ascending creation
 order (then id). A caller that carries each open record's answer once in its own block renders
-the entry's open work as a pointer instead (``answers=False``, #2296).
+the entry's open work as a pointer instead (``work_answers=False``, #2296).
 """
 
 import json
@@ -96,14 +96,14 @@ def split(
     return external, internal
 
 
-def _render_open_work(item: OpenWorkItem, answers: bool = True) -> JsonValue:
+def _render_open_work(item: OpenWorkItem, *, work_answer: bool) -> JsonValue:
     rendered: dict[str, JsonValue] = {
         "kind": item.kind,
         "id": item.id,
         "title": item.title,
         "status": item.status,
     }
-    if answers:
+    if work_answer:
         rendered["answer"] = item.answer
     rendered["since"] = item.since.isoformat()
     return rendered
@@ -114,12 +114,12 @@ def render_entry(
     open_work: Sequence[OpenWorkItem] = (),
     challenge: Challenge | None = None,
     *,
-    answers: bool = True,
+    work_answers: bool = True,
 ) -> dict[str, JsonValue]:
     """One entry as the model sees it: never the evidence, only its count. ``challenge`` is the
     entry that prevails over it (``challenges`` over the entries shown with it).
 
-    ``answers=False`` renders each open work item as a pointer (kind, id, title, status, since)
+    ``work_answers=False`` renders each open work item as a pointer (kind, id, title, status,
     and leaves its answer to the ask's own open-work block (#2296): a record whose ``about``
     names hundreds of entries would otherwise repeat one answer on every one of them.
     """
@@ -153,7 +153,9 @@ def render_entry(
     if entry.handles:
         rendered["handles"] = [render_handle(handle) for handle in entry.handles]
     if open_work:
-        rendered["open_work"] = [_render_open_work(item, answers) for item in open_work]
+        rendered["open_work"] = [
+            _render_open_work(item, work_answer=work_answers) for item in open_work
+        ]
     rendered["evidence_count"] = entry.evidence_count
     rendered["first_seen"] = entry.times.first_seen.isoformat()
     rendered["last_seen"] = entry.times.last_seen.isoformat()
@@ -219,11 +221,11 @@ def entry_line(
     open_work: Sequence[OpenWorkItem] = (),
     challenge: Challenge | None = None,
     *,
-    answers: bool = True,
+    work_answers: bool = True,
 ) -> str:
     """One entry's rendered line: exactly the line ``render_surface`` writes for it."""
     return json.dumps(
-        render_entry(entry, open_work, challenge, answers=answers), ensure_ascii=False
+        render_entry(entry, open_work, challenge, work_answers=work_answers), ensure_ascii=False
     )
 
 
@@ -231,18 +233,21 @@ def render_surface(
     entries: Sequence[Entry],
     open_work: Mapping[str, Sequence[OpenWorkItem]],
     *,
-    answers: bool = True,
+    work_answers: bool = True,
 ) -> str:
     """JSON lines in creation order: an added entry does not reorder earlier entries.
 
-    ``answers=False`` renders each entry's open work as a pointer, for a caller that carries the
-    answers once in its own open-work block (#2296, ``render_entry``).
+    ``work_answers=False`` renders each entry's open work as a pointer, for a caller that carries
+    the answers once in its own open-work block (#2296, ``render_entry``).
     """
     ordered = sorted(entries, key=lambda entry: (entry.times.first_seen, entry.entry_id))
     marks = challenges(ordered)
     lines = [
         entry_line(
-            entry, open_work.get(entry.entry_id, ()), marks.get(entry.entry_id), answers=answers
+            entry,
+            open_work.get(entry.entry_id, ()),
+            marks.get(entry.entry_id),
+            work_answers=work_answers,
         )
         for entry in ordered
     ]

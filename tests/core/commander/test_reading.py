@@ -8,6 +8,7 @@ much of the surface it shows. The read set counts only what the details block re
 is a pointer with a preview, never evidence of having read the entry (handoff §6.1).
 """
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
@@ -334,6 +335,33 @@ def test_a_reduction_drops_the_entry_from_the_full_coverage() -> None:
     assert "health-one" not in _block(reduced, SURFACE_DETAILS_EXTERNAL)
 
 
+def test_a_reduction_recomputes_challenge_digests_for_remaining_details() -> None:
+    older = _general(_plain(entry("older", "Dinner is at seven"))).model_copy(
+        update={
+            "origin": Origin.APP,
+            "times": Times(first_seen=at(-2), last_seen=at(-2), last_changed=at(-2), stated=at(-2)),
+        }
+    )
+    newer = _plain(entry("newer", "Dinner is at eight")).model_copy(
+        update={
+            "origin": Origin.APP,
+            "links": (Link(kind=LinkKind.CONTRADICTS, to="older"),),
+            "times": Times(first_seen=at(-1), last_seen=at(-1), last_changed=at(-1), stated=at(-1)),
+        }
+    )
+    part = _read(_view([older, newer]), _wake("older", "newer"))
+    assert "challenged" in _details(part)[0]
+
+    reduced, _ = part.reduced(frozenset({"general"}))
+
+    (remaining,) = _details(reduced)
+    assert remaining["id"] == "older"
+    assert "challenged" not in remaining
+    canonical = json.dumps(remaining, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+    assert reduced.coverage.full_render_digests == {"older": digest}
+
+
 def test_an_id_matched_by_several_reasons_is_listed_once() -> None:
     # ID08: one entry is one line and one detail, however many reasons reached it.
     target = _plain(entry("target", "A marker item"))
@@ -494,7 +522,18 @@ async def test_the_request_carries_the_menu_and_exactly_the_ids_it_expanded() ->
 
 def test_coverage_is_read_from_the_blocks_that_were_rendered() -> None:
     """A read set is built from rendered text, so its two halves cannot describe a third thing."""
-    view = _view([_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))])
+    answered = OpenWorkItem(
+        kind="command",
+        id="c1",
+        title="Book",
+        status="answered",
+        answer={"detail": "reply"},
+        since=at(-1),
+    )
+    view = _view(
+        [_plain(entry("named", "A named change")), _plain(entry("other", "Elsewhere"))],
+        open_work={"named": (answered,)},
+    )
 
     part = _read(view, _wake("named"))
 
@@ -502,7 +541,12 @@ def test_coverage_is_read_from_the_blocks_that_were_rendered() -> None:
     assert part.coverage.format_version == MENU_FORMAT
     assert part.coverage.menu_versions.keys() == {"named", "other"}
     assert part.coverage.full_versions.keys() == {"named"}
-    assert set(part.coverage.full_render_digests) == {"named"}
+    rendered = _details(part)[0]
+    rendered_work = cast(list[dict[str, object]], rendered["open_work"])
+    assert "answer" not in rendered_work[0]
+    canonical = json.dumps(rendered, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+    assert part.coverage.full_render_digests == {"named": digest}
 
 
 def test_a_details_digest_is_the_pointer_text_the_ask_carries() -> None:
@@ -521,7 +565,7 @@ def test_a_details_digest_is_the_pointer_text_the_ask_carries() -> None:
     part = _read(view, _wake("named"))
 
     entry_view = reading.entry_view(view)
-    digest = render_digest(view.entries["named"], entry_view, answers=False)
+    digest = render_digest(view.entries["named"], entry_view, work_answers=False)
     assert part.coverage.full_render_digests["named"] == digest
     assert render_digest(view.entries["named"], entry_view) != digest, "not the line never sent"
 
@@ -729,6 +773,10 @@ def test_a_defeated_claim_is_carried_beside_the_entry_that_prevails_over_it() ->
     assert mark["by"] == "newer", "the mark names the entry that prevails"
     assert "prevails" in str(mark["note"])
     assert "challenged" not in details["newer"], "the prevailing claim is not the marked one"
+    for entry_id, rendered in details.items():
+        canonical = json.dumps(rendered, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+        assert part.coverage.full_render_digests[entry_id] == digest
 
 
 def test_a_path_or_a_query_is_not_a_reference_the_view_can_resolve() -> None:

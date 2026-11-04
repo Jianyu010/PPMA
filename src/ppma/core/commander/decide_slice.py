@@ -82,7 +82,7 @@ def blocks(
     an internal entry (``surface`` above), so ``internal`` is always empty and rendered by
     nothing. The per-entry open work is a pointer: the ask's ``OPEN_WORK`` block carries each
     record's answer once, and a record about hundreds of entries must not repeat it (#2296)."""
-    return (prompts.surface_block(external, open_work, answers=False),)
+    return (prompts.surface_block(external, open_work, work_answers=False),)
 
 
 def named(external: Sequence[Entry], woke_by: WokeBy) -> frozenset[str]:
@@ -188,7 +188,7 @@ def part(
     expire score like the ones the wake names (:func:`due`).
     """
     found = surface(external, open_work)
-    measured = found.size(answers=False) if size is None else size
+    measured = found.size(work_answers=False) if size is None else size
     forced = named(external, woke_by)
     return closeness.part(
         found,
@@ -199,5 +199,5 @@ def part(
         keep=keep,
         size=measured,
         render=blocks,
-        answers=False,
+        work_answers=False,
     )

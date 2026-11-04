@@ -1,0 +1,32 @@
+id: gcal-sense-dedup
+title: A gcal sync reports one upstream change and the cursor dedupes the echo
+tier: nightly
+status: probation
+# Executed by connector_smoke_entrypoint.py (#2045): a fresh PPMA on loopback (fake engine,
+# zero model calls) provisions the real gcal connector with its real manifest and a minted
+# app token; the stub upstream holds one synthetic event before the first sync, so the case
+# proves the sense path and the cursor: exactly one gcal.event_changed across two syncs, the
+# provider read identifies the actual list operation, and no write call lands upstream. The
+# upstream.json receipt is labelled SYNTHETIC, never external-provider E2E.
+implementation: automated
+entrypoint: tests/scenarios/connector_smoke_entrypoint.py::run_case
+differs_by: route
+platforms: [linux]
+backends: [fake]
+budget: {calls: 12, minutes: 3}
+setup: {connector: gcal}
+steps:
+  - sync: true
+  - wait: settled
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: event, app: gcal, type: gcal.event_changed, count: 1}
+  - upstream: {calls: {method: GET, path: ~events}, count: ">=2"}
+  # The row is read-only: no write call may land upstream during the sense (#2308 review F5).
+  - upstream: {calls: {method: POST, path: ~events}, count: 0}
+  - artifact: {pattern: '"synthetic": true', files: upstream.json}
+source_tests:
+  - connectors/gcal/tests/test_calendar.py
+  - conformance/src/ppma_conformance/fake_calendar.py
+  - conformance/src/ppma_conformance/suite/test_calendar_connector.py

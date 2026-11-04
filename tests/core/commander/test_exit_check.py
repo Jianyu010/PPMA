@@ -93,6 +93,47 @@ def test_keep_sets_the_horizon_the_option_names() -> None:
     assert verdict.cost.calls == 1
 
 
+@pytest.mark.parametrize("stable", [False, True])
+def test_the_exit_surface_keeps_neighbour_open_work_answers(stable: bool) -> None:
+    async def scenario() -> None:
+        from ppma.core.commander.commander import Commander
+        from ppma.core.expiry import ExpiryPolicy
+        from ppma.core.plugins.registry import PluginRegistry
+        from ppma.core.surface.layout import SurfaceLayouts
+        from tests.core.commander.helpers import ids
+
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(),))
+        await seed(
+            state,
+            SPACE,
+            [
+                entry_delta(entry("s1", until=at(-1))),
+                entry_delta(entry("s2", "Sleeps badly")),
+                work_delta(
+                    "c2", about=("s2",), status="answered", answer={"detail": "neighbour reply"}
+                ),
+            ],
+        )
+        agent = FakeAgent({"command.exit_check": "keep_hour"}, clock=clock)
+        layouts = SurfaceLayouts() if stable else None
+        checker = Commander(
+            state,
+            agent,
+            PluginRegistry(state),
+            clock=clock,
+            ids=ids("plan"),
+            expiry=ExpiryPolicy(),
+            layouts=layouts,
+        )
+        await checker.exit_check(SPACE, "s1")
+        surface = json.loads(agent.requests[0].context[0].content)
+        neighbour = next(item for item in surface if item["id"] == "s2")
+        assert neighbour["open_work"][0]["answer"] == {"detail": "neighbour reply"}
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("option", sorted(KEEP_FOR))
 def test_every_keep_horizon_is_one_of_the_offered_options(option: str) -> None:
     verdict, _ = asyncio.run(_check(option))

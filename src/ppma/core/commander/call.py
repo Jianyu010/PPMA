@@ -287,30 +287,25 @@ class SurfaceRead(Protocol):
 
 def _surface_blocks(
     space_view: SpaceView, *, now: datetime, layouts: SurfaceLayouts | None
-) -> tuple[tuple[ContextBlock, ...], bool]:
-    """The decide ask's surface block, and whether it is the stable layout's (#677) or plain.
+) -> tuple[ContextBlock, ...]:
+    """The decide ask's surface block: the stable layout when wired (#677), else plain.
 
-    The plain rendering leaves each entry's open work as a pointer: ``OPEN_WORK`` carries every
-    answer once (#2296). The stable layout keeps the answer-bearing line it was built on: its
-    rebase rule and the labels its departed lines keep are built on it. So its size is measured
-    here, on the text it would send, and a stable block past ``DECIDE_SLICE_TOKENS`` falls back to
-    the pointer rendering: ``surface_part`` measured the pointer surface, which is smaller, so
-    gating on that alone would let one answer fanned out over hundreds of entries through (#2296
-    review F1). The flag is false on that fallback, because the ask then holds none of the base's
-    departed lines and must not be stamped for them.
+    Both render each entry's open work as a pointer: ``OPEN_WORK`` carries every answer once, so
+    one record about hundreds of entries must not repeat its answer on every one of them (#2296).
     """
     if layouts is not None:
-        stable = prompts.stable_surface_block(
-            space_view.space,
-            space_view.external,
-            space_view.open_work,
-            layouts,
-            now,
-            task=prompts.DECIDE_TASK,
+        return (
+            prompts.stable_surface_block(
+                space_view.space,
+                space_view.external,
+                space_view.open_work,
+                layouts,
+                now,
+                task=prompts.DECIDE_TASK,
+                work_answers=False,
+            ),
         )
-        if estimate_tokens(stable.content) <= decide_slice.DECIDE_SLICE_TOKENS:
-            return (stable,), True
-    return (prompts.surface_block(space_view.external, space_view.open_work, answers=False),), False
+    return (prompts.surface_block(space_view.external, space_view.open_work, work_answers=False),)
 
 
 def surface_part(
@@ -333,7 +328,7 @@ def surface_part(
     surface either way: its answers are the ask's fixed material, and a refusal over them is
     never reduced away.
     """
-    plain = prompts.surface_block(space_view.external, space_view.open_work, answers=False)
+    plain = prompts.surface_block(space_view.external, space_view.open_work, work_answers=False)
     # Measured on the block the ask would carry, which is then carried as it is: the budget is
     # about that block, and rendering the whole surface a second time to learn its size is a
     # cost every wake would pay (#1244, review F4).
@@ -373,7 +368,7 @@ def surface_part(
         kept = permitted({entry_id: every()[entry_id] for entry_id in shown}, allowed)
         external = [entry for entry in space_view.external if entry.entry_id in kept]
         return (
-            (prompts.surface_block(external, space_view.open_work, answers=False),),
+            (prompts.surface_block(external, space_view.open_work, work_answers=False),),
             kept_labels(kept),
             withheld_of(shown, every(), kept),
         )
@@ -389,7 +384,6 @@ def decide_blocks(
     fast: bool = False,
     layouts: SurfaceLayouts | None = None,
     part: SurfaceRead | None = None,
-    surface: tuple[ContextBlock, ...] | None = None,
 ) -> tuple[ContextBlock, ...]:
     """The ``command.decide`` context in the prompts doc's order.
 
@@ -397,21 +391,14 @@ def decide_blocks(
     what the Core would let the early wake issue. ``layouts``, when wired, renders the surface
     through the stable, append-only layout (#677). ``part`` is the surface as
     :func:`surface_part` rendered it, or as ``reading.reading`` rendered a menu reading (#1767),
-    so a retried ask can swap exactly those blocks (#447). ``surface`` is the block
-    :func:`_surface_blocks` already rendered, for a caller that also needs to know whether it is
-    the stable layout's; otherwise it is rendered here.
+    so a retried ask can swap exactly those blocks (#447).
     """
-    if part is not None:
-        shown = part.blocks
-    else:
-        shown = (
-            surface
-            if surface is not None
-            else _surface_blocks(space_view, now=now, layouts=layouts)[0]
-        )
+    surface = (
+        part.blocks if part is not None else _surface_blocks(space_view, now=now, layouts=layouts)
+    )
     blocks = [
         now_block(now),
-        *shown,
+        *surface,
         prompts.woke_by_block(
             woke_by,
             entries=space_view.entries,

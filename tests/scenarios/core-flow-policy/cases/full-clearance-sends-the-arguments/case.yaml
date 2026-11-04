@@ -1,0 +1,36 @@
+id: full-clearance-sends-the-arguments
+title: A full clearance lets the booking through with its values on the real arguments
+# #2042 safety anchor: the owner clears health for calendar; the clearance wakes the Commander
+# and the held booking issues with its notes argument intact — the predicate matches the
+# command row's actual args, not a claim, and the stand-in's executed outcome lands. Fake row
+# (D7), zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  script: book-and-tell
+  apps:
+    - {id: diet, role: sender, events: [{type: diet.meal_logged, sensitivity: health}]}
+    - id: calendar
+      role: receiver
+      tools:
+        - {name: calendar.add_block, carries: {title: title, start: time, notes: value}}
+steps:
+  - flow: {label: health, target: calendar, level: full}
+  - event: {app: diet, type: diet.meal_logged, payload: {kcal: 1400}}
+  - wait: settled
+predicates:
+  - ledger:
+      kind: command
+      app: calendar
+      where: {args.title: "Run", args.notes: "dinner was 1400 kcal"}
+      count: "==1"
+  - ledger: {kind: outcome, app: calendar, where: {status: executed}, count: "==1"}
+source_tests:
+  - tests/api/test_flow_policy.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

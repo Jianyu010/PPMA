@@ -18,6 +18,7 @@ import json
 from collections.abc import Mapping, Sequence
 
 from ppma.core.retrieval.types import DetailsBundle, EntryView, entry_version
+from ppma.core.surface.challenges import Challenge, challenges
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import render_entry
 
@@ -27,7 +28,7 @@ def lookup_entries(
     view: EntryView,
     *,
     expected_versions: Mapping[str, int] | None = None,
-    answers: bool = True,
+    work_answers: bool = True,
 ) -> DetailsBundle:
     """The entries ``entry_ids`` name, in that order, deduplicated, with what became of the rest.
 
@@ -37,9 +38,9 @@ def lookup_entries(
 
     Each returned entry carries a digest of exactly the text it would render as
     (``DetailsBundle.render_digests``), so a read set can say what it read rather than only which
-    ID it read, and a later render can be compared to it (#1767 §6.1). ``answers=False`` digests
-    the pointer rendering, for an ask that carries each open record's answer once in its own block
-    and whose details block is rendered the same way (#2296).
+    ID it read, and a later render can be compared to it (#1767 §6.1). ``work_answers=False``
+    digests the pointer rendering, for an ask that carries each open record's answer once in its
+    own block and whose details block is rendered the same way (#2296).
     """
     wanted = tuple(dict.fromkeys(entry_ids))
     entries: list[Entry] = []
@@ -64,21 +65,41 @@ def lookup_entries(
         missing=tuple(missing),
         not_allowed=tuple(not_allowed),
         stale=tuple(stale),
-        render_digests={
-            entry.entry_id: render_digest(entry, view, answers=answers) for entry in entries
-        },
+        render_digests=render_digests(entries, view, work_answers=work_answers),
     )
 
 
-def render_digest(entry: Entry, view: EntryView, *, answers: bool = True) -> str:
+def render_digests(
+    entries: Sequence[Entry], view: EntryView, *, work_answers: bool = True
+) -> dict[str, str]:
+    """The digests of one set of entries exactly as a surface renders them together."""
+    ordered = sorted(entries, key=lambda entry: (entry.times.first_seen, entry.entry_id))
+    marks = challenges(ordered)
+    return {
+        entry.entry_id: render_digest(
+            entry, view, challenge=marks.get(entry.entry_id), work_answers=work_answers
+        )
+        for entry in entries
+    }
+
+
+def render_digest(
+    entry: Entry,
+    view: EntryView,
+    *,
+    challenge: Challenge | None = None,
+    work_answers: bool = True,
+) -> str:
     """A digest of exactly the text this entry renders as in this view (#1767 §6.1).
 
     The same canonical form the rest of the Core digests values with (``sort_keys``, no spaces,
     UTF-8), so the digest is the text and not the object: a read set that records it can compare a
-    later render against it without storing the text twice. ``answers`` is the rendering the
+    later render against it without storing the text twice. ``work_answers`` is the rendering the
     caller's block uses: a details block leaves the answers to ``OPEN_WORK`` and digests the
     pointer lines it carries (#2296).
     """
-    rendered = render_entry(entry, view.open_work_of(entry.entry_id), answers=answers)
+    rendered = render_entry(
+        entry, view.open_work_of(entry.entry_id), challenge, work_answers=work_answers
+    )
     canonical = json.dumps(rendered, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]

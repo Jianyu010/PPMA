@@ -278,12 +278,29 @@ class ReservoirTests(unittest.TestCase):
         assert not backend_applies(["fake"], "openai-compat")
 
     def test_fake_only_cases_leave_the_live_budget(self) -> None:
-        # Twice 23 minutes breaks the live cap, but a fake-only case is not in that sum.
+        # A fake-only case is not in the live sum; the fake cap is 120 since #2045 (was 45),
+        # so three nightly fake cases at the 45-minute per-case bound exceed it (224 doubled).
         self._broken_case(backends=["fake"], budget={"calls": 151, "minutes": 22})
         assert load_reservoir(self.root)
-        self._broken_case(backends=["fake"], budget={"calls": 1, "minutes": 23})
-        with pytest.raises(ValidationProblem, match="nightly fake budget exceeded: 46/45"):
+        extras = []
+        for index in (2, 3):
+            extra = self.root / "case-family" / "cases" / f"nightly-fake-{index}" / "case.yaml"
+            extras.append(extra)
+            self._write(
+                extra,
+                {
+                    **_case(),
+                    "id": f"nightly-fake-{index}",
+                    "backends": ["fake"],
+                    "budget": {"calls": 1, "minutes": 45},
+                    "fixtures": [],
+                    "steps": [{"request": f"Another synthetic request {index}"}],
+                },
+            )
+        with pytest.raises(ValidationProblem, match="nightly fake budget exceeded: 224/120"):
             load_reservoir(self.root)
+        for extra in extras:
+            extra.unlink()
         # Weekly and biweekly fake cases are bounded by their own job timeouts, not summed.
         second = self.root / "case-family" / "cases" / "weekly-fake" / "case.yaml"
         self._write(
@@ -420,6 +437,50 @@ class ReservoirTests(unittest.TestCase):
                 with pytest.raises(ValidationProblem):
                     load_reservoir(self.root)
 
+    def test_answer_and_parallel_steps_are_closed_shapes(self) -> None:
+        """#2040: an `answer` names the question and one closing; `parallel` holds only
+        postable steps, so a schema-valid case never hides a step no runner can execute."""
+        valid: tuple[dict[str, Any], ...] = (
+            {"answer": {"match": "Saturday", "option": 1}},
+            {"answer": {"match": "Saturday", "option": 0}},
+            {"answer": {"match": "Saturday", "dismiss": True}},
+            {"parallel": [{"request": "Do the thing."}]},
+            {"parallel": [{"request": "one"}, {"request": "two"}]},
+            {
+                "parallel": [
+                    {"event": {"app": "synthetic", "type": "synthetic.note", "payload": {}}},
+                    {"answer": {"match": "Saturday", "dismiss": True}},
+                ]
+            },
+        )
+        for step in valid:
+            with self.subTest(step=step):
+                self._broken_case(steps=[{"request": "Synthetic request"}, step])
+                assert load_reservoir(self.root)
+        invalid: tuple[dict[str, Any], ...] = (
+            {"answer": {"match": "Saturday"}},
+            {"answer": {"match": "Saturday", "option": 1, "dismiss": True}},
+            {"answer": {"match": "Saturday", "option": -1}},
+            {"answer": {"match": "Saturday", "option": "first"}},
+            {"answer": {"match": "Saturday", "option": True}},
+            {"answer": {"match": "Saturday", "dismiss": False}},
+            {"answer": {"match": "", "option": 0}},
+            {"answer": {"match": 1, "option": 0}},
+            {"answer": {"option": 0}},
+            {"parallel": []},
+            {"parallel": [{"restart": True}]},
+            {"parallel": [{"gui": {"action": "click", "role": "button", "name": "x"}}]},
+            {"parallel": [{"wait": "settled"}]},
+            {"parallel": [{"parallel": [{"request": "x"}]}]},
+            {"parallel": [{"request": "x", "event": {"app": "a"}}]},
+            {"parallel": ["request"]},
+        )
+        for step in invalid:
+            with self.subTest(step=step):
+                self._broken_case(steps=[{"request": "Synthetic request"}, step])
+                with pytest.raises(ValidationProblem):
+                    load_reservoir(self.root)
+
     def test_new_predicate_shapes(self) -> None:
         valid: tuple[dict[str, Any], ...] = (
             {"status": {"path": "workers.refusals", "value": 0}},
@@ -474,6 +535,12 @@ class ReservoirTests(unittest.TestCase):
             {"order": {"before": {}, "after": {"ledger": {}}}},
             {"order": {"before": {"ledger": {}}, "after": {"nope": {}}}},
             {"order": {"before": {"ledger": {}}, "after": ["ledger"]}},
+            {
+                "order": {
+                    "before": {"ledger": {"kind": "decision", "count": "==2"}},
+                    "after": {"ledger": {}},
+                }
+            },
         )
         for predicate in invalid:
             with self.subTest(predicate=predicate):

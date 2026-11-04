@@ -173,7 +173,7 @@ def test_a_sliced_surface_is_never_rendered_through_the_stable_layout() -> None:
     assert part.sliced is True
     chosen = _chosen(view, _wake("named"))
     assert _shown(part) == render_surface(
-        [view.entries[item] for item in chosen], view.open_work, answers=False
+        [view.entries[item] for item in chosen], view.open_work, work_answers=False
     )
 
 
@@ -203,10 +203,10 @@ def test_a_works_answer_rides_the_ask_once_and_not_per_entry() -> None:
     assert shown.count('"id": "d1"') == 3, "each entry still names the work hanging on it"
 
 
-def test_a_stable_layout_past_the_budget_carries_the_pointer_surface() -> None:
-    # #2296 review F1: the stable layout keeps answer-bearing lines, so the pointer surface
-    # fitting the budget does not bound what it would send. It is measured on its own text and
-    # left out when that is past the budget, so one fanned-out answer cannot ride it whole.
+def test_a_stable_layout_carries_the_pointer_surface() -> None:
+    # #2296: the pointer surface fits the budget, so the ask reads the whole surface through the
+    # stable layout. That block renders the pointer too, or one fanned-out answer would ride it
+    # whole even though the plain surface was measured without it.
     item = OpenWorkItem(
         kind="dispatch",
         id="d1",
@@ -224,26 +224,6 @@ def test_a_stable_layout_past_the_budget_carries_the_pointer_surface() -> None:
     surface = next(block for block in blocks if block.label == SURFACE_EXTERNAL)
     assert "ANSWER-MUST-APPEAR-ONCE" not in surface.content
     assert estimate_tokens(surface.content) <= DECIDE_SLICE_TOKENS
-
-
-def test_a_stable_layout_within_the_budget_keeps_its_answer_bearing_line() -> None:
-    # The fallback above is only for a surface that does not fit: a small answer still rides the
-    # stable line, whose rebase rule and departed labels are built on it (#677).
-    item = OpenWorkItem(
-        kind="dispatch",
-        id="d1",
-        title="look",
-        status="answered",
-        answer={"reply": "ANSWER-IN-THE-LINE"},
-        since=at(-1),
-    )
-    work = {f"e{index}": [item] for index in range(3)}
-    view = _view([_plain(entry(f"e{index}", "A note")) for index in range(3)], open_work=work)
-
-    blocks = call.decide_blocks(view, _wake("e0"), now=NOW, layouts=SurfaceLayouts())
-
-    surface = next(block for block in blocks if block.label == SURFACE_EXTERNAL)
-    assert surface.content.count("ANSWER-IN-THE-LINE") == 3, "the layout's own line, as #677 has it"
 
 
 def test_a_slice_taken_without_a_measured_size_measures_the_pointer_lines() -> None:

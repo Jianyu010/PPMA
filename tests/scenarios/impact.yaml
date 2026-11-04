@@ -11,16 +11,28 @@ version: 1
 entries:
   # Core rules, event stores and the HTTP surface they are exercised through.
   - paths: [src/ppma/core/*, src/ppma/storage/*, src/ppma/api/*, src/ppma/cli.py]
-    scenarios: [core-confidence, core-event-integrity]
+    scenarios:
+      - commands-and-outcomes
+      - core-asking-discipline
+      - core-confidence
+      - core-event-integrity
+      - core-flow-policy
+      - core-holding
 
   # Missions: dispatch, delegation and lifecycle control are separate scenarios because their
   # failure modes differ, and all three share this package.
   - paths: [src/ppma/missions/*]
     scenarios: [missions-delegation, missions-dispatch-kinds, missions-lifecycle-control]
 
-  # Runtime, bootstrap and install: the first note, the history import and a clean install.
+  # Runtime, bootstrap and install: the first note, the history import and a clean install;
+  # command delivery and the feed questions it surfaces carry the ask/outcome anchors.
   - paths: [src/ppma/runtime/*, src/ppma/bootstrap/*]
-    scenarios: [core-confidence, history-import-then-operate, install-clean]
+    scenarios:
+      - commands-and-outcomes
+      - core-asking-discipline
+      - core-confidence
+      - history-import-then-operate
+      - install-clean
 
   # Shared plumbing is used by nearly every scenario, so it selects all of them.
   - paths: [src/ppma/common/*]
@@ -37,6 +49,17 @@ entries:
   - paths: [src/ppma/hyper_agent/*]
     scenarios: [backends-same-answer, missions-delegation]
 
+  # Safety anchors at the command/confirmation boundary (#2042): the ask discipline, the
+  # label/target flow checks, the ownership holds, and the confirmation/outcome honesty.
+  - paths: [src/ppma/core/commander/asked.py, src/ppma/api/feed.py, src/ppma/api/inbox.py]
+    scenarios: [core-asking-discipline]
+  - paths: [src/ppma/core/flow/*, src/ppma/core/facade/flow.py, src/ppma/api/app.py]
+    scenarios: [core-flow-policy]
+  - paths: [src/ppma/core/commander/holding.py, src/ppma/core/ingestor/holding.py]
+    scenarios: [core-holding]
+  - paths: [src/ppma/core/facade/*, src/ppma/runtime/outbound.py]
+    scenarios: [commands-and-outcomes]
+
   # The desktop app and its bridge carry the native send/receive and linking scenarios.
   - paths: [bridge/*, desktop/*]
     scenarios: [apps-sender-receiver-roundtrip, linking-native-app]
@@ -44,13 +67,14 @@ entries:
     scenarios: [core-confidence, gui-controls]
 
   # Connectors: a calendar change is the calendar scenario, an event-kit or Obsidian change
-  # is native linking, and any other connector still moves the send/receive path.
+  # is native linking, and any other connector still moves the send/receive path and the
+  # per-connector smoke row.
   - paths: [connectors/gcal/*]
     cases: [connector-calendar/gcal-revoked-grant-add-refused, connector-calendar/gcal-add-block-verified-upstream]
   - paths: [connectors/eventkit/*, connectors/obsidian/*]
     scenarios: [linking-native-app]
   - paths: [connectors/*]
-    scenarios: [apps-sender-receiver-roundtrip, connector-calendar]
+    scenarios: [apps-sender-receiver-roundtrip, connector-calendar, connector-smoke]
 
   # The contracts and conformance fixtures are what the core rules are stated against.
   - paths: [contracts/*, conformance/*]
@@ -61,9 +85,14 @@ entries:
     scenarios:
       - apps-sender-receiver-roundtrip
       - backends-same-answer
+      - commands-and-outcomes
       - connector-calendar
+      - connector-smoke
+      - core-asking-discipline
       - core-confidence
       - core-event-integrity
+      - core-flow-policy
+      - core-holding
       - gui-controls
       - history-import-then-operate
       - install-clean
@@ -73,6 +102,11 @@ entries:
       - missions-lifecycle-control
       - runtime-delivery-recovery
       - runtime-engine-outage
+
+  # The connector-smoke entrypoint is reservoir plumbing plus per-connector wiring; a change
+  # to it only moves the smoke rows.
+  - paths: [tests/scenarios/connector_smoke_entrypoint.py]
+    scenarios: [connector-smoke]
 
   # A dependency bump can change any engine answer and the install path.
   - paths: [pyproject.toml, uv.lock]
