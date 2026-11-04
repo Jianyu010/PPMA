@@ -10,6 +10,7 @@ the owner's route pins: no model, default or learning ever changes a pinned valu
 from collections.abc import Callable
 from datetime import datetime
 
+from ppma.core.asking import Cost
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision
 from ppma_contracts.write_scope import (
@@ -91,7 +92,7 @@ class WriteScopes:
                 return decision(
                     decision_id,
                     rationale=f"{app} reported {len(targets)} targets its writes could reach",
-                    basis=(BasisRef("app", f"write_scope/{app}"),),
+                    basis=(BasisRef("app", f"write_scope/{app}"), Cost().basis()),
                     deltas=(delta,),
                     expected_version=version,
                 )
@@ -116,7 +117,7 @@ class WriteScopes:
             return decision(
                 decision_id,
                 rationale=f"the owner {state} PPMA changing items in {target} of {app}",
-                basis=(BasisRef("owner", f"write_scope/{app}/{target}"),),
+                basis=(BasisRef("owner", f"write_scope/{app}/{target}"), Cost().basis()),
                 deltas=(delta,),
                 expected_version=version,
             )
