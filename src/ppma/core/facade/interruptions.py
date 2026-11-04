@@ -86,7 +86,7 @@ class Interruptions:
             return decision(
                 self._ids(),
                 rationale="an app reported its sleep/wake pattern",
-                basis=(BasisRef("event", event_id),),
+                basis=(BasisRef("event", event_id), Cost().basis()),
                 deltas=deltas,
                 expected_version=version,
             )
@@ -231,7 +231,7 @@ class Interruptions:
             return decision(
                 self._ids(),
                 rationale="release interruptions within the owner's budget",
-                basis=(BasisRef("setting", policy.SETTING),),
+                basis=(BasisRef("setting", policy.SETTING), Cost().basis()),
                 deltas=(*pruned, *deltas),
                 expected_version=version,
             )

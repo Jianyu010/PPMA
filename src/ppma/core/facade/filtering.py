@@ -214,7 +214,11 @@ class Filtering:
             return decision(
                 decision_id,
                 rationale=reason,
-                basis=(BasisRef("filter", filter_id), BasisRef("event", message.id)),
+                basis=(
+                    BasisRef("filter", filter_id),
+                    BasisRef("event", message.id),
+                    Cost().basis(),
+                ),
                 deltas=(filters.delta(filters.held_key(filter_id), tally),),
                 expected_version=version,
             )

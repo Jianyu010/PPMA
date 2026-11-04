@@ -92,7 +92,7 @@ class WriteScopes:
                 return decision(
                     decision_id,
                     rationale=f"{app} reported {len(targets)} targets its writes could reach",
-                    basis=(BasisRef("app", f"write_scope/{app}"),),
+                    basis=(BasisRef("app", f"write_scope/{app}"), Cost().basis()),
                     deltas=(delta,),
                     expected_version=version,
                 )
