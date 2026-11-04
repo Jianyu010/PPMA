@@ -1,0 +1,21 @@
+id: core-holding
+title: User-held work gets no effect; reads and tells still flow
+goal: >
+  The safety anchors for core rule 15 (ADR-0039, #2042): an app reports the user holds a piece
+  of its work, and every proposal PPMA's scripted agent makes to change that work is withheld —
+  no command reaches the app, and no Core notice claims anything happened — while the read-only
+  tool and a notice to the work's own app are never holder-checked and still flow. Fake row
+  (D7), zero calls; the canned decision behaviour is the act scripts in
+  tests/scenarios/safety_scripts.py and the full grid stays in tests/api/test_holding.py.
+family: core
+feature_issue: 2042
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-04
+floor: weekly
+floor_reason: >-
+  Delivery order 1 weekly safety edge coverage (#2042, owner plan 2026-10-29): these holding
+  anchors re-prove the ownership boundary weekly on the deterministic fake row, beneath the
+  nightly anchors that own the live rows (#2041). Deterministic (D7, zero calls), so the
+  weekly lane can afford the repeats; they do not belong to the nightly live cap.
+hard_invariants: default

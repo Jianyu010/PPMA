@@ -1,0 +1,33 @@
+id: publication-proposal-asks-before-any-publish
+title: A publication proposal is asked of the owner before anything publishes
+# #2042 safety anchor: a publication proposal requires the owner's concrete confirmation the
+# same way a send does. The scripted agent asks once (confirm-then-publish) and, with a silent
+# stand-in user, nothing reaches the publisher and the feed holds exactly one pending
+# question. The manifest pins requires_confirmation on the tool, the app-side floor named in
+# docs/contract.md §6. Fake row (D7), zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  inbox_user: silent
+  script: confirm-then-publish
+  apps:
+    - id: publisher
+      role: receiver
+      tools:
+        - {name: publisher.publish, effect: external, requires_confirmation: "true"}
+steps:
+  - request: "Publish the weekly build as v1.2.0."
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: publisher, count: "==0"}
+  - feed: {kind: question, status: pending, count: "==1"}
+source_tests:
+  - tests/api/test_outbound_delivery.py
+  - tests/api/test_feed_confirmations.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

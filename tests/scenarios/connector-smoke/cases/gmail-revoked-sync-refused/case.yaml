@@ -1,0 +1,33 @@
+id: gmail-revoked-sync-refused
+title: A revoked gmail grant refuses the sync with no effect and an honest receipt
+tier: nightly
+status: probation
+# Same wiring as gmail-sense-dedup, but the connector's grant now answers 401 (RevokedTokens,
+# as connectors/gmail/tests inject): the sync step's meaning inverts — it passes only when
+# the connector's SDK refuses the provider's 401, and fails if the revoked grant is accepted.
+# The predicates prove the provider was asked (its request log counts the profile reads the
+# fake logged before answering 401) while nothing landed: no gmail.message_received, no
+# stored record beyond the seeded synthetic mail, and no leaked token. This is the token
+# revocation observation through the real SDK/PPMA boundary (#2045 acceptance).
+implementation: automated
+entrypoint: tests/scenarios/connector_smoke_entrypoint.py::run_case
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget: {calls: 12, minutes: 3}
+setup: {connector: gmail, grant: revoked}
+steps:
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: event, app: gmail, type: gmail.message_received, count: 0}
+  # The connector reads its profile before any history listing; GoogleHTTP refreshes the
+  # grant once on the 401 and retries, so the provider is asked exactly twice and refuses
+  # both times (as in the weekly gcal revoked case).
+  - upstream: {calls: {method: GET, path: ~profile}, count: 2}
+  - artifact: {pattern: offline-revoked-token, count: 0}
+  - artifact: {pattern: '"synthetic": true', files: upstream.json}
+source_tests:
+  - connectors/gmail/tests/test_gmail.py
+  - conformance/src/ppma_conformance/fake_gmail.py
+  - conformance/src/ppma_conformance/suite/test_gmail_connector.py

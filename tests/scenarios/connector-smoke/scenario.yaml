@@ -1,0 +1,14 @@
+id: connector-smoke
+title: Each supported connector's daily sense or effect through its real code
+goal: Every shipped connector that can run on the required Linux row senses one upstream
+  change (or effects one approved command) per night through its actual connector code and its
+  checked-in local stub provider, proving cursor deduplication, command outcome and echo
+  discipline; macOS-only EventKit is honestly outside the row and keeps an optional Mac
+  checklist.
+family: apps
+feature_issue: 2045
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-04
+floor: nightly
+hard_invariants: default

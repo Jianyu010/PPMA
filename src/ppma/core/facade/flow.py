@@ -17,6 +17,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from ppma.core.asking import Cost
 from ppma.core.commander.wakes import FLOW_CLEARED, wake_key
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision
@@ -166,7 +167,7 @@ class Flows:
             return decision(
                 decision_id,
                 rationale=rationale,
-                basis=(BasisRef("owner", ref),),
+                basis=(BasisRef("owner", ref), Cost().basis()),
                 deltas=(*deltas, *woke),
                 expected_version=version,
             )

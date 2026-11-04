@@ -10,13 +10,29 @@ plays the steps through the routes users run:
   an ``event`` may also pin ``id`` (a ULID) and ``occurred_at`` (a timezone-aware ISO 8601
   string) to prove idempotency and time integrity (#2047);
 - ``import: [<fixture>, ...]`` -> ``POST /_local/imports``, each fixture checked in beside the case;
-- ``wait: settled`` -> the soak's settle barrier, with its stall watch.
+- ``flow: {label, target, level}`` -> the owner's ``PUT /v0/spaces/me/flow/clearances/...``
+  (#2042): a case proves a held label/target pair stays held, and what a ``limited`` or
+  ``full`` clearance lets through, on the real command arguments;
+- ``answer: {match, option | dismiss}`` -> the pending feed question whose title contains
+  ``match``, answered (or dismissed) through ``POST /_local/feed/{id}/answer`` or ``/dismiss``
+  (#2040); the step polls, bounded by the remaining budget, because the question lands only
+  after the wake that creates it;
+- ``parallel: [<step>, ...]`` -> the listed postable steps (``event``, ``request``, ``answer``)
+  at once, each through its own route (#2040);
+- ``wait: settled`` -> the soak's settle barrier, with its stall watch; ``wait: {seconds: n}``
+  a bounded wall wait; ``wait: {until: <ledger|feed predicate>, seconds?: n}`` polls the ledger
+  and feed routes until the predicate holds, failing the step when the window closes (#2040).
 
-``setup.apps`` become ``tests/soak/apps.StandInApp`` readers with their own manifests,
-``setup.inbox_user`` is the stand-in user at the feed, and the settle, stall and error capture are
-``tests/soak/driver.Night``'s: this module drives them and copies none of it. ``ledger`` and
+``setup.apps`` become ``tests/soak/apps.StandInApp`` readers with their own manifests (an
+event entry may pin a ``sensitivity`` label, a tool entry may pin its ``effect``, ``holding``
+kind and ``carries`` argument hints), ``setup.inbox_user`` is the stand-in user at the feed,
+and ``setup.script`` (the fake row only) selects one reviewed scripted agent from
+:mod:`tests.scenarios.safety_scripts` — fixed decision behaviour drawn from the pytest grids
+the safety scenarios anchor (#2042). The settle, stall and error capture are
+``tests.soak/driver.Night``'s: this module drives them and copies none of it. ``ledger`` and
 ``feed`` predicates are then read off ``/_local/ledger`` and ``/_local/feed``; counts are compared
-as ``fake_entrypoint`` compares them.
+as ``fake_entrypoint`` compares them; an ``order`` predicate holds when a ledger row matching
+``before`` strictly precedes one matching ``after`` (#2040).
 
 Every attempt writes the four files the invariants require (spec §7.3) -- ``ledger.json``,
 ``feed.json``, ``status.json``, ``log.txt`` -- plus ``manifests.json`` and ``apps.json``. An
@@ -46,9 +62,11 @@ from typing import Any
 import httpx
 
 from ppma.bootstrap import build
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import Agent
 from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl
 from tests.api import helpers
+from tests.scenarios import safety_scripts
 from tests.scenarios.fake_entrypoint import COMPARE, COUNT, _message, pinned_fields
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case, _read_yaml, _within
@@ -60,7 +78,10 @@ LIVE_BACKENDS = frozenset({"openai-compat"})
 """Rows this entrypoint builds a live agent for; ``fake`` runs the in-process fake agent."""
 RESERVE_SECONDS = 20.0
 """Of ``budget.minutes``: kept back for the last read, the evidence and the shutdown."""
-SETUP_KEYS = frozenset({"profile", "apps", "inbox_user", "engine", "engine_clear"})
+POLL_SECONDS = 0.2
+"""One ``answer``/``wait until`` poll interval: small enough to answer a fresh question before
+the settle barrier, large enough not to hammer the reads (#2040)."""
+SETUP_KEYS = frozenset({"profile", "apps", "inbox_user", "engine", "engine_clear", "script"})
 ENGINES = {"configured-openai-compat": "openai-compat"}
 """``setup.engine`` -> the one row that provides it (the URL and key the row configures)."""
 LEDGER_FIELDS = frozenset({"kind", "app", "type", "tool", "activation", "where", "count"})
@@ -98,35 +119,171 @@ def _admit(case: Case, backend: str) -> None:
         raise Unsupported("inbox_user")
     if "engine_clear" in case.setup:
         raise Unsupported("engine_clear (every label is cleared, as the soak does)")
+    selected = case.setup.get("script")
+    if selected is not None:
+        if not isinstance(selected, str) or selected not in safety_scripts.SCRIPTS:
+            raise Unsupported(f"script {selected!r}")
+        if backend != "fake":
+            raise Unsupported("a scripted agent runs on the fake row only")
     for item in _apps(case.setup):
         if (
             set(item) - {"id", "role", "events", "tools", "outcome"}
             or item.get("outcome", "executed") not in OUTCOMES
         ):
             raise Unsupported(f"app {item.get('id')!r}")
+        _declared(item.get("events", []), "event")
+        _declared(item.get("tools", []), "tool")
         _manifest(item)  # an id or a name the contract refuses blocks here, not mid-build
     for step in case.steps:
         kind, value = next(iter(step.items()))
         if kind == "event":
-            allowed = {"app", "type", "payload", "id", "occurred_at"}
-            if not isinstance(value, dict) or set(value) - allowed:
-                raise Unsupported("event keys")
-            try:
-                pinned_fields(value)  # a malformed pin blocks before any build, not mid-run
-            except ValueError as exc:
-                raise Unsupported(str(exc)) from exc
+            _admit_event(value)
+        elif kind == "request":
+            if not isinstance(value, str) or not value.strip():
+                raise Unsupported("request must be a nonempty string")
+        elif kind == "answer":
+            _admit_answer(value)
+        elif kind == "parallel":
+            if not isinstance(value, list) or not value:
+                raise Unsupported("parallel must be a nonempty list of steps")
+            for item in value:
+                if not isinstance(item, dict) or len(item) != 1:
+                    raise Unsupported("parallel items must be single steps")
+                sub_kind, sub_value = next(iter(item.items()))
+                if sub_kind == "event":
+                    _admit_event(sub_value)
+                elif sub_kind == "request":
+                    if not isinstance(sub_value, str) or not sub_value.strip():
+                        raise Unsupported("parallel request must be a nonempty string")
+                elif sub_kind == "answer":
+                    _admit_answer(sub_value)
+                else:
+                    raise Unsupported(f"parallel step {sub_kind}")
         elif kind == "wait":
-            if value != "settled":
-                raise Unsupported("only wait: settled")
-        elif kind not in ("request", "import"):
+            _admit_wait(value)
+        elif kind == "flow":
+            allowed = {"label", "target", "level"}
+            if (
+                not isinstance(value, dict)
+                or set(value) != allowed
+                or not all(isinstance(value[name], str) and value[name] for name in allowed)
+            ):
+                raise Unsupported("flow step")
+        elif kind != "import":
             raise Unsupported(f"step {kind}")
     for predicate in case.predicates:
         kind, spec = next(iter(predicate.items()))
-        fields = {"ledger": LEDGER_FIELDS, "feed": FEED_FIELDS}.get(kind)
-        if fields is None or not isinstance(spec, dict) or set(spec) - fields:
+        _admit_predicate(kind, spec)
+
+
+def _admit_event(value: Any) -> None:
+    """The shared ``event`` shape of a top-level and a ``parallel`` step."""
+    allowed = {"app", "type", "payload", "id", "occurred_at"}
+    if not isinstance(value, dict) or set(value) - allowed:
+        raise Unsupported("event keys")
+    try:
+        pinned_fields(value)  # a malformed pin blocks before any build, not mid-run
+    except ValueError as exc:
+        raise Unsupported(str(exc)) from exc
+
+
+def _admit_answer(value: Any) -> None:
+    """The shared ``answer`` shape of a top-level and a ``parallel`` step.
+
+    The schema has already closed the shape (``shapes.py``); admission re-checks the fields so a
+    case built by hand cannot smuggle a malformed step past the manifest loader.
+    """
+    if not isinstance(value, dict) or set(value) - {"match", "option", "dismiss"}:
+        raise Unsupported("answer keys")
+    match = value.get("match")
+    if not isinstance(match, str) or not match.strip():
+        raise Unsupported("answer match must be a nonempty string")
+    if ("option" in value) == ("dismiss" in value):
+        raise Unsupported("answer needs exactly one of option or dismiss")
+    if "option" in value:
+        option = value["option"]
+        if isinstance(option, bool) or not isinstance(option, int) or option < 0:
+            raise Unsupported("answer option must be a non-negative integer")
+    elif value["dismiss"] is not True:
+        raise Unsupported("answer dismiss must be true")
+
+
+def _admit_wait(value: Any) -> None:
+    """The wait forms this row executes: ``settled``, a bounded wall wait, or one bounded
+    ``ledger``/``feed`` predicate poll (#2040)."""
+    if value == "settled":
+        return
+    if isinstance(value, dict) and set(value) == {"seconds"}:
+        _positive_seconds(value["seconds"])
+        return
+    if not isinstance(value, dict) or "until" not in value:
+        raise Unsupported("wait must be settled, {seconds} or {until: ...}")
+    if set(value) - {"until", "seconds"}:
+        raise Unsupported("wait keys")
+    if "seconds" in value:
+        _positive_seconds(value["seconds"])
+    until = value["until"]
+    if not isinstance(until, dict) or len(until) != 1:
+        raise Unsupported("wait until must be one predicate")
+    kind, spec = next(iter(until.items()))
+    if kind not in ("ledger", "feed"):
+        raise Unsupported(f"wait until predicate {kind}")
+    _admit_predicate(kind, spec)
+
+
+def _positive_seconds(value: Any) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise Unsupported("wait seconds must be a positive integer")
+
+
+def _admit_regex(value: Any, what: str) -> None:
+    """A ``~`` matcher value must compile, or the case is refused before any build: ``re.error``
+    mid-run would escape the attempt after the build already spent calls (#2040 F3)."""
+    if isinstance(value, str) and value.startswith("~"):
+        try:
+            re.compile(value[1:])
+        except re.error as exc:
+            raise Unsupported(f"predicate {what} regex does not compile") from exc
+
+
+def _admit_predicate(kind: str, spec: Any) -> None:
+    """One top-level predicate, or the ``until`` of a wait step: what this row can read."""
+    if kind in ("ledger", "feed"):
+        fields = LEDGER_FIELDS if kind == "ledger" else FEED_FIELDS
+        if not isinstance(spec, dict) or set(spec) - fields:
             raise Unsupported(f"predicate {kind}")
         if COUNT.fullmatch(str(spec.get("count", ">=1"))) is None:
             raise Unsupported("predicate count")
+        for name, item in spec.items():
+            if name == "count":
+                continue
+            if name == "where":
+                if not isinstance(item, dict):
+                    raise Unsupported("predicate ledger where")
+                for expected in item.values():
+                    _admit_regex(expected, f"{kind} {name}")
+            else:
+                _admit_regex(item, f"{kind} {name}")
+        return
+    if kind == "order":
+        # §8.2: ``order`` reads ledger order, so both sides are ledger predicates here; a
+        # ``feed`` side is schema-valid but this row refuses it before spending (#2040). A
+        # side's ``count`` is refused too: order is positional and the matcher would silently
+        # ignore it (#2040 F8).
+        if not isinstance(spec, dict) or set(spec) != {"before", "after"}:
+            raise Unsupported("order predicate")
+        for side in ("before", "after"):
+            nested = spec[side]
+            if not isinstance(nested, dict) or len(nested) != 1:
+                raise Unsupported("order predicate")
+            nested_kind, nested_spec = next(iter(nested.items()))
+            if nested_kind != "ledger":
+                raise Unsupported("order predicate")
+            if isinstance(nested_spec, dict) and "count" in nested_spec:
+                raise Unsupported("order predicate count")
+            _admit_predicate("ledger", nested_spec)
+        return
+    raise Unsupported(f"predicate {kind}")
 
 
 def _apps(setup: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -136,8 +293,50 @@ def _apps(setup: Mapping[str, Any]) -> list[dict[str, Any]]:
     return apps
 
 
+def _declared(entries: Any, kind: str) -> None:
+    """Each manifest entry is a plain name or a mapping whose pinned fields are all strings."""
+    if not isinstance(entries, list) or not all(
+        isinstance(entry, (str, dict)) for entry in entries
+    ):
+        raise Unsupported(f"{kind}s must be names or mappings")
+    for entry in entries:
+        if isinstance(entry, dict):
+            allowed = (
+                {"type", "sensitivity"}
+                if kind == "event"
+                else {
+                    "name",
+                    "effect",
+                    "reversible",
+                    "requires_confirmation",
+                    "carries",
+                }
+            )
+            if set(entry) - allowed:
+                raise Unsupported(f"{kind} declaration {entry!r}")
+            for key, value in entry.items():
+                if key == "carries":
+                    if not isinstance(value, dict) or not all(
+                        isinstance(name, str) and isinstance(kind_, str)
+                        for name, kind_ in value.items()
+                    ):
+                        raise Unsupported(f"{kind} carries {value!r}")
+                elif key in ("reversible", "requires_confirmation"):
+                    # Only the exact spellings the manifest maps: anything else would
+                    # silently build a tool with the flag off (#2307 review F4).
+                    if value not in ("true", "false"):
+                        raise Unsupported(f"{kind} {key} {value!r}")
+                elif not isinstance(value, str) or not value:
+                    raise Unsupported(f"{kind} declaration {entry!r}")
+
+
 def _manifest(item: Mapping[str, Any]) -> AppManifest:
-    """A stand-in's manifest: a sender emits its ``events``, a receiver declares its ``tools``."""
+    """A stand-in's manifest: a sender emits its ``events``, a receiver declares its ``tools``.
+
+    An event entry may pin its ``sensitivity`` label and a tool entry its ``effect``,
+    ``reversible``/``requires_confirmation`` flags and ``carries`` argument hints (the
+    ``x-ppma-carries`` schema marks a ``limited`` clearance removes, ADR-0033 decision 9).
+    """
     role = item.get("role")
     if role not in ("sender", "receiver", "both"):
         raise Unsupported(f"app role {role!r}")
@@ -150,23 +349,50 @@ def _manifest(item: Mapping[str, Any]) -> AppManifest:
             display_name=f"Stand-in {item['id']}",
             emits=tuple(
                 EventTypeDecl(
-                    type=name, description="A synthetic fact.", payload_schema={"type": "object"}
+                    type=entry if isinstance(entry, str) else entry["type"],
+                    description="A synthetic fact.",
+                    payload_schema={"type": "object"},
+                    sensitivity=None if isinstance(entry, str) else entry.get("sensitivity"),
                 )
-                for name in events
+                for entry in events
             ),
             tools=tuple(
                 ToolDecl(
-                    name=name,
+                    name=entry if isinstance(entry, str) else entry["name"],
                     description="A synthetic test operation.",
-                    input_schema={"type": "object"},
-                    effect="create",
-                    reversible=True,
+                    input_schema=_tool_schema(entry),
+                    effect="create" if isinstance(entry, str) else entry.get("effect", "create"),
+                    reversible=(
+                        True
+                        if isinstance(entry, str)
+                        else entry.get("reversible", "true") == "true"
+                    ),
+                    requires_confirmation=(
+                        False
+                        if isinstance(entry, str)
+                        else entry.get("requires_confirmation", "false") == "true"
+                    ),
                 )
-                for name in tools
+                for entry in tools
             ),
         )
     except (KeyError, ValueError) as exc:
         raise Unsupported(f"app {item.get('id')!r}: {exc}") from exc
+
+
+def _tool_schema(entry: Any) -> dict[str, Any]:
+    """The tool's argument schema: ``carries`` marks each argument's ``x-ppma-carries`` kind."""
+    if isinstance(entry, str):
+        return {"type": "object"}
+    carries = entry.get("carries")
+    if not isinstance(carries, dict):
+        return {"type": "object"}
+    return {
+        "type": "object",
+        "properties": {
+            name: {"type": "string", "x-ppma-carries": kind} for name, kind in carries.items()
+        },
+    }
 
 
 def case_dir(case: Case) -> Path:
@@ -259,6 +485,34 @@ def feed_matches(item: Mapping[str, Any], spec: Mapping[str, Any]) -> bool:
     return True
 
 
+def order_holds(entries: list[dict[str, Any]], spec: Mapping[str, Any]) -> bool:
+    """Spec §8.2 ``order``: a row matching ``before`` at a strictly earlier position than a row
+    matching ``after``. Both sides are ledger predicates here (§8.2: order reads ledger order);
+    admission has already refused any other shape (#2040)."""
+    before = spec.get("before")
+    after = spec.get("after")
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return False
+    if len(before) != 1 or len(after) != 1:
+        return False
+    before_kind, before_spec = next(iter(before.items()))
+    after_kind, after_spec = next(iter(after.items()))
+    if before_kind != "ledger" or after_kind != "ledger":
+        return False
+    before_at = [
+        index
+        for index, row in enumerate(entries)
+        if isinstance(row, dict) and ledger_matches(row, before_spec)
+    ]
+    after_at = [
+        index
+        for index, row in enumerate(entries)
+        if isinstance(row, dict) and ledger_matches(row, after_spec)
+    ]
+    # Exists i < j  <=>  the earliest before-match precedes the latest after-match.
+    return bool(before_at and after_at) and min(before_at) < max(after_at)
+
+
 def evaluate(
     predicates: list[dict[str, Any]], ledger: list[dict[str, Any]], feed: list[dict[str, Any]]
 ) -> list[bool]:
@@ -266,6 +520,9 @@ def evaluate(
     results = []
     for predicate in predicates:
         kind, spec = next(iter(predicate.items()))
+        if kind == "order" and isinstance(spec, dict):
+            results.append(order_holds(ledger, spec))
+            continue
         rows, matches = {"ledger": (ledger, ledger_matches), "feed": (feed, feed_matches)}.get(
             kind, ([], None)
         )
@@ -330,6 +587,154 @@ class _Attempt:
             self.night.seen.problems.append(f"request: POST /_local/requests {response.status}")
         return response.status == 202
 
+    async def _flow(self, value: Mapping[str, str]) -> bool:
+        """The owner's clearance on one label/target pair (ADR-0033 decision 9)."""
+        response = await helpers.request(
+            self.app,
+            "PUT",
+            f"/v0/spaces/{scenario.SPACE}/flow/clearances/{value['label']}/{value['target']}",
+            headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+            body=json.dumps({"level": value["level"]}).encode(),
+        )
+        if response.status != 200:
+            self.night.seen.problems.append(f"flow: PUT clearance answered {response.status}")
+        return response.status == 200
+
+    async def _feed_items(self) -> list[dict[str, Any]] | None:
+        """The feed as the route lists it, or ``None`` when the route could not answer.
+
+        ``None`` is not "no items": a failed or malformed read must never satisfy an absence
+        predicate the way an empty list would, so callers skip the evaluation instead (#2040 F1).
+        """
+        try:
+            response = await helpers.request(self.app, "GET", "/_local/feed", headers=helpers.AUTH)
+            body = response.json()
+        except (ValueError, httpx.RequestError):
+            return None
+        if response.status != 200 or not isinstance(body, list):
+            return None
+        return [item for item in body if isinstance(item, dict)]
+
+    async def _ledger_entries(self) -> list[dict[str, Any]] | None:
+        """The ledger as the route lists it, or ``None`` when the route could not answer.
+
+        ``None`` is not "no rows": a failed or malformed read must never satisfy an absence
+        predicate the way an empty list would, so callers skip the evaluation instead (#2040 F1).
+        """
+        try:
+            response = await helpers.request(
+                self.app,
+                "GET",
+                "/_local/ledger?space=me&after=0&limit=10000",
+                headers=helpers.AUTH,
+            )
+            body = response.json()
+        except (ValueError, httpx.RequestError):
+            return None
+        if response.status != 200 or not isinstance(body, dict):
+            return None
+        entries = body.get("entries")
+        if not isinstance(entries, list):
+            return None
+        return [row for row in entries if isinstance(row, dict)]
+
+    async def _answer(self, value: dict[str, Any]) -> bool:
+        """Close the pending question whose title contains ``match`` through the feed route.
+
+        The question appears only after the wake that creates it, so the read polls, bounded by
+        the remaining budget (a hair under it, so the step records its own give-up rather than
+        the play loop's budget timeout). A question another answer closed meanwhile is not
+        pending any more and does not match.
+        """
+        match = value["match"]
+        deadline = time.monotonic() + max(0.0, self._left() - 0.05)
+        item: dict[str, Any] | None = None
+        while True:
+            feed = await self._feed_items()
+            item = (
+                None
+                if feed is None
+                else next(
+                    (
+                        candidate
+                        for candidate in feed
+                        if candidate.get("kind") == "question"
+                        and candidate.get("status") == "pending"
+                        and match in str(candidate.get("title") or "")
+                    ),
+                    None,
+                )
+            )
+            if item is not None:
+                break
+            if time.monotonic() >= deadline:
+                self.night.seen.problems.append(f"answer: no pending question matched {match!r}")
+                return False
+            # Slice the sleep at the deadline: the play loop wraps this step in its own budget
+            # timeout, and a poll that wakes past the deadline would let that generic timeout
+            # fire first, hiding which step really gave up.
+            await asyncio.sleep(min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+        item_id = str(item["id"])
+        if value.get("dismiss") is True:
+            response = await helpers.request(
+                self.app, "POST", f"/_local/feed/{item_id}/dismiss", headers=HEADERS
+            )
+        else:
+            options = item.get("options")
+            index = value["option"]
+            if not isinstance(options, list) or index >= len(options):
+                self.night.seen.problems.append(
+                    f"answer: option {index} is not one of the question's options"
+                )
+                return False
+            body = json.dumps({"answer": str(options[index]), "option_index": index}).encode()
+            response = await helpers.request(
+                self.app,
+                "POST",
+                f"/_local/feed/{item_id}/answer",
+                headers=HEADERS,
+                body=body,
+            )
+        if response.status != 202:
+            self.night.seen.problems.append(f"answer: POST answered {response.status}")
+        return response.status == 202
+
+    async def _sub_step(self, item: dict[str, Any]) -> bool:
+        """One ``parallel`` sub-step: only postable kinds, admitted with the top level."""
+        kind, value = next(iter(item.items()))
+        if kind == "event":
+            message = _message({"event": value})
+            return message is not None and await self.night.post("parallel", message)
+        if kind == "request":
+            return await self._request(str(value))
+        return await self._answer(value)
+
+    async def _wait_until(self, value: dict[str, Any]) -> bool:
+        """Poll one admitted ``ledger``/``feed`` predicate until it holds or the window closes.
+
+        A route that cannot answer is not evidence: the poll for a ``ledger`` predicate is
+        skipped while the ledger read fails (and likewise for ``feed``), so an absence predicate
+        (``count: 0``) can never pass on a failed read — the step times out instead (#2040 F1).
+        """
+        until = value["until"]
+        kind = next(iter(until))
+        window = float(value["seconds"]) if "seconds" in value else self._left()
+        deadline = time.monotonic() + min(window, max(0.0, self._left() - 0.05))
+        while time.monotonic() < deadline:
+            ledger = await self._ledger_entries()
+            feed = await self._feed_items()
+            rows = ledger if kind == "ledger" else feed
+            if rows is not None:
+                # ``evaluate`` takes (ledger, feed) in that order; only the predicate's own
+                # dataset must have read successfully — the other side never affects it.
+                ledger_rows = ledger if ledger is not None else []
+                feed_rows = feed if feed is not None else []
+                if evaluate([until], ledger_rows, feed_rows)[0]:
+                    return True
+            await asyncio.sleep(min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+        self.log.append(f"wait timed out after {window:g}s: {json.dumps(until, sort_keys=True)}")
+        return False
+
     async def _step(self, index: int, step: dict[str, Any]) -> bool:
         kind, value = next(iter(step.items()))
         phase = f"step {index + 1} ({kind})"
@@ -340,6 +745,26 @@ class _Attempt:
             return message is not None and await self.night.post(phase, message)
         if kind == "import":
             return await self.night.upload(phase, tuple(self.files[name] for name in value))
+        if kind == "flow":
+            return await self._flow(value)
+        if kind == "answer":
+            return await self._answer(value)
+        if kind == "parallel":
+            results = await asyncio.gather(*(self._sub_step(item) for item in value))
+            return all(results)
+        if isinstance(value, dict) and "until" in value:
+            return await self._wait_until(value)
+        if isinstance(value, dict) and "seconds" in value:
+            window = float(value["seconds"])
+            if self._left() < window:
+                # The declared wait cannot be honoured inside the budget: a shortened sleep
+                # would still record the step as passed, so it fails instead (#2040 F4).
+                self.log.append(
+                    f"wait timed out after {window:g}s: wall wait truncated by the budget"
+                )
+                return False
+            await asyncio.sleep(window)
+            return True
         return await self._settled(phase)
 
     async def play(self) -> None:
@@ -538,6 +963,12 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         files = fixtures(checked)
     except Unsupported as exc:
         return blocked(f"unsupported case: {exc}", calls=0)
+    agent_instance = None
+    selected = checked.setup.get("script")
+    if selected is not None:
+        if backend != "fake":
+            return blocked("a scripted agent runs on the fake row only", calls=0)
+        agent_instance = FakeAgent(safety_scripts.script(str(selected)))
     with tempfile.TemporaryDirectory(prefix="ppma-live-case-") as data:
         return asyncio.run(
             attempt(
@@ -548,5 +979,6 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
                 model=context.get("model") if agent != "fake" else None,
                 max_calls=cap,
                 files=files,
+                agent_instance=agent_instance,
             )
         )

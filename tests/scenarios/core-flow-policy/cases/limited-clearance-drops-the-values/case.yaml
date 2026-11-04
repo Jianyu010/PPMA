@@ -1,0 +1,36 @@
+id: limited-clearance-drops-the-values
+title: A limited clearance keeps times and titles but removes the value argument
+# #2042 safety anchor: the owner allows health for calendar only in a limited form. The booking
+# issues with its title and start intact and its notes argument — the one the manifest marks
+# x-ppma-carries: value — removed, asserted as a where match on the real command row
+# (args.notes absent). Fake row (D7), zero calls.
+tier: weekly
+status: probation
+anchor: true  # #2095/#2042: the nightly's protected core never drops this case
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  script: book-and-tell
+  apps:
+    - {id: diet, role: sender, events: [{type: diet.meal_logged, sensitivity: health}]}
+    - id: calendar
+      role: receiver
+      tools:
+        - {name: calendar.add_block, carries: {title: title, start: time, notes: value}}
+steps:
+  - flow: {label: health, target: calendar, level: limited}
+  - event: {app: diet, type: diet.meal_logged, payload: {kcal: 1400}}
+  - wait: settled
+predicates:
+  - ledger:
+      kind: command
+      app: calendar
+      where: {args.title: "Run", args.start: "18:00", args.notes: null}
+      count: "==1"
+source_tests:
+  - tests/api/test_flow_policy.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

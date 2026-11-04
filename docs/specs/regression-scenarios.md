@@ -826,7 +826,7 @@ No model calls, no network (invariant 12):
    (every listed backend is `fake`, §13 D7) are left out
    of both live sums: they run in a separate nightly job, and `(effective r + 1) *
    budget.minutes` summed over the non-retired **nightly-tier** fake-only cases (in non-retired
-   scenarios) is at most `NIGHTLY_FAKE_MINUTE_BUDGET` (45, in `schema.py`). Weekly- and
+   scenarios) is at most `NIGHTLY_FAKE_MINUTE_BUDGET` (120 since 2026-11-04, #2045; was 45, in `schema.py`). Weekly- and
    biweekly-tier fake cases are not summed; their jobs are bounded by their own timeouts (#1487).
 8. **Expected failures:** validate each `expect_failures[].predicate` as a zero-based index into
    `predicates` that positively asserts the named failure on its actual source; reject unrelated
