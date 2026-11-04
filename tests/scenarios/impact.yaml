@@ -34,6 +34,18 @@ entries:
   # The scheduler is the seam that fires committed plan timers; time behaviour lives there.
   - paths: [src/ppma/runtime/timers/*]
     scenarios: [core-plans-and-time]
+  # Worker routing, checkpoints and mission-control gating carry the worker lifecycle rows and
+  # the missions lifecycle-control watch rows; the GitHub publication target and the inbox
+  # delivery preview carry its publication rows; the mission-message intake and the outbound
+  # delivery service carry the dependency-gates and restart-rediscovery rows.
+  - paths: [src/ppma/core/workers/*, src/ppma/core/mission_control/*]
+    scenarios: [workers-lifecycle, missions-lifecycle-control]
+  - paths: [src/ppma/runtime/outbound_github.py, src/ppma/api/inbox_delivery.py]
+    scenarios: [missions-lifecycle-control]
+  - paths: [src/ppma/core/facade/mission_messages.py]
+    scenarios: [workers-lifecycle]
+  - paths: [src/ppma/runtime/outbound.py]
+    scenarios: [missions-lifecycle-control]
 
   # Runtime, bootstrap and install: the first note, the history import and a clean install;
   # the scheduler and the lanes fire committed plan timers; command delivery and the feed
@@ -120,6 +132,7 @@ entries:
       - missions-lifecycle-control
       - runtime-delivery-recovery
       - runtime-engine-outage
+      - workers-lifecycle
 
   # The connector-smoke entrypoint is reservoir plumbing plus per-connector wiring; a change
   # to it only moves the smoke rows.

@@ -15,6 +15,7 @@ from datetime import datetime
 from weakref import WeakValueDictionary
 
 from ppma.core import records
+from ppma.core.asking import Cost
 from ppma.core.calibration import FAST, NORMAL, Calibrator
 from ppma.core.commander.plan_timers import timer_record
 from ppma.core.commander.work import WorkRecord, parse_work
@@ -74,14 +75,26 @@ def decision(
     expected_version: int | None = None,
     reply: str | None = None,
 ) -> ActivationDecision:
-    """An ``ActivationDecision`` of the kind its content implies, deduplicating delta keys."""
+    """An ``ActivationDecision`` of the kind its content implies, deduplicating delta keys.
+
+    Every decision records its cost, even when nothing was asked (invariant 9; the scenario
+    runner's ``provenance_complete`` check makes it hard): a caller that spent nothing gets an
+    explicit zero-cost ref, so no commit path can land a decision whose basis hides what the
+    decision cost (#2310). The fallback cannot cover a real spend: a caller that asked a model
+    must pass the accumulated ``Cost.refs()`` — the check fails a ``model`` ref beside
+    ``calls=0`` — and the injection is logged so a forgotten real cost stays visible.
+    """
     unique = tuple({delta.key: delta for delta in deltas}.values())
     kind = decision_kind(unique, commands, dispatch)
+    recorded = tuple(basis) or (BasisRef("trigger", decision_id),)
+    if not any(ref.kind == "cost" for ref in recorded):
+        logger.debug("decision %s: no cost in basis; recording an explicit zero cost", decision_id)
+        recorded = (*recorded, *Cost().refs())
     return ActivationDecision(
         decision_id=decision_id,
         kind=kind,
         rationale=rationale or "no rationale given",
-        basis=tuple(basis) or (BasisRef("trigger", decision_id),),
+        basis=recorded,
         deltas=unique,
         commands=tuple(commands),
         dispatch=dispatch,

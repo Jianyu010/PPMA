@@ -169,6 +169,20 @@ records for a script, `--server` points them at another port or at a server behi
 the whole install, a plain `http://` server is accepted only on this machine's loopback
 (`localhost`, `127.0.0.0/8`, `::1`); any other host needs `https://`.
 
+### Read the north-star numbers
+
+PPMA reports what it costs you and what it does on its own, per UTC day, from its own durable
+records (#181):
+
+```bash
+ppma attention --days 14   # inputs, autonomy, questions/unwanted, confidence, and the targets
+```
+
+The command uses the same owner token and route family as `ppma deliveries`
+(`GET /_local/metrics/attention`), and `--json` prints the whole report for archiving a
+milestone's numbers. Every figure is a proxy: an executed outcome is not a user rating, and an
+expired unanswered question is not proof that it was unwanted.
+
 ## Native Windows: Claude Code or Codex CLI (developer mode)
 
 After installing `uv` and signing into the native Windows `claude` or `codex` CLI,

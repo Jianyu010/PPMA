@@ -56,6 +56,7 @@ STEP_KINDS = frozenset(
         "link",
         "install",
         "restart",
+        "reload",
         "engine",
         "sync",
         # The plans/time row (#2043): a controlled clock, owner pins, the interruption
