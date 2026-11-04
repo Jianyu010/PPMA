@@ -1,1 +1,0 @@
-- 2026-11-03 — **Commander decide surfaces no longer duplicate open-work answers (#2296)**: each entry's `open_work` is now a pointer, while `OPEN_WORK` and the exit check's surface and `ENTRY` retain full answers, preventing `about` fan-out from pushing decide asks past the model's context limit.
