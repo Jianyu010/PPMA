@@ -298,8 +298,11 @@ def provenance_complete(seen: Observation) -> Finding:
     (rule 7, AGENTS.md invariant 9).
 
     Each Ingestor and Commander decision records ``Cost.refs()`` (``core/asking.py``: a ``cost``
-    basis ref, even when no model was asked); every command is committed with its decision
-    (``Committer.apply``, ``core/commit.py``). A ``noop`` that issues nothing, such as the
+    basis ref, even when no model was asked); an owner-route decision (a flow clearance, the
+    proactivity/zone/interruption pins, a filter lift, a write-scope grant) asks nothing and
+    records ``Cost().basis()`` — a zero cost — next to its owner ref (#2309). Every command
+    is committed with its decision (``Committer.apply``, ``core/commit.py``). A ``noop`` that
+    issues nothing, such as the
     Runtime's "a wake is running; this change joins the next one", asked nothing and records
     only its trigger, so it needs a basis but no cost.
     """

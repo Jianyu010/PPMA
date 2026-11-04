@@ -354,6 +354,43 @@ def test_provenance_complete_wants_a_basis_and_a_recorded_decision() -> None:
     assert "names no recorded decision" in orphan.reason
 
 
+def test_provenance_complete_accepts_an_owner_decision_with_a_zero_cost() -> None:
+    """#2309: owner-route decisions (flow clearances, the proactivity/zone/interruption
+    pins, filters, write scope) ask nothing; they record a zero cost next to the owner
+    basis. An owner basis alone is still a gap — the cost ref says no model ran."""
+    owner_only = verdict(
+        "provenance_complete",
+        Observation(
+            ledger=ledger(
+                decision(
+                    "d1",
+                    "e1",
+                    activation="update_state",
+                    basis=[{"kind": "owner", "ref": "proactivity:off"}],
+                )
+            )
+        ),
+    )
+    assert not owner_only.ok
+    zero_cost = verdict(
+        "provenance_complete",
+        Observation(
+            ledger=ledger(
+                decision(
+                    "d1",
+                    "e1",
+                    activation="update_state",
+                    basis=[
+                        {"kind": "owner", "ref": "proactivity:off"},
+                        {"kind": "cost", "ref": "calls=0 in=0 out=0"},
+                    ],
+                )
+            )
+        ),
+    )
+    assert zero_cost.ok
+
+
 # ---------------------------------------------------------------------------- answered_once
 
 
