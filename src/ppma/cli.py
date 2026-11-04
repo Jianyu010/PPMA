@@ -109,7 +109,9 @@ def _run_backup_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def _owner_arguments(parser: argparse.ArgumentParser) -> None:
+def _owner_arguments(
+    parser: argparse.ArgumentParser, *, json_help: str = "Print the delivery record(s) as JSON."
+) -> None:
     """The options the commands over the owner routes share."""
     parser.add_argument(
         "--server",
@@ -125,9 +127,7 @@ def _owner_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="SECONDS",
         help=f"Wall seconds one request may take (default {DEFAULT_TIMEOUT:g}).",
     )
-    parser.add_argument(
-        "--json", action="store_true", help="Print the delivery record(s) as JSON lines."
-    )
+    parser.add_argument("--json", action="store_true", help=json_help)
 
 
 def _owner_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
@@ -156,6 +156,39 @@ def _owner_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParse
     _owner_arguments(promote)
 
 
+def _attention_days(value: str) -> int:
+    """``--days``: the report window the owner route accepts, checked before any request."""
+    try:
+        days = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"days must be an integer, not {value!r}") from exc
+    if not 1 <= days <= 366:
+        raise argparse.ArgumentTypeError(f"days must be in [1, 366], not {days}")
+    return days
+
+
+def _attention_command(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    attention = commands.add_parser(
+        "attention",
+        help="Report the north-star attention numbers from PPMA's own records (#181).",
+        description=(
+            "Print the last N UTC days from the running server's owner-only attention report: "
+            "explicit user inputs, the share of executed actions PPMA did without asking, "
+            "questions and how many were unwanted (dismissed or expired unanswered), and the "
+            "outcome-proxy Brier score, with the M8 targets alongside. Every number is a proxy "
+            "from durable records, never a user rating."
+        ),
+    )
+    _owner_arguments(attention, json_help="Print the server's whole report as one JSON object.")
+    attention.add_argument(
+        "--days",
+        type=_attention_days,
+        default=7,
+        metavar="N",
+        help="UTC days to report, today included and partial (default 7, at most 366).",
+    )
+
+
 def _run_owner_command(args: argparse.Namespace) -> int:
     """Run one command over the owner routes; every failure is one line on stderr."""
     command = f"ppma {args.command}"
@@ -165,11 +198,14 @@ def _run_owner_command(args: argparse.Namespace) -> int:
         print(f"{command}: {exc}", file=sys.stderr)
         return 1
     try:
+        if args.command == "attention":
+            return _report_attention(client, args)
         if args.command == "promote":
             return _promote_delivery(client, args, command=command)
         return _list_deliveries(client, args)
     except OwnerRefused as exc:
-        print(f"{command}: {_refusal(exc)}", file=sys.stderr)
+        what = "attention report" if args.command == "attention" else "owner delivery routes"
+        print(f"{command}: {_refusal(exc, what=what)}", file=sys.stderr)
     except OwnerTimedOut as exc:
         print(
             f"{command}: the server at {client.base_url} did not answer: {exc}. It may still be "
@@ -188,6 +224,88 @@ def _run_owner_command(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     return 1
+
+
+def _report_attention(client: OwnerClient, args: argparse.Namespace) -> int:
+    """Print the north-star report: the server's own JSON, or the table the issue reads."""
+    report = client.attention(args.space, days=args.days)
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False))
+    else:
+        print(_attention_report(report))
+    return 0
+
+
+def _attention_report(report: dict[str, Any]) -> str:
+    """The four north-star numbers per UTC day, their totals and the M8 targets (#181).
+
+    ``daily`` is what the server reported, oldest day first and today last and partial. The
+    targets are counted over whole days only, so a morning at the desk never reads as a day.
+    """
+    daily: list[dict[str, Any]] = list(report.get("daily") or [])
+    totals: dict[str, Any] = dict(report.get("totals") or {})
+    space = _printable(str(report.get("space", "")))
+    through = str(daily[-1]["date"]) if daily else str(report.get("as_of", ""))[:10]
+    days = f"{len(daily)} UTC day{'s' if len(daily) != 1 else ''}"
+    lines = [
+        f"North-star attention, space '{space}', {days} through {through} (today is partial)",
+        f"{'DATE':<10}  {'INPUTS':>6}  {'AUTO/EXEC':>9}  {'QUESTIONS':>9}  "
+        f"{'UNWANTED':>8}  {'BRIER':>6}",
+    ]
+    lines.extend(_attention_row(str(day["date"]), day) for day in daily)
+    lines.append(_attention_row("TOTAL", totals))
+    whole = daily[:-1]  # today is partial: it never counts as a day over a target
+    over_inputs = [
+        (str(day["date"]), _count_of(day, "explicit_inputs"))
+        for day in whole
+        if _count_of(day, "explicit_inputs") > 3
+    ]
+    over_unwanted = [(str(day["date"]), _unwanted(day)) for day in whole if _unwanted(day) > 1]
+    lines.extend(
+        [
+            "Targets (#181): at most 3 explicit inputs a day, at most 1 unwanted interruption a "
+            "day",
+            _over_target("explicit inputs", over_inputs, len(whole)),
+            _over_target("unwanted interruptions", over_unwanted, len(whole)),
+            "Unwanted counts dismissed or expired-unanswered questions: a proxy, not a user "
+            "rating.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _attention_row(label: str, counts: dict[str, Any]) -> str:
+    """One table row: inputs, auto/executed actions, questions, unwanted, Brier (``-`` if none)."""
+    executed = _count_of(counts, "actions_executed")
+    autonomy = f"{_count_of(counts, 'actions_auto')}/{executed}" if executed else "-/-"
+    brier = counts.get("outcome_proxy_brier")
+    brier_text = f"{brier:.3f}" if isinstance(brier, (int, float)) else "-"
+    return (
+        f"{label:<10}  {_count_of(counts, 'explicit_inputs'):>6}  {autonomy:>9}  "
+        f"{_count_of(counts, 'questions'):>9}  {_unwanted(counts):>8}  {brier_text:>6}"
+    )
+
+
+def _count_of(counts: dict[str, Any], key: str) -> int:
+    """A cohort count; a field this PPMA does not know reads as zero rather than crashing."""
+    value = counts.get(key)
+    return int(value) if isinstance(value, (int, float)) else 0
+
+
+def _unwanted(counts: dict[str, Any]) -> int:
+    """Dismissed or expired-unanswered questions: the issue's proxy for unwanted interruptions."""
+    return _count_of(counts, "questions_dismissed") + _count_of(
+        counts, "questions_unanswered_expired"
+    )
+
+
+def _over_target(name: str, over: list[tuple[str, int]], whole: int) -> str:
+    """One target line: how many whole days are over, naming each day and its count."""
+    days = f"{whole} whole day{'s' if whole != 1 else ''}"
+    if not over:
+        return f"- {name} over target: 0 of {days}"
+    named = ", ".join(f"{date}: {value}" for date, value in over)
+    return f"- {name} over target: {len(over)} of {days} ({named})"
 
 
 def _promote_delivery(client: OwnerClient, args: argparse.Namespace, *, command: str) -> int:
@@ -266,7 +384,7 @@ def _printable(text: str) -> str:
     return "".join(" " if unicodedata.category(char)[0] == "C" else char for char in text)
 
 
-def _refusal(exc: OwnerRefused) -> str:
+def _refusal(exc: OwnerRefused, *, what: str = "owner delivery routes") -> str:
     """What to say about a server that said no, naming the next step where there is one."""
     if exc.status == 401:
         return (
@@ -276,7 +394,7 @@ def _refusal(exc: OwnerRefused) -> str:
     if exc.status == 403:
         return "this token speaks for an app, not the owner"
     if exc.status == 404:
-        return "this server does not serve the owner delivery routes (a version mismatch?)"
+        return f"this server does not serve the {what} (a version mismatch?)"
     if exc.status == 503:
         return f"this server has no delivery target wired ({exc.reason})"
     return exc.reason
@@ -415,6 +533,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     _backup_commands(commands)
     _owner_commands(commands)
+    _attention_command(commands)
     export = commands.add_parser(
         "export",
         help="Write a readable copy of a space (a zip of JSON and files; not encrypted).",
@@ -430,7 +549,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     export.add_argument("--force", action="store_true", help="Replace an existing file.")
     args = parser.parse_args(argv)
-    if args.command in {"deliveries", "promote"}:
+    if args.command in {"deliveries", "promote", "attention"}:
         return _run_owner_command(args)
     if args.command == "export":
         return _export(args)

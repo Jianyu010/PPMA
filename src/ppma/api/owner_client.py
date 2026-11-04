@@ -34,6 +34,7 @@ from ppma.core.delivery import DeliveryRecord
 from ppma.core.records import OWNER_SPACE
 
 __all__ = [
+    "ATTENTION_PATH",
     "DEFAULT_SERVER_URL",
     "DEFAULT_TIMEOUT",
     "DELIVERIES_PATH",
@@ -57,6 +58,9 @@ DELIVERIES_PATH = "/_local/deliveries"
 
 PROMOTE_PATH = "/_local/deliveries/{delivery}/promote"
 """The owner's activation route: one withheld publication, named by its delivery id."""
+
+ATTENTION_PATH = "/_local/metrics/attention"
+"""The owner's north-star report (#181): UTC daily cohorts from durable records."""
 
 
 class OwnerUnreachable(Exception):
@@ -144,8 +148,29 @@ class OwnerClient:
         path = PROMOTE_PATH.format(delivery=quote(delivery, safe=""))
         return _record(self._send("POST", path, space))
 
-    def _send(self, method: str, path: str, space: str) -> Any:
+    def attention(self, space: str = OWNER_SPACE, *, days: int = 7) -> dict[str, Any]:
+        """The north-star attention report of the last ``days`` UTC days (#181).
+
+        The report is returned as the server wrote it: a ``daily`` list of cohort rows plus
+        ``totals`` and the limitations that come with them. Its shape is checked here, so a
+        server whose answer no longer matches is reported rather than printed as numbers.
+        """
+        if not 1 <= days <= 366:
+            raise ValueError(f"days must be in [1, 366], not {days}")
+        answer = self._send("GET", ATTENTION_PATH, space, extra={"days": days})
+        if (
+            not isinstance(answer, dict)
+            or not isinstance(answer.get("daily"), list)
+            or not isinstance(answer.get("totals"), dict)
+        ):
+            raise OwnerUnreadable("the attention report is not the shape this PPMA reads")
+        return answer
+
+    def _send(
+        self, method: str, path: str, space: str, *, extra: dict[str, Any] | None = None
+    ) -> Any:
         """One request to the owner route at ``path``; the server's JSON answer."""
+        params: dict[str, Any] = {"space": space, **(extra or {})}
         try:
             with httpx.Client(
                 base_url=self.base_url,
@@ -153,7 +178,7 @@ class OwnerClient:
                 trust_env=False,  # the server is on this machine, never behind a configured proxy
                 headers={"authorization": f"Bearer {self.token}"},
             ) as http:
-                response = http.request(method, path, params={"space": space})
+                response = http.request(method, path, params=params)
         # A timeout in the connection phase means no connection ever existed — the server is not
         # there — while one after it means a server that has the request and is still working.
         # `PoolTimeout` belongs with the first: no connection was obtained either way.

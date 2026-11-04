@@ -14,12 +14,15 @@ import pytest
 
 from ppma.api.auth import CredentialLookup, DevTokenAuth, Principal, Role, StrictAuth
 from ppma.api.owner_client import (
+    ATTENTION_PATH,
     OwnerClient,
     OwnerRefused,
     OwnerTimedOut,
     OwnerUnreachable,
+    OwnerUnreadable,
     server_url,
 )
+from ppma.bootstrap import build
 from ppma.core.delivery import PromotionState
 from tests.api import delivery_kit, helpers
 
@@ -234,3 +237,32 @@ def test_a_server_url_this_client_cannot_use_is_refused_at_once(url: str) -> Non
 def test_an_empty_owner_token_is_refused_at_once() -> None:
     with pytest.raises(ValueError, match="token is empty"):
         OwnerClient("http://127.0.0.1:8765", " ")
+
+
+def test_the_client_reads_the_attention_report() -> None:
+    with helpers.served(build("fake")) as base:
+        report = OwnerClient(base, "test-token").attention(days=2)
+
+    assert report["space"] == "me"
+    assert report["timezone"] == "UTC"
+    assert len(report["daily"]) == 2
+    assert report["totals"]["autonomous_share"] is None
+
+
+def test_a_report_this_client_cannot_read_is_a_refusal() -> None:
+    from fastapi import FastAPI
+
+    app = FastAPI()
+
+    @app.get(ATTENTION_PATH)
+    def attention() -> dict[str, Any]:
+        return {"daily": "not a list", "totals": {}}
+
+    with helpers.served(app) as base, pytest.raises(OwnerUnreadable, match="attention report"):
+        OwnerClient(base, "test-token").attention()
+
+
+@pytest.mark.parametrize("days", [0, 367])
+def test_a_window_outside_one_to_366_days_is_refused_before_any_request(days: int) -> None:
+    with pytest.raises(ValueError, match="days"):
+        OwnerClient("http://127.0.0.1:8765", "test-token").attention(days=days)
