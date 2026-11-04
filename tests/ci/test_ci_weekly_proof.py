@@ -362,6 +362,9 @@ class WeeklyProofTests(unittest.TestCase):
                 report = self.assess(gh)
                 assert report["state"] == "BLOCKED"
                 assert f"required coverage not verified ({job}: missing)" in report["reason"]
+                # F28: a non-PASS names no counted-case verdict, so the weekly-proof
+                # fallback keeps this receipt and its reason.
+                assert report["weekly_verdict"] is None
 
     def test_recovery_and_performance_on_different_commits_blocks_full_contract(self) -> None:
         """F3: full_cadence_contract requires recovery and performance on the same commit."""
@@ -964,6 +967,31 @@ class WeeklyReceiptTests(unittest.TestCase):
         # Valid negative verdicts exit zero; unexpected exceptions remain red.
         fallback = next(step for step in steps if step.get("id") == "fallback")
         assert fallback["env"]["VERIFY_OUTCOME"] == "${{ steps.verify.outcome }}"
+
+    def test_a_coverage_refusal_survives_the_fallback(self) -> None:
+        """F28: a coverage-gate FAIL/BLOCKED keeps its reason and separated verdicts."""
+        gh = MockGH()
+        verified = inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
+        assert verified["state"] == "OBSERVED_PASS"
+        for verdict in ("FAIL", "BLOCKED"):
+            with self.subTest(verdict=verdict):
+                report = {
+                    **verified,
+                    "state": verdict,
+                    "reason": f"required coverage not verified (weekly: {verdict})",
+                    "required_coverage_verdict": verdict,
+                    # F28: inspect clears the counted-case verdict on a non-PASS, so the
+                    # fallback keeps this receipt instead of rewriting it.
+                    "weekly_verdict": None,
+                    "weekly_backend": None,
+                    "weekly_version": None,
+                    "weekly_model": None,
+                }
+                kept = self.fallback(json.dumps(report), outcome="success")
+                assert kept == report
+                assert kept["reason"] == f"required coverage not verified (weekly: {verdict})"
+                assert kept["required_coverage_verdict"] == verdict
+                assert kept["full_cadence_contract"] == "NOT_AUTHORIZED"
 
     def test_verifier_exit_code_distinguishes_negative_verdict_from_crash(self) -> None:
         """A completed FAIL/BLOCKED observation is green; an exception is red."""

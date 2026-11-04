@@ -456,7 +456,14 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nigh
 def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     tag = jobs["tag"]
-    assert tag["needs"] == ["check", "soak", "live", "missions-fake", "preflight"]
+    assert tag["needs"] == [
+        "check",
+        "soak",
+        "live",
+        "missions-fake",
+        "preflight",
+        "scenarios-live",
+    ]
     assert jobs["missions-fake"]["env"]["PPMA_MISSIONS"] == "on"
     assert "github.ref == 'refs/heads/main'" in tag["if"]
     assert tag["runs-on"] == ["self-hosted", "ppma-gate"]
@@ -466,12 +473,24 @@ def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     fetch = tag["steps"][0]["run"]
     listed = set(re.search(r"for f in ([^;]+);", fetch).group(1).replace("\\", " ").split())  # type: ignore[union-attr]
     assert {f"{name}.py" for name in script_closure("ci_nightly_tag")} <= listed
-    # #2039 F8: the tag job downloads the scenarios-live receipt (when the lane ran)
-    # and hands it to the tag gate.
+    # #2039 F8/F27: the tag job resolves the scenarios receipt across attempts and
+    # fails closed when the lane concluded without an artifact.
     assert "actions/runs/$GITHUB_RUN_ID/artifacts" in tag["steps"][1]["run"]
-    assert "scenario-execution.json" in tag["steps"][1]["run"]
+    assert "scenarios-" in tag["steps"][1]["run"]
+    assert "refusing to tag without coverage evidence" in tag["steps"][1]["run"]
     assert "--scenario-receipt" in tag["steps"][2]["run"]
     assert "scripts.ci_nightly_tag" in tag["steps"][2]["run"]
+
+
+def test_a_skipped_scenarios_live_lane_is_not_a_red_night() -> None:
+    """F27: the lane runs only with the soak; 'skipped' means the gate stays off."""
+    needs = {**GREEN, "scenarios-live": {"result": "skipped"}}
+    assert _decide(needs=needs).tag == "ppma-v0.1.1"
+
+    red = {**GREEN, "scenarios-live": {"result": "failure"}}
+    decision = _decide(needs=red)
+    assert decision.tag is None
+    assert "scenarios-live" in decision.reason
 
 
 def test_the_closure_reads_every_name_of_a_multi_name_import() -> None:

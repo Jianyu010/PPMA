@@ -1168,6 +1168,9 @@ def run(
                 report["cancelled"] = True
                 break
             passes = hard_failures = decided = 0
+            # F30: §7.2 grants one predicate retry per case, not per repeat -- the r+1
+            # reservation (and the selector's budget table) assume no more.
+            retried = False
             this_case_repeats = case_repeats(scenario.id, case.id)
             for repeat in range(1, this_case_repeats + 1):
                 if stop():
@@ -1188,7 +1191,8 @@ def run(
                     repeat=repeat,
                     retry=0,
                 )
-                if _nightly_retry_is_allowed(tier, observation):
+                if not retried and _nightly_retry_is_allowed(tier, observation):
+                    retried = True
                     if stop():
                         # The retry is its own paid attempt, so a stop request that arrived
                         # during the first one ends the run instead of buying a second; the

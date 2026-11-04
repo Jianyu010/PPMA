@@ -630,6 +630,9 @@ class WeeklyCheckpointTests(unittest.TestCase):
                 result = advance(gh, forbidden, **options)
                 assert result["checkpoint"]["state"] == "BLOCKED"
                 assert result["created"] is False
+                # F29: a receipt that never reached inspect still carries a rollout state
+                # the weekly-checkpoint.yml fallback accepts.
+                assert result["legacy_rollout_state"] == "NOT_PERMITTED"
 
     def test_failing_or_blocked_required_coverage_blocks_checkpoint(self) -> None:
         """F1: Failing or blocked required coverage refuses checkpoint creation."""

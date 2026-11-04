@@ -325,7 +325,7 @@ def advance(
     result["required_coverage_verdict"] = report.get("required_coverage_verdict")
     result["recovery_verdict"] = report.get("recovery_verdict")
     result["performance_verdict"] = report.get("performance_verdict")
-    result["legacy_rollout_state"] = report.get("legacy_rollout_state")
+    result["legacy_rollout_state"] = report.get("legacy_rollout_state") or "NOT_PERMITTED"
     result["full_cadence_contract"] = report.get("full_cadence_contract", "NOT_AUTHORIZED")
     if report.get("state") != "OBSERVED_PASS":
         return block(

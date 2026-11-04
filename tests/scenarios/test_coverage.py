@@ -1074,7 +1074,8 @@ def test_evaluate_coverage_filters_capabilities_by_lane() -> None:
     assert live.state == "PASS"
     assert set(live.capabilities) == {"live-cap", "any-cap"}
 
-    # The fake lane evaluates fake-cap and any-cap; the missing live-cap is not its obligation.
+    # The fake lane evaluates fake-cap only: `any`-backend rows are live-only
+    # (schema.backend_applies never selects an any-backend case for the fake lane, F26).
     fake_case_verdicts = {
         **case_verdicts,
         "sc/case-fake": {
@@ -1099,7 +1100,7 @@ def test_evaluate_coverage_filters_capabilities_by_lane() -> None:
         backend="fake",
     )
     assert fake.state == "PASS"
-    assert set(fake.capabilities) == {"fake-cap", "any-cap"}
+    assert set(fake.capabilities) == {"fake-cap"}
 
     # Without a lane, every capability is this receipt's obligation (legacy behavior).
     everything = evaluate_coverage(

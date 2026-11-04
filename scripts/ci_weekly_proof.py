@@ -281,6 +281,10 @@ def inspect(
             result["weekly_backend"] = None
             result["weekly_version"] = None
             result["weekly_model"] = None
+            # F28: weekly-proof.yml's fallback accepts a non-PASS receipt only with no
+            # counted-case verdict (a verdict belongs to an observed PASS alone); without
+            # this the fallback would rewrite a coverage refusal and lose its reason.
+            result["weekly_verdict"] = None
         return result
 
     if (

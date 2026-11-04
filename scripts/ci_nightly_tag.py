@@ -171,7 +171,15 @@ def decide(
     )
     if not cov_ok:
         return Decision(None, cov_reason)
-    failed = sorted(name for name, job in needs.items() if job.get("result") != "success")
+    # F27: scenarios-live runs only with the soak (SOAK_NIGHTLY); a 'skipped' lane means
+    # the coverage gate stays off tonight, never a red night -- and a night without the
+    # lane has no soak either, so proved() refuses it as partial regardless.
+    failed = sorted(
+        name
+        for name, job in needs.items()
+        if job.get("result") != "success"
+        and not (name == "scenarios-live" and job.get("result") == "skipped")
+    )
     if failed:
         return Decision(None, f"the night is red: {', '.join(failed)} did not succeed")
     if not proved(jobs):

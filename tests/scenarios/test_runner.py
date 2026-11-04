@@ -17,7 +17,7 @@ from typing import Any, cast
 import pytest
 
 from tests.scenarios import invariants, runner
-from tests.scenarios.schema import Scenario
+from tests.scenarios.schema import Capability, CoverageManifest, RequiredRow, Scenario
 
 # The runner terminates a timed-out child through its process group, a POSIX notion. Windows
 # kills the worker process directly, so the group-cleanup assertions have no Windows analogue.
@@ -2317,6 +2317,64 @@ def test_a_cancelled_nightly_run_does_not_buy_the_retry(
     # Nightly has one planned slot, so the cancelled retry leaves it decided — and a run
     # stopped after its only planned slot is still not a completed run.
     assert report["reason"] == "run cancelled after every planned attempt; not a completed run"
+
+
+def test_one_predicate_retry_per_case_not_per_repeat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F30: §7.2's retry is per case; a 3-repeat pack case still makes at most r+1 attempts."""
+    attempts: list[int] = []
+    original = runner._record_attempt
+
+    def spy(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        attempts.append(cast(int, kwargs["retry"]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "_record_attempt", spy)
+    monkeypatch.setattr(runner, "_nightly_retry_is_allowed", lambda tier, observation: True)
+    # A valid pack makes the case a 3-repeat nightly case.
+    manifest = CoverageManifest(
+        version=1,
+        capabilities=[
+            Capability(
+                id="short-task-performance-pack",
+                title="Pack",
+                description="Pack",
+                cadence="nightly",
+                proof_kind=["F"],
+                rows=[RequiredRow(platform="linux", backend="openai-compat")],
+            )
+        ],
+    )
+    monkeypatch.setattr(runner, "load_coverage", lambda root, entries: (manifest, "a" * 64))
+    monkeypatch.setattr(
+        runner,
+        "validate_performance_pack",
+        lambda coverage, entries: (True, {"synthetic-family/synthetic"}),
+    )
+    # Repeat 1 fails and earns the retry (which passes); repeat 2 fails again -- without
+    # the per-case cap that second failure would buy a second retry (F30).
+    outcomes = iter(
+        (
+            {"state": "FAIL", "reason": "predicate failed", "calls_used": 1},
+            {"state": "OBSERVED_PASS", "calls_used": 1},
+            {"state": "FAIL", "reason": "predicate failed", "calls_used": 1},
+        )
+    )
+
+    def case_result(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return next(outcomes, {"state": "OBSERVED_PASS", "calls_used": 1})
+
+    monkeypatch.setattr(runner, "_case_result", case_result)
+    report = _invoke(
+        tmp_path,
+        monkeypatch,
+        [_case(implementation="in-suite", tier="nightly")],
+        tier="nightly",
+    )
+    assert attempts == [0, 1, 0]
+    assert report["planned_attempts"] == 3
+    assert report["reserved_call_ceiling"] == 8
 
 
 def test_a_signal_after_the_last_poll_still_never_exits_zero(

@@ -195,7 +195,8 @@ def test_real_app_lane_not_in_release_needs_and_not_on_pr_ci() -> None:
     assert "Live model (synthetic inputs" in workflow
     assert "github.ref == 'refs/heads/main'" in workflow
     assert "(github.event_name == 'schedule' || inputs.night)" in workflow
-    assert "needs: [check, soak, live, missions-fake, preflight]" in workflow
+    # #2039 F27: scenarios-live is a need so its receipt is uploaded before tagging.
+    assert "needs: [check, soak, live, missions-fake, preflight, scenarios-live]" in workflow
     assert ", live-app-e2e]" not in workflow
 
 

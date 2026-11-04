@@ -718,15 +718,18 @@ def _lane_applies(capability: Capability, platform: str | None, backend: str | N
     """Whether any of the capability's required rows can be proven on this lane (#2039 F16).
 
     A lane (one platform/backend run) can only supply evidence for capabilities that
-    declare a row it executes: the row's platform must match and a row backend of ``any``
-    matches every lane backend.
+    declare a row it executes. Row matching mirrors ``schema.backend_applies`` (F26): an
+    ``any`` row covers every live backend and never ``fake``, since the reservoir never
+    selects an ``any``-backend case for the fake lane.
     """
     if platform is None and backend is None:
         return True
     for row in capability.rows:
         if platform is not None and row.platform != platform:
             continue
-        if backend is not None and row.backend not in ("any", backend):
+        if backend is not None and not (
+            row.backend == backend or (row.backend == "any" and backend != "fake")
+        ):
             continue
         return True
     return False
