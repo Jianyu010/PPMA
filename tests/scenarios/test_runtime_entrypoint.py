@@ -13,6 +13,7 @@ build, never half run.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -71,6 +72,33 @@ def test_the_gateway_429_case_runs_on_the_fake_row(tmp_path: Path) -> None:
     status = (tmp_path / "status.json").read_text(encoding="utf-8")
     assert '"permanent": 0' in status
     assert '"not_cleared": 0' in status
+
+
+def test_the_restart_case_runs_on_the_fake_row(tmp_path: Path) -> None:
+    """#2044: a graceful stop/start keeps every accepted effect and asks nothing new."""
+    case = _checked_in("graceful-restart-keeps-state-quiet")
+    receipt = runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * 8
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+    status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
+    # The pinned per-task counts prove the restart spent no startup inference.
+    assert status["engine_faults"]["scripted_calls"]["ingest.extract"] == 2
+    feed = json.loads((tmp_path / "feed.json").read_text(encoding="utf-8"))
+    assert any("before the restart" in str(item.get("body")) for item in feed)
+
+
+def test_the_clean_crash_case_runs_on_the_fake_row(tmp_path: Path) -> None:
+    """#2044: a kill right after the accept still lands the event exactly once."""
+    case = _checked_in("crash-restart-loses-nothing")
+    receipt = runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * 5
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+    ledger = (tmp_path / "ledger.json").read_text(encoding="utf-8")
+    assert ledger.count('"type": "fake.note"') == 1
 
 
 def test_the_outage_case_runs_on_the_fake_row(tmp_path: Path) -> None:
@@ -284,14 +312,26 @@ def test_every_runtime_case_is_automated_and_admitted() -> None:
     }
     assert automated == {
         "crash-mid-ingest-loses-nothing",
+        "crash-restart-loses-nothing",
         "gateway-429-retries-connected",
+        "graceful-restart-keeps-state-quiet",
         "outage-pending-then-restored",
     }
     for case_id in automated:
         case = _checked_in(case_id)
         assert case.implementation == "automated"
         assert case.status == "probation"
-        assert case.tier == "weekly"
+        # Pin each case's tier: #2048's recovery edges are weekly, #2044's restart
+        # anchors are nightly — a shared membership assertion could not catch a case
+        # silently moving between tiers (review F12).
+        expected_tier = {
+            "crash-mid-ingest-loses-nothing": "weekly",
+            "crash-restart-loses-nothing": "nightly",
+            "gateway-429-retries-connected": "weekly",
+            "graceful-restart-keeps-state-quiet": "nightly",
+            "outage-pending-then-restored": "weekly",
+        }
+        assert case.tier == expected_tier[case_id]
         assert case.backends == ["fake"]
         runtime._admit(case)
 

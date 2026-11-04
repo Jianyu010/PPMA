@@ -9,8 +9,13 @@
 # when the map is missing, invalid, or a changed path matches no entry.
 version: 1
 entries:
+<<<<<<< HEAD
   # Core rules, event stores and the HTTP surface they are exercised through; plans,
   # proactivity and time boundaries live in the Core and surface through the API.
+=======
+  # Core rules, event stores and the HTTP surface they are exercised through; a storage
+  # change also moves the nightly backup continuation.
+>>>>>>> origin/main
   - paths: [src/ppma/core/*, src/ppma/storage/*, src/ppma/api/*, src/ppma/cli.py]
     scenarios:
       - commands-and-outcomes
@@ -23,6 +28,7 @@ entries:
       - core-plans-and-time
       - core-proactivity
       - core-request-answered
+      - data-backup-restore
 
   # Grounded request answers ride the request box, the converse reply and the ingest that
   # seeds what the answer must use.
@@ -58,9 +64,15 @@ entries:
   - paths: [src/ppma/runtime/outbound.py]
     scenarios: [missions-lifecycle-control]
 
+<<<<<<< HEAD
   # Runtime, bootstrap and install: the first note, the history import and a clean install;
   # the scheduler and the lanes fire committed plan timers; command delivery and the feed
   # questions it surfaces carry the ask/outcome anchors.
+=======
+  # Runtime, bootstrap and install: the first note, the history import, a clean install,
+  # the command-delivery anchors; the nightly restart/replay anchors (runtime) plus
+  # backup continuation (bootstrap).
+>>>>>>> origin/main
   - paths: [src/ppma/runtime/*, src/ppma/bootstrap/*]
     scenarios:
       - commands-and-outcomes
@@ -70,6 +82,8 @@ entries:
       - core-proactivity
       - history-import-then-operate
       - install-clean
+      - runtime-restart
+      - data-backup-restore
 
   # Shared plumbing is used by nearly every scenario, so it selects all of them.
   - paths: [src/ppma/common/*]
@@ -77,16 +91,22 @@ entries:
       - apps-sender-receiver-roundtrip
       - core-confidence
       - core-event-integrity
+<<<<<<< HEAD
       - core-plans-and-time
       - core-proactivity
+=======
+      - data-backup-restore
+>>>>>>> origin/main
       - history-import-then-operate
       - missions-delegation
       - missions-dispatch-kinds
       - missions-lifecycle-control
+      - runtime-restart
 
-  # Which backend answers, and the wording that differs between engines.
+  # Which backend answers, the wording that differs between engines, and the cassette
+  # replay anchor (its machinery lives under hyper_agent).
   - paths: [src/ppma/hyper_agent/*]
-    scenarios: [backends-same-answer, missions-delegation]
+    scenarios: [backends-same-answer, missions-delegation, runtime-restart]
 
   # Safety anchors at the command/confirmation boundary (#2042): the ask discipline, the
   # label/target flow checks, the ownership holds, and the confirmation/outcome honesty.
@@ -119,6 +139,13 @@ entries:
   - paths: [contracts/*, conformance/*]
     scenarios: [core-confidence, core-event-integrity, backends-same-answer]
 
+  # A change inside one scenario's own directory primarily moves that scenario, on top of
+  # the protected core the blanket reservoir entry below always selects.
+  - paths: [tests/scenarios/runtime-restart/*]
+    scenarios: [runtime-restart]
+  - paths: [tests/scenarios/data-backup-restore/*]
+    scenarios: [data-backup-restore]
+
   # A change to the reservoir itself can affect every scenario; run them all.
   - paths: [tests/scenarios/*]
     scenarios:
@@ -136,6 +163,7 @@ entries:
       - core-flow-policy
       - core-holding
       - core-request-answered
+      - data-backup-restore
       - gui-controls
       - history-import-then-operate
       - install-clean
@@ -145,6 +173,7 @@ entries:
       - missions-lifecycle-control
       - runtime-delivery-recovery
       - runtime-engine-outage
+      - runtime-restart
       - workers-lifecycle
 
   # The connector-smoke entrypoint is reservoir plumbing plus per-connector wiring; a change
