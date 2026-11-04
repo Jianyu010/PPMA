@@ -35,7 +35,7 @@ import tomllib
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -666,6 +666,28 @@ def _profiling(
     return ProfilingController(settings_path=settings_path, log_path=log_path, scratch=scratch)
 
 
+def _clock_sleeper(clock: Callable[[], datetime]) -> Sleeper:
+    """A domain sleeper over an injected clock (OpenCode F9 on #2306).
+
+    The scheduler derives a timer's wait from the injected clock (``due_at - clock()``);
+    sleeping that many *wall* seconds against a moved clock is wrong in both directions —
+    an eternity for a far-future fake due, or a busy re-check storm for a past one. Waiting
+    on the clock itself keeps the two consistent: with the wall clock it degenerates to an
+    ordinary sleep; with a controlled clock it returns as soon as the clock reaches the
+    target (a caller that injects a clock it never moves waits forever, which is the honest
+    semantics of a stopped clock).
+    """
+
+    async def sleep(seconds: float) -> None:
+        if seconds <= 0:
+            return
+        target = clock() + timedelta(seconds=seconds)
+        while clock() < target:
+            await asyncio.sleep(min(0.1, max(0.0, (target - clock()).total_seconds())))
+
+    return sleep
+
+
 def build(
     profile: str = "default",
     *,
@@ -724,8 +746,10 @@ def build(
     ``dev`` (any token) or ``strict`` (ADR-0030: the owner token from
     ``ppma.api.auth.owner_token`` and minted app tokens). ``sleep`` replaces the wall-clock
     sleeper (tests); ``clock`` replaces the wall clock the stores, the Core and the scheduler
-    read (tests; the scenario reservoir's plans/time row, #2043). ``agent_trust`` and
-    ``agent_clear`` are the engine's trust level and the
+    read (tests; the scenario reservoir's plans/time row, #2043). An injected ``clock``
+    without an explicit ``sleep`` gets a sleeper that waits on the clock itself, so a
+    controlled clock never leaves the scheduler sleeping wall-time delays (#2306 F9).
+    ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
     sensitive labels it may see (ADR-0033; defaults per agent kind, ``bootstrap.trust``); a
     handed-in agent is ``local`` unless told otherwise. With ``agent="configured"`` they are the
     default of each engine slot the owner has not pinned in the app (#433). ``max_calls`` caps the
@@ -1152,7 +1176,7 @@ def build(
         store=directory.store if directory is not None else None,
         files=files,
         clock=clock or _utcnow,
-        sleep=sleep,
+        sleep=sleep if sleep is not None else (_clock_sleeper(clock) if clock else None),
         agent=core_agent,
         calibrator=calibrator,
         plugins=plugin_files,
