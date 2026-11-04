@@ -30,6 +30,19 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-11-02 — **Since the last nightly** (14 changes, in `docs/status-log.md`): Weekly/candidate
+  observer receipts now preserve audited fields and fail closed on malformed rows; ambiguous ref
+  POSTs no longer claim created: true, and exact-ref PASS stays idempotent (#1284). Cadence
+  preflight writes authenticated env.json, compares docs/ops/cadence-environment.json, marks
+  env_sensitive cases NOT_COMPARABLE on environment_drift, and rotates secondary rows from
+  docs/ops/cadence-rotation.json (#2098, #2102). PooledAgent stamps deadline-less System-1 asks with
+  AskBudget.max_seconds or ask_seconds, so gates refuse late asks with BudgetExhaustedError (#154).
+  Advisory regression publisher rejects hidden physical attempts before staging run.json (#1287),
+  and Nightly E2E reuses earlier artifacts only when run, SHA, job and window agree (#1293, #1708).
+  Candidate-tree fetch passes GitHub auth via curl stdin, not argv (#2098, #1287). Selector reports
+  4 selected, 1 shadow with new backends-same-answer/url-key-second-question (#2095); ADR-0033
+  Amendment 3 is accepted (#447).
+
 - 2026-11-02 — **Since the last nightly** (8 changes, in `docs/status-log.md`): The settings walk
   now lets a local predicate name interruptions (/_local/interruptions) in
   tests/scenarios/shapes.py; gui_browser fill accepts spinbutton, a wait: settled follows the Eager
@@ -140,17 +153,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   #988 and manual-signoff-<sha>-<platform> (#1288); Claude Code missions use native default tools
   with sensitivity-gated WebFetch/WebSearch (#1466); cadence promotion.json stays read-only
   RECORDED_UNVERIFIED, CAS disconnected (#1284).
-
-- 2026-10-30 — **Since the last nightly** (139 changes, in `docs/status-log.md`): Optional local
-  models (#773) now have an install/attach/delete/restart flow behind POST
-  /_local/routing/local/install, POST /_local/routing/local/install/{job_id}/attach, PUT
-  /_local/routing/local, GET /_local/routing/local/candidates, DELETE /_local/routing/local/model
-  and POST /_local/routing/local/start; routing is one enabled switch, off delegates to the legacy
-  chain, and GET /_local/routing/diagnostics reports it. The old dial and shadow comparison are
-  deleted; saved shadow.enabled is forced off. The local-model ADR is
-  docs/adr/0052-optional-local-model-task-routing.md. #1767’s Stage A audit now gives all 55 rows
-  verdicts, with menu-v2 app arrays and ID12 expansion fixed. #1279 keeps one entry per mail
-  assignment; #2027 adds workflow-health.yml; #1287’s stable prefetch names failing stages.
 
 ## 3. Read before working
 
@@ -436,7 +438,12 @@ restore/rollback and best-verified historical performance bounds. M4 owns mechan
    candidate: it reads only
    that run and attempt's `candidate-inputs-*` receipt, requires all seven pinned inputs, and
    re-authenticates the Nightly before creating `biweekly-candidate-YYYY-MM-DD` once. A Weekly
-   Tuesday, a dispatch and a non-green Nightly write nothing. The release binding is still
+   Tuesday, a dispatch and a non-green Nightly write nothing. The frozen candidate gets the same
+   durable manifest before any release PR names it: `scripts.ci_release prepare` publishes
+   `biweekly-candidate-YYYY-MM-DD.json` (annotation cutoff, authenticated release evidence, the
+   proving Nightly's runner-environment digest) and opens no PR when it cannot, and
+   `scripts.ci_release publish` re-verifies it before it tags, so an expired, missing or
+   unauthenticated checkpoint refuses the stable tag (#2100). The release binding is still
    `#1288`'s, and the report-only `scripts/ci_cadence.py` slice authorizes nothing.
    The two cadences share that one Tuesday lane instead of two: `scripts/ci_cadence_week.py`
    reads the run's own `created_at` (so a delayed start still runs the tier it was scheduled for)

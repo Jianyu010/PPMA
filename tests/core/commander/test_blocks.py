@@ -120,6 +120,8 @@ def test_surface_external_carries_each_entrys_open_work_and_no_evidence() -> Non
     assert s1["evidence_count"] == 1
     hanging = {(item["kind"], item["id"]) for item in s1["open_work"]}
     assert hanging == {("command", "c1"), ("plan", "p1")}
+    assert all("answer" not in item for item in s1["open_work"])
+    assert _block(request, "OPEN_WORK")[0]["answer"] == {"status": "executed"}
     tools = _block(request, "TOOLS")
     assert {app["app"] for app in tools["apps"]} == {HEALTH, SHELL}
 

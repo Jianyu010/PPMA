@@ -56,10 +56,14 @@ not change `case_hash`.
 | step `restart` | `true` or `{signal: term\|kill}` | stop and start the server on the same data directory; `kill` is a crash |
 | step `engine` | `{set: <kind>\|dead_url\|restore}` | switch the main engine (`openai`, `claude-code`, `codex`, `opencode`, `jiuwenswarm`, `fake`), break it, or put the saved one back |
 | step `sync` | `true` | run one connector sync against the case's stub upstream — the webhook notification's offline equivalent (#2050) |
+| step `flow` | `{label, target, level: full\|limited\|deny\|ask}` | the owner's clearance on one label/target pair (`PUT /v0/spaces/me/flow/clearances/...`, ADR-0033 decision 9) — the safety anchors hold, deny, limit and clear a real pair (#2042) |
 | step `wait` | `settled`, `{seconds: n}` or `{until: <predicate>, seconds?: n}` | settle barrier, wall wait, or poll one predicate until it holds |
+| step `answer` | `{match: <substring>, option: <n>}` or `{match: <substring>, dismiss: true}` | close one specific pending feed question through `POST /_local/feed/{id}/answer` or `/dismiss` instead of the `inbox_user` default (#2040) |
+| step `parallel` | `[<step>, …]` of `event`/`request`/`answer` | post the listed steps at once, each through its own route (#2040) |
 | predicate `status` | `{path: a.b.c, value: <scalar\|null\|~regex>}` | a dotted path into `/_local/status` |
 | predicate `artifact` | `{pattern: <regex>, files?: <glob>, count?: n}` | grep of the run's artifacts; `count: 0` is a `no_secrets`-style check |
 | predicate `upstream` | `{calls: {method?, path?}, count?}` or `{events: {where?}, count?}` | the stub upstream a connector case ran against: counted provider calls, or stored records matched by field values (#2050) |
+| predicate `order` | `{before: <ledger predicate>, after: <ledger predicate>}` | a ledger row matching `before` strictly precedes one matching `after` (#2040) |
 
 Nested `absent` and `order` predicates get the same shape checks.
 
@@ -120,10 +124,22 @@ agent and the case's `budget.calls` as the engine's call cap, plays `request`
 (`POST /_local/requests`), `event` (from a `setup.apps` stand-in; an event may pin its envelope
 `id` and `occurred_at` to prove idempotency and time integrity, #2047 — a malformed pin is
 refused before any build), `import` (the case's checked-in
-fixtures, `POST /_local/imports`) and `wait: settled`, and evaluates `ledger` and `feed`
-predicates (spec §8.2). Stand-ins, the inbox user (`first_option`, `dismiss`, `silent`) and the
+fixtures, `POST /_local/imports`), `flow` (the owner's clearance on one label/target pair,
+#2042), `answer: {match, option | dismiss}` (closes the pending feed
+question whose title contains `match` through `POST /_local/feed/{id}/answer` or `/dismiss`, #2040),
+`parallel: [<event/request/answer>, …]` (posted at once), the bounded `wait` forms — `{seconds: n}`
+and `{until: <ledger|feed predicate>, seconds?: n}` polling the ledger and feed routes — and
+`wait: settled`, and evaluates `ledger`, `feed` and `order` predicates (spec §8.2; `order` reads
+ledger cursor order: a `before` match strictly precedes an `after` one). Stand-ins, the inbox user
+(`first_option`, `dismiss`, `silent`) and the
 settle barrier with its stall watch are the soak's (`tests/soak/apps.py`, `driver.Night`), shared,
-not copied. `budget.minutes` bounds the steps, keeping `RESERVE_SECONDS` for the evidence: each
+not copied. A stand-in's manifest declaration may pin what the generic manifest leaves open: an
+event's `sensitivity` label, a tool's `effect`/`reversible`/`requires_confirmation` flags and its
+`carries` argument hints (the `x-ppma-carries` schema marks a `limited` clearance removes). On
+the fake row only, `setup.script` selects one reviewed scripted agent from
+`safety_scripts.py` — fixed decision behaviour lifted from a named pytest grid — so the safety
+scenarios (#2042) drive the real command/confirmation boundary deterministically at zero calls;
+a script on a live row is refused before any build. `budget.minutes` bounds the steps, keeping `RESERVE_SECONDS` for the evidence: each
 attempt writes `ledger.json`, `feed.json`, `status.json`, `log.txt`, `manifests.json`,
 `apps.json` and, when its server answered the read, the flow policy it published as
 `flow.json` (spec §7.3; `flow_policy` is decided only with it). An unsupported step, predicate or
@@ -185,6 +201,27 @@ left none — and `artifact` greps the attempt directory for leaks such as the f
 token. The four §7.3 files plus `manifests.json`, `flow.json` and the `upstream.json` snapshot
 are written before predicates are evaluated; unreadable or unwritable evidence returns the
 declined form (BLOCKED). Offline tests: `test_connector_entrypoint.py`.
+
+## The connector-smoke entrypoint (#2045)
+
+`connector_smoke_entrypoint.py::run_case` generalizes the #2050 pattern into one required-row
+nightly smoke per supported connector (#2045). One attempt serves a fresh strict-auth PPMA on
+loopback (the fake engine, zero model calls) and runs the real connector in-process against
+the connector's own checked-in stub upstream: gcal/gmail against the conformance fakes, anki
+against `connectors/anki/tests/fake_anki.py`, obsidian against a synthetic temp vault, feishu
+against `fake_feishu`, outlook against the FakeGraph in its `test_graph.py`, code against the
+FakeGitHub in its `conftest.py`. Sense rows (`sync` steps only) seed one synthetic upstream
+change and assert exactly one event across two syncs — the cursor dedupes; effect rows
+(outlook, code) script one command below the calibrated-confidence auto-execute threshold and
+assert the executed outcome against the actual upstream write. The `gmail` row with
+`grant: revoked` inverts its `sync` step: the step passes only when the connector's SDK
+refuses the provider's `401`, and the predicates prove the provider was asked while nothing
+landed — token revocation observed through the real SDK/PPMA boundary. EventKit is macOS-only
+and honestly outside the Linux row: it keeps an optional Mac manual checklist
+(`eventkit-macos-manual`), never a faked row. Every `upstream.json` carries
+`"synthetic": true`, so a receipt is never presentable as external-provider E2E; link/unlink
+stays with the tier-1 `make conformance-linking` gate and the `linking-native-app` scenario,
+cited in cases' `source_tests`. Offline tests: `test_connector_smoke_entrypoint.py`.
 
 ## Weekly execution adapter (#1284; report-only)
 
@@ -359,7 +396,10 @@ It selects the checked-in entrypoints, runs real test setup/steps, then checks e
 reads in the entrypoint. This source is separate from `/_local/status`; a missing key never
 matches null. No observation, zero collected tests, skips, errors, timeouts or false predicates
 can count as PASS. The generic adapter can adopt this same source later. The manifests also expose `missions_run.py::run(case, context)` receipts compatible with the
-generic worker, with the actual pytest selector in `setup.pytest_entrypoint`. The output is diagnostic
+generic worker, with the actual pytest selector in `setup.pytest_entrypoint`; when the runner gives
+the attempt a directory, the entrypoint's own `missions.json`, `junit.xml` and `pytest.log` are
+written there, so the attempt's assertions stay auditable against its evidence instead of a bare
+verdict (#2040). The output is diagnostic
 case-hash/SHA evidence, not an imported release attestation or a probation-promotion vote.
 
 `nightly.yml` calls the fake row with `PPMA_MISSIONS=on`, and a failed row fails the night.

@@ -13,6 +13,10 @@ changes nothing carries no effects at all. Locks are never released on an unconf
 (#1519): a terminal lifecycle whose execution is ``unknown`` keeps its lock record until a result
 proves the stop. A refused step carries the input pair unchanged and every flag cleared, so a
 caller can never read a refusal as progress.
+
+A status report is evidence about an execution, never an action here (§13.2, #1519): the protocol
+path records what it observed and leaves the pair where it was, so no observation action exists.
+The pair those reports leave is read back through :func:`possibly_live` like any other.
 """
 
 from __future__ import annotations
@@ -37,21 +41,13 @@ _TERMINAL: frozenset[TaskLifecycle] = frozenset(
 )
 """Terminal lifecycles: nothing after them moves the task again."""
 
-_OBSERVABLE: frozenset[TaskLifecycle] = frozenset(
-    {TaskLifecycle.RUNNING, TaskLifecycle.WAITING, TaskLifecycle.PAUSING}
-)
-"""Where a running/waiting report is meaningful; ``pausing`` observes without being cancelled."""
-
 
 class LifecycleAction(StrEnum):
     """The actions that drive a mission task lifecycle transition."""
 
     START = "start"
-    RUNNING = "running"
-    WAITING = "waiting"
     PAUSE = "pause"
     STOP_CONFIRMED = "stop_confirmed"
-    STOP_UNCONFIRMED = "stop_unconfirmed"
     RESUME = "resume"
     REVOKE = "revoke"
     EXECUTION_COMPLETED = "execution_completed"
@@ -68,8 +64,6 @@ class LifecycleStep:
     lifecycle: TaskLifecycle
     execution: ExecutionCondition | None
     reason: str
-    accept_new_input: bool
-    retain_pending: bool
     release_locks: bool
     retire_routes: bool
 
@@ -118,8 +112,6 @@ def _step(
     reason: str,
     *,
     changed: bool,
-    accept_new_input: bool = False,
-    retain_pending: bool = False,
     release_locks: bool = False,
     retire_routes: bool = False,
 ) -> LifecycleStep:
@@ -130,8 +122,6 @@ def _step(
         lifecycle=lifecycle,
         execution=execution,
         reason=reason,
-        accept_new_input=accept_new_input,
-        retain_pending=retain_pending,
         release_locks=release_locks,
         retire_routes=retire_routes,
     )
@@ -147,8 +137,6 @@ def _refused(
         lifecycle=lifecycle,
         execution=execution,
         reason=reason,
-        accept_new_input=False,
-        retain_pending=False,
         release_locks=False,
         retire_routes=False,
     )
@@ -166,35 +154,6 @@ def _start(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> Li
         ExecutionCondition.STARTING,
         "start accepted",
         changed=True,
-        retain_pending=True,
-    )
-
-
-def _observe(
-    lifecycle: TaskLifecycle,
-    execution: ExecutionCondition | None,
-    action: LifecycleAction,
-) -> LifecycleStep:
-    """A running/waiting report from the current execution (L02)."""
-    if lifecycle not in _OBSERVABLE:
-        return _refused(lifecycle, execution, f"{action.value} not observable here")
-    observed = ExecutionCondition(action.value)
-    if lifecycle is TaskLifecycle.PAUSING:
-        # An observation never resurrects a running task nor cancels a committed pause.
-        return _step(
-            TaskLifecycle.PAUSING,
-            observed,
-            f"{action.value} observed while pausing",
-            changed=execution is not observed,
-            retain_pending=True,
-        )
-    return _step(
-        TaskLifecycle(observed.value),
-        observed,
-        f"{action.value} observed",
-        changed=True,
-        accept_new_input=True,
-        retain_pending=True,
     )
 
 
@@ -211,7 +170,6 @@ def _pause(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> Li
             None,
             "pause of a task that never started",
             changed=True,
-            retain_pending=True,
         )
     if execution_ended(execution):
         # Already confirmed dead: no need to pass through ``pausing``. The end this skips is
@@ -223,7 +181,6 @@ def _pause(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> Li
             execution,
             "pause after a proven end",
             changed=True,
-            retain_pending=True,
             release_locks=True,
         )
     return _step(
@@ -231,7 +188,6 @@ def _pause(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> Li
         execution,
         "pause committed",
         changed=True,
-        retain_pending=True,
     )
 
 
@@ -247,7 +203,6 @@ def _stop_confirmed(
             ExecutionCondition.STOPPED,
             "verified stop",
             changed=True,
-            retain_pending=True,
             release_locks=True,
         )
     if lifecycle is TaskLifecycle.PAUSED:
@@ -258,7 +213,6 @@ def _stop_confirmed(
             ExecutionCondition.STOPPED,
             "verified stop of a paused task",
             changed=moved,
-            retain_pending=True,
             release_locks=moved,
         )
     if lifecycle in (TaskLifecycle.RUNNING, TaskLifecycle.WAITING):
@@ -279,18 +233,6 @@ def _stop_confirmed(
     )
 
 
-def _stop_unconfirmed(
-    lifecycle: TaskLifecycle, execution: ExecutionCondition | None
-) -> LifecycleStep:
-    """A stop with no proof: the condition becomes ``unknown``, the lifecycle never moves (L04)."""
-    return _step(
-        lifecycle,
-        ExecutionCondition.UNKNOWN,
-        "stop unconfirmed",
-        changed=execution is not ExecutionCondition.UNKNOWN,
-    )
-
-
 def _resume(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> LifecycleStep:
     """An authorized resume; from ``paused`` it needs a confirmed stop (L01)."""
     if _is_terminal(lifecycle):
@@ -307,7 +249,6 @@ def _resume(lifecycle: TaskLifecycle, execution: ExecutionCondition | None) -> L
             ExecutionCondition.STARTING,
             "resume accepted",
             changed=True,
-            retain_pending=True,
         )
     if lifecycle in (TaskLifecycle.RUNNING, TaskLifecycle.WAITING):
         return _step(lifecycle, execution, "already running", changed=False)
@@ -354,7 +295,6 @@ def _execution_completed(
                 lifecycle is not TaskLifecycle.WAITING
                 or execution is not ExecutionCondition.STOPPED
             ),
-            retain_pending=True,
             # The step records the execution as ended, so the lock it held may go: waiting for
             # an acceptance nobody may ever send would block the resource forever.
             release_locks=True,
@@ -365,7 +305,6 @@ def _execution_completed(
             ExecutionCondition.STOPPED,
             "execution completed during pausing",
             changed=True,
-            retain_pending=True,
             release_locks=True,
         )
     return _refused(lifecycle, execution, "completion not accepted here")
@@ -419,16 +358,10 @@ def next_step(
     """The step ``action`` produces for this pair; a refusal echoes the pair unchanged."""
     if action is LifecycleAction.START:
         return _start(lifecycle, execution)
-    if action is LifecycleAction.RUNNING:
-        return _observe(lifecycle, execution, action)
-    if action is LifecycleAction.WAITING:
-        return _observe(lifecycle, execution, action)
     if action is LifecycleAction.PAUSE:
         return _pause(lifecycle, execution)
     if action is LifecycleAction.STOP_CONFIRMED:
         return _stop_confirmed(lifecycle, execution)
-    if action is LifecycleAction.STOP_UNCONFIRMED:
-        return _stop_unconfirmed(lifecycle, execution)
     if action is LifecycleAction.RESUME:
         return _resume(lifecycle, execution)
     if action is LifecycleAction.REVOKE:

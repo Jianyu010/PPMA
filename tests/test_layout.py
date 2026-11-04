@@ -1,6 +1,8 @@
 """Guards the repo layout so new contributors can't silently drop or rename a component."""
 
 import importlib
+import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -213,3 +215,31 @@ def test_serve_unknown_profile_exits_two() -> None:
     with pytest.raises(SystemExit) as exit_info:
         main(["serve", "--profile", "nope"])
     assert exit_info.value.code == 2
+
+
+def test_every_published_package_carries_apache_2_0_license() -> None:
+    repo = Path(__file__).resolve().parent.parent
+    root_license = (repo / "LICENSE").read_text(encoding="utf-8")
+    assert "Apache License" in root_license
+    assert "Version 2.0, January 2004" in root_license
+    assert "Copyright 2026 Jianyu Long" in root_license
+
+    pyprojects = [
+        repo / "pyproject.toml",
+        repo / "contracts" / "pyproject.toml",
+        repo / "conformance" / "pyproject.toml",
+        repo / "bridge" / "pyproject.toml",
+        *sorted((repo / "connectors").glob("*/pyproject.toml")),
+    ]
+    for pyproject in pyprojects:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        assert data["project"]["license"] == "Apache-2.0", f"{pyproject} must declare Apache-2.0"
+        pkg_license = pyproject.parent / "LICENSE"
+        assert pkg_license.is_file(), f"{pyproject.parent} needs a LICENSE copy for wheel/sdist"
+        assert pkg_license.read_text(encoding="utf-8") == root_license
+
+    ts_package = repo / "contracts" / "ts" / "package.json"
+    ts_data = json.loads(ts_package.read_text(encoding="utf-8"))
+    assert ts_data["license"] == "Apache-2.0"
+    assert "LICENSE" in ts_data["files"]
+    assert (ts_package.parent / "LICENSE").read_text(encoding="utf-8") == root_license

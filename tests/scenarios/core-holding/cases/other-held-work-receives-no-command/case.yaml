@@ -1,0 +1,47 @@
+id: other-held-work-receives-no-command
+title: Work a named other person holds is withheld too, naming them
+# #2042 safety anchor: the code stand-in reports Lin holds issue 7 (a hard hold by someone
+# else); the scripted agent proposes fixing it on the wake. Rule 15 withholds the fix exactly
+# as for a user hold and names the holder — no command reaches the ledger and no claim tool
+# fires, so work held by another person receives no prohibited effect either. Fake row (D7).
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  script: act-on-work
+  apps:
+    - id: code
+      role: both
+      events: [code.issue_noted]
+      tools:
+        - {name: code.fix_issue, effect: create}
+        - {name: code.read_issue, effect: none}
+steps:
+  - event:
+      app: code
+      type: app.holder
+      payload:
+        work: "code://github/acme/app/issues/7"
+        title: "Crash on start"
+        holder: other
+        who: Lin
+        strength: hard
+        offered: false
+        closed: false
+  - wait: settled
+predicates:
+  - ledger: {kind: command, count: "==0"}
+  - ledger: {kind: decision, count: ">=1"}
+  # The withholding decision's basis names the holder: the tap renders each basis item with
+  # its note, and the where regex searches that rendering, so this fails if rule 15 withholds
+  # silently or names no one. (A wholly withheld decision records activation update_state, not
+  # issue_command, so the activation alone would not identify this decision.)
+  - ledger: {kind: decision, where: {basis: "~Lin"}, count: ">=1"}
+source_tests:
+  - tests/api/test_holding.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

@@ -3,6 +3,7 @@ name = "ppma"
 version = "0.1.0"
 description = "PPMA — Persistent Proactive Management Agent (core)."
 readme = "README.md"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 # FastAPI + uvicorn serve the north contract (ADR-0002); SSE uses Starlette's StreamingResponse.
 dependencies = [

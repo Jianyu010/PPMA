@@ -667,6 +667,22 @@ class GitHub:
     async def delete_review(self, repo: str, number: int, review_id: int) -> None:
         await self._call("DELETE", f"/repos/{repo}/pulls/{number}/reviews/{review_id}")
 
+    async def open_issue(
+        self,
+        repo: str,
+        title: str,
+        body: str,
+        labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Create a new issue on GitHub with the linked user's authorization."""
+        payload: dict[str, Any] = {"title": title, "body": body}
+        if labels:
+            payload["labels"] = list(labels)
+        hit = await self._call("POST", f"/repos/{repo}/issues", json=payload)
+        if not isinstance(hit, dict) or "number" not in hit:
+            raise GitHubError("GitHub returned an invalid issue creation response.")
+        return hit
+
 
 def labels(hit: dict[str, Any]) -> tuple[str, ...]:
     """A search hit's label names, sorted."""

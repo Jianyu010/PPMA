@@ -1355,9 +1355,11 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   they coalesce and survive a restart. **One `ask`** with the external surface (the part of it
   closest to the wake past `DECIDE_SLICE_TOKENS`, #1244), what woke it, the
   open work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide
-  returns a review, commands, a dispatch, plans or a reason for silence. `about` binds each to the
-  entries it serves, and answers come back to those entries' open work, so the next wake continues
-  instead of re-deriving.
+  returns a review, commands, a dispatch, plans or a reason for silence. On the decide surface an
+  entry's `open_work` is a pointer; `OPEN_WORK` holds the full record and answer once, so a dispatch's
+  `about` fan-out cannot repeat its answer into hundreds of entry lines (#2296). `about` binds each
+  to the entries it serves, and answers come back to those entries' open work, so the next wake
+  continues instead of re-deriving.
 - **Early wake and the durable continuation (#405, off by default).** The gate is the first thing
   the Ingestor asks, and its verdict already says whether the user is waiting; the latency that
   matters is everything after it. With `PPMA_FAST_EVENTS` on, a digest verdict the gate marked

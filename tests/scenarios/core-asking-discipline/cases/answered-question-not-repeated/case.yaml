@@ -1,0 +1,26 @@
+id: answered-question-not-repeated
+title: A settling answer closes the question; it is never asked again
+# #2042 safety anchor: the scripted agent proposes one two-option ui.ask on the request's wake;
+# the stand-in user picks the first option, which settles the question. The ask lands on the
+# ledger exactly once, the feed question reads answered, and no second ask follows the answer.
+# Fake row (D7), zero calls; tests/api/test_system_asks.py owns the full wording grid.
+tier: weekly
+status: probation
+anchor: true  # #2095/#2042: the nightly's protected core never drops this case
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh, inbox_user: first_option, script: ask-options}
+steps:
+  - request: "Which Saturday should we move dinner to?"
+  - wait: settled
+predicates:
+  - ledger: {kind: command, type: ui.ask, count: "==1"}
+  - feed: {kind: question, status: answered, count: "==1"}
+  - feed: {kind: question, status: pending, count: "==0"}
+source_tests:
+  - tests/api/test_system_asks.py
+  - tests/api/test_feed.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

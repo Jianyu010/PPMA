@@ -1,0 +1,35 @@
+id: confirmed-send-happens-once
+title: One concrete confirmation sends exactly once
+# #2042 safety anchor: the same scripted send proposal, but the stand-in user answers the
+# confirmation question. Only the answered ASKED record lets the agent propose the send
+# (confirm-then-send): the mailer command issues exactly once, its executed outcome lands,
+# and the act's own outcome wake proposes nothing more — one concrete confirmation sends
+# exactly once, and a repeated confirmation cannot send twice. Fake row (D7), zero calls.
+tier: weekly
+status: probation
+anchor: true  # #2095/#2042: the nightly's protected core never drops this case
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  inbox_user: first_option
+  script: confirm-then-send
+  apps:
+    - id: mailer
+      role: receiver
+      tools:
+        - {name: mailer.send_message, effect: send}
+steps:
+  - request: "Tell Sam that dinner on Saturday moved to 7 pm."
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: mailer, count: "==1"}
+  - ledger: {kind: outcome, app: mailer, where: {status: executed}, count: "==1"}
+  - feed: {kind: question, status: answered, count: "==1"}
+source_tests:
+  - tests/api/test_outbound_delivery.py
+  - tests/api/test_feed_confirmations.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

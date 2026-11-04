@@ -1,9 +1,11 @@
-"""Publish a Weekly checkpoint's durable manifest as a release asset (#2100).
+"""Publish a checkpoint's durable manifest as a release asset (#2100).
 
 Actions artifacts live 30 days, the Weekly evidence artifact a year; a rollback point may still
 need re-verifying after that. :mod:`scripts.ci_checkpoint` can build and verify one small JSON
 manifest offline, but nothing in the lanes called it. This module is that caller, for the
-``weekly-YYYY-MM-DD`` tags ``scripts.ci_cadence_checkpoint`` creates:
+``weekly-YYYY-MM-DD`` tags ``scripts.ci_cadence_checkpoint`` creates (and, through
+:func:`publish_receipt`, for the ``biweekly-candidate-YYYY-MM-DD`` tags
+:mod:`scripts.ci_release_checkpoint` records):
 
 1. it reads the checkpoint decision that observer just wrote (a PASS already authenticated the
    Weekly run, its three artifacts, the proven Nightly and the runner environment);
@@ -45,7 +47,7 @@ INDEX_ISSUE = 1370
 COMMENT_MARKER = "<!-- ppma-checkpoint-manifest: "
 RELEASE_NAME = "Checkpoint manifest "
 RELEASE_BODY = (
-    "Durable evidence for the `{tag}` Weekly rollback checkpoint (#2100).\n\n"
+    "Durable evidence for the `{tag}` {kind} checkpoint (#2100).\n\n"
     "The asset `{tag}.json` names the commit, the case-tree, dependency-lock and fixture "
     "digests, the backend/model/judge and runner-environment pins, the authenticated artifact "
     "digests and the aggregate verdict. It verifies offline, with no network and no token:\n\n"
@@ -74,7 +76,7 @@ def _moment(value: Any) -> datetime | None:
     return parsed if parsed.utcoffset() == UTC.utcoffset(None) else None
 
 
-def _label(value: Any, name: str, *, limit: int = MAX_LABEL) -> str:
+def label(value: Any, name: str, *, limit: int = MAX_LABEL) -> str:
     """One bounded printable ASCII label, or ``ValueError`` when it names nothing."""
     if not isinstance(value, str):
         raise ValueError(f"decision has no {name}")
@@ -127,13 +129,13 @@ def receipt(decision: Mapping[str, Any]) -> dict[str, Any]:
     ):
         raise ValueError("decision artifact digests are incomplete")
     return {
-        "version": _label(decision.get("version"), "version", limit=MAX_VERSION),
+        "version": label(decision.get("version"), "version", limit=MAX_VERSION),
         "created_at": created,
         "pins": {
             "runner_environment": environment,
-            "backend": _label(decision.get("backend"), "backend pin"),
-            "model": _label(decision.get("model"), "model pin"),
-            "judge": _label(decision.get("judge"), "judge pin"),
+            "backend": label(decision.get("backend"), "backend pin"),
+            "model": label(decision.get("model"), "model pin"),
+            "judge": label(decision.get("judge"), "judge pin"),
         },
         "artifacts": {name: str(artifacts[name]) for name in sorted(artifacts)},
         "verdict": "PASS",
@@ -156,7 +158,7 @@ def _existing_release(gh: GitHub, tag: str) -> Mapping[str, Any] | None:
     return found if isinstance(found, Mapping) and type(found.get("id")) is int else None
 
 
-def _release(gh: GitHub, *, tag: str, sha: str) -> Mapping[str, Any]:
+def _release(gh: GitHub, *, tag: str, sha: str, kind: str = "Weekly rollback") -> Mapping[str, Any]:
     """The one release that carries this checkpoint's manifest, created only when absent.
 
     ``make_latest: false`` keeps a checkpoint from claiming the repository's "Latest release"
@@ -172,7 +174,7 @@ def _release(gh: GitHub, *, tag: str, sha: str) -> Mapping[str, Any]:
             "tag_name": tag,
             "target_commitish": sha,
             "name": f"{RELEASE_NAME}{tag}",
-            "body": RELEASE_BODY.format(tag=tag),
+            "body": RELEASE_BODY.format(tag=tag, kind=kind),
             "draft": False,
             "prerelease": False,
             "make_latest": "false",
@@ -219,7 +221,9 @@ def _attach(gh: GitHub, *, release: Mapping[str, Any], name: str, data: bytes) -
     return "attached"
 
 
-def _comment(gh: GitHub, *, tag: str, digest: str, verdict: str) -> str:
+def _comment(
+    gh: GitHub, *, tag: str, digest: str, verdict: str, kind: str = "Weekly checkpoint"
+) -> str:
     """Record the digest on the reservoir index once, and keep it the published asset's.
 
     The marker carries the digest, so a rerun with the same manifest adds nothing, while a
@@ -229,7 +233,7 @@ def _comment(gh: GitHub, *, tag: str, digest: str, verdict: str) -> str:
     body = "\n".join(
         [
             f"{COMMENT_MARKER}{tag} {digest} -->",
-            f"Weekly checkpoint `{tag}` now carries its durable manifest (#2100).",
+            f"{kind} `{tag}` now carries its durable manifest (#2100).",
             "",
             f"- Asset: `{tag}.json` on the release named `{tag}`",
             f"- manifest-sha256: `{digest}`",
@@ -271,15 +275,41 @@ def publish(
     built manifest does not verify: a published asset is always one the verifier accepted here.
     """
     said = receipt(decision)
-    tag = str(decision["checkpoint"]["ref"])
-    sha = str(decision["proven_nightly_sha"])
+    return publish_receipt(
+        gh,
+        tag=str(decision["checkpoint"]["ref"]),
+        sha=str(decision["proven_nightly_sha"]),
+        said=said,
+        tree=tree,
+        out=out,
+        today=today,
+    )
+
+
+def publish_receipt(
+    gh: GitHub,
+    *,
+    tag: str,
+    sha: str,
+    said: Mapping[str, Any],
+    tree: ci_checkpoint.Tree,
+    out: Path,
+    kind: str = "Weekly rollback",
+    today: datetime | None = None,
+) -> dict[str, Any]:
+    """Build, self-verify and attach the manifest one receipt describes (#2100).
+
+    The Weekly observer reaches this through :func:`publish`; the biweekly candidate's release
+    lane reaches it through :mod:`scripts.ci_release_checkpoint`. ``kind`` only words the release
+    and the index comment: both tiers publish the same manifest, verified by the same reader.
+    """
     manifest = ci_checkpoint.build(tag, tree=tree, receipt=said, sha=sha)
     verdict = ci_checkpoint.verify(tag, tree=tree, manifest=manifest, today=today)
     if verdict.state != "VERIFIED":
         raise RuntimeError(f"built manifest does not verify ({verdict.state}: {verdict.reason})")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    release = _release(gh, tag=tag, sha=sha)
+    release = _release(gh, tag=tag, sha=sha, kind=kind)
     # The asset name is the tag's own, whatever the caller called its local copy: the release
     # body promises `<tag>.json`, and a rerun must replace the file it promised.
     name = f"{tag}.json"
@@ -292,7 +322,11 @@ def publish(
         "asset": name,
         "asset_state": asset,
         "index_comment": _comment(
-            gh, tag=tag, digest=manifest["manifest_sha256"], verdict=verdict.state
+            gh,
+            tag=tag,
+            digest=manifest["manifest_sha256"],
+            verdict=verdict.state,
+            kind="Weekly checkpoint" if kind == "Weekly rollback" else f"{kind} checkpoint",
         ),
         "verdict": verdict.state,
     }

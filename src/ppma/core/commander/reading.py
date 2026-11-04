@@ -34,7 +34,7 @@ read as "the space holds nothing else". A menu line is a hint: it is never evide
 the entry, and ``ReadCoverage`` counts only what the details block renders (handoff §6.1, A09).
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -50,7 +50,7 @@ from ppma.core.flow.labels import (
     permitted,
     withheld_of,
 )
-from ppma.core.retrieval.lookup import lookup_entries
+from ppma.core.retrieval.lookup import lookup_entries, render_digests
 from ppma.core.retrieval.search import search_entries
 from ppma.core.retrieval.types import (
     MENU_FORMAT,
@@ -172,7 +172,6 @@ def reading(space_view: SpaceView, woke_by: WokeBy, *, now: datetime) -> Reading
         visible,
         details=bundle.entries,
         listed=listed,
-        digests=bundle.render_digests,
         labeller=space_view.labeller,
     )
 
@@ -235,7 +234,7 @@ def _expand(
         # A must entry is counted, never dropped, even when it alone is over the budget (A06).
         chosen.append(entry_id)
         cost += price
-    return lookup_entries(chosen, view)
+    return lookup_entries(chosen, view, work_answers=False)
 
 
 def _candidates(
@@ -280,7 +279,7 @@ def _price(entry: Entry, open_work: Sequence[OpenWorkItem]) -> int:
     an entry to pay for them. The estimate rounds up per line, which is conservative: a reading
     prices itself, and it never spends the difference on an entry the wake did not need.
     """
-    return estimate_tokens(entry_line(entry, open_work)) + 1
+    return estimate_tokens(entry_line(entry, open_work, work_answers=False)) + 1
 
 
 def _priority(
@@ -344,7 +343,6 @@ def _compose(
     *,
     details: Sequence[Entry],
     listed: Sequence[Entry],
-    digests: Mapping[str, str],
     labeller: Labeller,
 ) -> Reading:
     """The reading: the two blocks, its stamp, and the reduction that re-renders both.
@@ -377,7 +375,7 @@ def _compose(
         kept_details = [entry for entry in details if entry.entry_id in kept]
         kept_listed = [entry for entry in listed if entry.entry_id in kept]
         kept_visible = [entry for entry in visible if by_entry[entry.entry_id] <= allowed]
-        blocks, coverage = _blocks(view, kept_visible, kept_details, kept_listed, digests=digests)
+        blocks, coverage = _blocks(view, kept_visible, kept_details, kept_listed)
         return (
             Reading(
                 blocks=blocks,
@@ -389,7 +387,7 @@ def _compose(
             withheld_of(sorted(shown), by_entry, kept),
         )
 
-    blocks, coverage = _blocks(view, visible, details, listed, digests=digests)
+    blocks, coverage = _blocks(view, visible, details, listed)
     return Reading(blocks, labels, coverage, render, shown=shown)
 
 
@@ -398,8 +396,6 @@ def _blocks(
     visible: Sequence[Entry],
     details: Sequence[Entry],
     listed: Sequence[Entry],
-    *,
-    digests: Mapping[str, str],
 ) -> tuple[tuple[ContextBlock, ...], ReadCoverage]:
     """The two blocks and what they actually put in front of the model (handoff §6.1).
 
@@ -419,6 +415,6 @@ def _blocks(
             format_version=MENU_FORMAT,
             menu_versions={entry.entry_id: entry_version(entry) for entry in listed},
             full_versions={entry.entry_id: entry_version(entry) for entry in details},
-            full_render_digests={entry.entry_id: digests[entry.entry_id] for entry in details},
+            full_render_digests=render_digests(details, view, work_answers=False),
         ),
     )

@@ -162,12 +162,13 @@ def _failure(
     at: datetime,
     *,
     result: DispatchResult | None = None,
+    evidence: tuple[str, ...] = (),
 ) -> DispatchResult:
     return DispatchResult(
         dispatch_id=dispatch_id,
         outcome=outcome,
         report=result.report if result else "",
-        evidence=result.evidence if result else (),
+        evidence=(*result.evidence, *evidence) if result else evidence,
         artifacts=(),
         log=f"{log}\n{result.log}" if result and result.log else log,
         proposed_delta=None,
@@ -262,7 +263,11 @@ async def run_dispatch(
     """Run ``envelope`` on ``harness`` under its budget and return a staged ``DispatchResult``.
 
     A non-positive budget (wall clock or deadline) and an ``asyncio.TimeoutError`` both yield a
-    ``TIMED_OUT`` proposal. A COMPLETED result whose usage exceeds the cost or token budget yields
+    ``TIMED_OUT`` proposal; one the engine observed progress for carries that observation as
+    evidence (#2240). A timed-out proposal stages no artifact and offers no proposed change, so
+    unfinished work never reads as a result: the raised path has no report at all, while a harness
+    that reported its own timeout keeps its report and evidence as diagnosis. A COMPLETED result
+    whose usage exceeds the cost or token budget yields
     a ``BUDGET_EXCEEDED`` proposal. A harness exception, a result whose ``dispatch_id`` does not
     match the envelope, an artifact whose path escapes the workspace, or an artifact path that
     cannot be resolved (a symlink loop or an ``OSError``) yield a ``FAILED`` proposal.
@@ -305,6 +310,10 @@ async def run_dispatch(
             DispatchOutcome.TIMED_OUT,
             "dispatch exceeded its wall-clock or deadline budget; " + progress.diagnostic(),
             clock(),
+            # #2240: what the attempt observed reaches the Core as evidence it reviews, not only
+            # as a log line. It stays a TIMED_OUT proposal with no report, so nothing unfinished
+            # is presented as a result; an engine that reported no observation says nothing.
+            evidence=(_observed_evidence(progress),) if progress.observed() else (),
         )
     except Exception as exc:
         return _failure(
@@ -363,6 +372,21 @@ async def run_dispatch(
             "artifact path escapes the dispatch workspace",
             clock(),
             result=result,
+        )
+    if result.outcome is DispatchOutcome.TIMED_OUT:
+        # #2240: the structured evidence the raised timeout carries, beside whatever the harness
+        # itself reported — and no effect from a run that never finished: it stages no artifact
+        # and offers no proposed change, as ``BUDGET_EXCEEDED`` clears them, while its report,
+        # evidence and log stay as diagnosis (review F1). Its artifacts are cleared only after
+        # the containment check read them, so an escaping path is still the FAILED proposal it
+        # was rather than a TIMED_OUT whose guard never ran (review F2).
+        result = replace(
+            result,
+            artifacts=(),
+            proposed_delta=None,
+            evidence=(*result.evidence, _observed_evidence(progress))
+            if progress.observed()
+            else result.evidence,
         )
     if result.outcome is DispatchOutcome.COMPLETED:
         violation = _budget_violation(envelope, result)

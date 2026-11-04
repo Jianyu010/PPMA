@@ -229,7 +229,13 @@ async def _wake_after_departure(
     general = [_general_entry().model_copy(update={"entry_id": f"g{n}"}) for n in range(1, 13)]
     if carried:
         layouts.render(
-            SPACE, SURFACE_EXTERNAL, (health, *general), {}, clock(), task=prompts.DECIDE_TASK
+            SPACE,
+            SURFACE_EXTERNAL,
+            (health, *general),
+            {},
+            clock(),
+            task=prompts.DECIDE_TASK,
+            work_answers=False,
         )
     gone = health.model_copy(update={"lifecycle": Lifecycle(state="retired", reason="settled")})
     await seed(state, SPACE, [entry_delta(gone), *(entry_delta(item) for item in general)])

@@ -20,6 +20,7 @@ from datetime import timedelta
 from typing import Any
 from urllib.parse import unquote
 
+from ppma.core.asking import Cost
 from ppma.core.commander.plan_timers import timer_record
 from ppma.core.commit import emitted_id
 from ppma.core.core import Handled
@@ -226,7 +227,11 @@ class Imports:
             return decision(
                 decision_id,
                 rationale=f"import session {payload.import_id} opened ({payload.source})",
-                basis=(BasisRef("event", message.id), BasisRef("import", payload.import_id)),
+                basis=(
+                    BasisRef("event", message.id),
+                    BasisRef("import", payload.import_id),
+                    Cost().basis(),
+                ),
                 deltas=deltas,
                 expected_version=version,
             )
@@ -627,8 +632,12 @@ class Imports:
         chosen = decision_id or self._ids()
 
         async def build(version: int) -> ActivationDecision:
+            # Bookkeeping decisions (session open/late/resume/finish) ask no model; the zero
+            # cost says so, so provenance_complete sees a cost ref on every moved decision
+            # (#2309).
+            refs = basis if any(item.kind == "cost" for item in basis) else (*basis, Cost().basis())
             return decision(
-                chosen, rationale=rationale, basis=basis, deltas=deltas, expected_version=version
+                chosen, rationale=rationale, basis=refs, deltas=deltas, expected_version=version
             )
 
         return await self._commit.apply(
