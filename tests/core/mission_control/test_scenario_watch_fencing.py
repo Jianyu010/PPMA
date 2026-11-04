@@ -130,6 +130,8 @@ def test_watch_control_refuses_stale_authority_and_accepts_one_fenced_extend() -
                 ),
             )
         refusals["owner"] = "watch owner" in str(caught.value)
+        outbox_after_owner_refusal = await harness.state.list(SPACE, prefix="mission_outbox/")
+        assert not outbox_after_owner_refusal, "the retired-owner refusal planned nothing"
 
         # A fresh task with an active owner accepts exactly one fenced extend.
         accepted = Harness()
@@ -181,7 +183,7 @@ def test_watch_control_refuses_stale_authority_and_accepts_one_fenced_extend() -
             stale_revision_refused=refusals["revision"],
             stale_epoch_refused=refusals["epoch"],
             retired_owner_refused=refusals["owner"],
-            refused_outbox_writes=len(outbox_after_refusals),
+            refused_outbox_writes=len(outbox_after_owner_refusal),
             fenced_extend_committed=extend_review_at == requested,
             fenced_extend_review_at=extend_review_at,
         )

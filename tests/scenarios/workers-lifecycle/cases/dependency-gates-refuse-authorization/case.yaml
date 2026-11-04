@@ -33,6 +33,9 @@ predicates:
     path: forged_scheme_unavailable
     value: true
 - missions:
+    path: held_prerequisite_recorded
+    value: true
+- missions:
     path: blocked_wake_count
     value: 0
 - missions:

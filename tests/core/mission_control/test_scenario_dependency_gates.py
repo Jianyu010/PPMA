@@ -37,6 +37,7 @@ def test_dependency_gates_refuse_authorization_until_every_reference_is_satisfie
         evidence = _Evidence(
             {
                 "ledger:1": dependencies.RefEvidence(found=True, failed=True),
+                "ledger:9": dependencies.RefEvidence(found=True, held=True),
                 "entry:e1": dependencies.RefEvidence(
                     found=True, resolved=True, ingested=True, review_visible=True, same_space=False
                 ),
@@ -74,6 +75,12 @@ def test_dependency_gates_refuse_authorization_until_every_reference_is_satisfie
         assert cross_receipt["receipt"]["status"] == SubmitStatus.RECORDED.value
         assert cross["dependencies"][0]["state"] == DependencyState.UNAVAILABLE.value
 
+        held_receipt = await submit("held", ("ledger:9",))
+        held = await harness.stored(keys.decision_request_key("held"))
+        assert held_receipt["receipt"]["status"] == SubmitStatus.RECORDED.value
+        assert held["status"] == DecisionStatus.RECORDED.value
+        assert held["dependencies"][0]["state"] == DependencyState.PENDING.value
+
         pending_receipt = await submit("pending", ("decision:d1",))
         pending = await harness.stored(keys.decision_request_key("pending"))
         assert pending_receipt["receipt"]["status"] == SubmitStatus.RECORDED.value
@@ -105,6 +112,8 @@ def test_dependency_gates_refuse_authorization_until_every_reference_is_satisfie
             pending_decision_recorded=pending["status"] == DecisionStatus.RECORDED.value,
             forged_scheme_unavailable=forged["dependencies"][0]["state"]
             == DependencyState.UNAVAILABLE.value,
+            held_prerequisite_recorded=held["status"] == DecisionStatus.RECORDED.value
+            and held["dependencies"][0]["state"] == DependencyState.PENDING.value,
             blocked_wake_count=0,
             satisfied_ready=satisfied["status"] == DecisionStatus.READY.value,
             satisfied_wake_committed=len(wakes) == 1,

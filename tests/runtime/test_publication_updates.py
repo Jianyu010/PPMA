@@ -152,6 +152,9 @@ def _git_cli(cwd: Path, *args: str) -> str:
     env = {
         "PATH": os.environ.get("PATH", ""),
         "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
         "GIT_AUTHOR_NAME": "PPMA scenario",
         "GIT_AUTHOR_EMAIL": "scenario@ppma.invalid",
         "GIT_COMMITTER_NAME": "PPMA scenario",
@@ -192,6 +195,9 @@ def _local_git(
         argv = [str(remote) if arg == _ORIGIN else arg for arg in args]
         child = dict(env)
         child.setdefault("PATH", os.environ.get("PATH", ""))
+        child.setdefault("GIT_CONFIG_NOSYSTEM", "1")
+        child.setdefault("GIT_CONFIG_GLOBAL", os.devnull)
+        child.setdefault("GIT_CONFIG_SYSTEM", os.devnull)
         if "HOME" in os.environ:
             child.setdefault("HOME", os.environ["HOME"])
         proc = subprocess.run(
@@ -272,8 +278,9 @@ async def test_scenario_repair_binds_the_current_head_and_refuses_competing_head
 
     async def deliver_denied(api: UpdateApi, **overrides: Any) -> None:
         nonlocal refused
+        calls: list[list[str]] = []
         receipt = await GitHubPullRequestTarget(
-            token=lambda: _TOKEN, run_git=_local_git(remote, []), api=api
+            token=lambda: _TOKEN, run_git=_local_git(remote, calls), api=api
         ).deliver(
             _request(
                 base=repaired_head,
@@ -283,6 +290,9 @@ async def test_scenario_repair_binds_the_current_head_and_refuses_competing_head
             )
         )
         assert not receipt.ok, receipt.message
+        assert not any(
+            arg == "push" or arg in ("-f", "--force") for args in calls for arg in args
+        ), "a denial pushed (or forced) before the refusal"
         refused += 1
 
     # A competing PR head: the API names a different head than the recorded one.
