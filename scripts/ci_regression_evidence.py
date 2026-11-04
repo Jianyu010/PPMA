@@ -271,6 +271,7 @@ def authenticated_report(
             "sources": sources,
             "source_count": len(sources),
             "retention": "Actions artifacts may expire; absent evidence is BLOCKED",
+            "best_verified": report.get("best_verified"),
         }
         return report
 
@@ -291,6 +292,18 @@ def _provenance_markdown(report: dict[str, Any]) -> str:
             f"`{source['sha']}` | `{source['artifact_sha256']}` | "
             f"{source['case_finished_at'] or 'not eligible'} | "
             f"{rank if rank is not None else '—'} | {source['role']} |"
+        )
+    if report.get("best_verified"):
+        bv = report["best_verified"]
+        lines.extend(
+            [
+                "",
+                "### Best-verified reference assurance",
+                "",
+                f"- State: `{bv.get('state')}`",
+                f"- Eligible cohorts: `{bv.get('cohort_count')}`",
+                f"- Revision: `{bv.get('revision', 1)}`",
+            ]
         )
     return "\n".join(lines) + "\n"
 

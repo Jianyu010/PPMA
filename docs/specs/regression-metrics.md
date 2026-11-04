@@ -166,7 +166,8 @@ python scripts/ci_regression_metrics.py compare --history exported-metrics \
 python scripts/ci_regression_metrics.py reset --history exported-metrics \
   --run candidate/run.json --expected-sha FULL_40_CHARACTER_SHA \
   --case core-confidence/respond-once --actor maintainer \
-  --reason "runner image and cost model recalibrated"
+  --reason "runner image and cost model recalibrated" \
+  --old-bound 105.0 --new-bound 210.0 --changed-scope "runner-recalibration"
 ```
 
 The eight standard identity dimensions are case ID/hash, platform, backend, agent, model and
@@ -192,7 +193,8 @@ warns**, because it can mean a truncated answer. Improved latency/accuracy do no
 
 A metric is not judged by a bar it cannot clear. A latency metric whose historical MAD exceeds
 5% of its median is compared against a threshold tuned from that variance — three median absolute
-deviations, never below 5% — and the report records it as `threshold_percent`. A resource counter
+deviations, never below 5% and capped at 100% so the persisted tolerance stays within the
+reference validators' `0 ≤ tolerance ≤ 1` — and the report records it as `threshold_percent`. A resource counter
 is compared against a limit calibrated from its own baseline, `median + 3 × MAD`, recorded as
 `limit`; exceeding either is `WARN`, and `>20%` past the tuned bar is `CRITICAL`. Both are
 derived from the five green runs themselves, so a new baseline recalibrates them. All statuses
@@ -450,3 +452,52 @@ are in `tests/ci/test_ci_regression_promotion.py`. This is a fail-closed
 consumer rule, **not** proof of a real #2052 ledger, #2053 baseline, #2061
 benchmark or #1288 physical E2E. `promotion_authorized` stays false and
 Nightly/Weekly, Gate Queue, #1557 soak and release tags are unchanged.
+
+## Best-verified historical acceptance baselines (2026-11-03, #2053)
+
+`scripts/ci_regression_metrics.py` enforces non-drifting, best-verified historical acceptance
+references per standard §4.1 and ADR-0021 Amendment 20:
+
+1. **Diagnostic trend vs. acceptance reference**: The recent-five-run median is preserved strictly
+   as a diagnostic trend (`baseline.spread`). It is never used as the acceptance reference.
+   Acceptance decisions compare candidate cohorts against the `best_verified` reference. The
+   Markdown reports render the acceptance reference as the baseline the signed Δ/Δ% are computed
+   against, with the rolling five-run median alongside as the diagnostic trend. When an inherited
+   envelope applies, escalation to `CRITICAL` is measured from the tighter of the metric's own
+   calibrated limit and that envelope — never from the looser envelope alone.
+2. **Bootstrap and confirmation (5+1 cohorts)**: A baseline bootstraps from five distinct green,
+   comparable three-repeat cohorts (`PROVISIONAL`). A sixth independent green cohort confirms the
+   quality and establishes the predeclared variability band (`CONFIRMED`).
+3. **Conservative pair reduction**: When confirming the initial bootstrap or any later improvement,
+   the reference takes the conservative value of the pair:
+   - For lower-is-better metrics (`input_tokens`, `output_tokens`, `model_calls`, `wall_seconds`,
+     `cost_usd`, `peak_rss_bytes`): `max(cohort_a, cohort_b)`.
+   - For higher-is-better metrics (`accuracy_score`): `min(cohort_a, cohort_b)`.
+4. **Independent improvement confirmation**: A later run showing improvement over the confirmed
+   reference is held provisional. Only an independent subsequent three-repeat cohort confirming the
+   gain updates the reference. Single-run lucky low outliers are rejected and cannot ratify a best.
+5. **Monotonic update in improving direction**: The reference updates strictly in the improving
+   direction (lower for tokens/latency/cost/rss, higher for accuracy). Fluctuations and accepted
+   worse observations within tolerance never relax the reference. E.g., reference 100 with 5%
+   tolerance accepts candidates 104 and 105, but 109 fails regardless of intervening history.
+6. **Pinned noise calibration**: Measured noise calibration (MAD) is pinned upon confirmation;
+   noise bands are never widened from subsequent regression observations.
+7. **Strata, bridges, and inherited performance envelopes**: Changes in case, model, hardware,
+   platform, backend, cost table, judge rubric, or measurement source create separate strata with
+   distinct keys. Moving across strata requires a paired bridge (`register_bridge`) on the retained
+   workload. Successive bridges carry forward inherited performance envelopes across changes,
+   preventing cumulative creep from repeated transitions (e.g. 100 → 104 → 108 or 100 → 200).
+   Any regressing or incomparable bridge without explicit owner approval (`approved_by`, `reason`,
+   quantified `old_bound`, `replacement_bound`, `changed_scope`, `retained_history`) is `BLOCKED`.
+   Bridges normally span commits: the CLI `bridge` action validates `--from-run` against
+   `--from-expected-sha` (falling back to `--expected-sha` only when the prior stratum's evidence
+   belongs to the same commit).
+8. **Owner-approved reset audit**: Explicit maintainer resets record quantified `old_bound`,
+   `new_bound`, and `changed_scope` in tamper-evident reset markers, ensuring an append-only,
+   auditable lineage.
+9. **Zero and signed metric bounds**: Zero reference values use calibrated absolute allowances
+   (`zero_allowance`). Signed metrics such as RSS growth (`rss_growth_bytes`) enforce explicit
+   absolute growth limits (`growth_limit`). Uncalibrated zero/signed comparisons fail closed.
+10. **Cadence consumer integration**: `export_confirmed_reference` exports the confirmed reference
+    dictionary for consumption by `assess_complete_cadence` (#2054). All operations fail closed
+    on missing, incomplete, or unconfirmed historical evidence.
