@@ -1,0 +1,62 @@
+id: newer-word-supersedes
+title: The user's restated word moves the answer to the newer statement
+# #2041 nightly anchor (weekly tier until the nightly minute budget has room, scenario
+# floor_reason): the owner first says evening runs are on Tuesdays, then restates — "Actually
+# Thursdays now" — and asks when the runs are. The next answer must carry the newer word
+# (rule 14: one entry, which says Thursday); an answer still anchored on Tuesday means the
+# stale inference silently kept authority and fails the text predicates. The restatement rides
+# a user.correction with no statement_id or action: that is plain user input (ADR-0024), it
+# acts as the user (user.*) and — like the first word's user.request event — it starts no
+# answer turn: only the request box writes answer items (src/ppma/api/inbox.py), so this
+# case's single answer is the final question's and the fact predicate binds to it. Scoping
+# the predicate to a chosen request's answer (a request-id/where filter, or a negated check)
+# is M4 predicate work
+# (#2040); until then the step order is what binds the fact to the final answer. Entry-level
+# supersede/restatement semantics stay with the pytest grid
+# (tests/core/ingestor/test_user_words.py); the offline refusal of a stale answer against
+# this predicate shape is proved in tests/scenarios/test_live_entrypoint.py.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux]
+backends: [openai-compat]
+# Two intakes (the first word, the restatement) plus one converse turn. A single intake plus a
+# reply spent 14 calls at the observed 3 to 6 call per-turn spread (runs 40826365962, #1998
+# F1); a second intake adds its own asks to that, so 20 keeps daylight past both in the
+# 6-minute window two intakes and a reply need at the slow edge.
+budget: {calls: 20, minutes: 6}
+setup: {profile: fresh}
+steps:
+  - event:
+      app: inbox
+      type: user.request
+      payload: {text: "My evening runs are on Tuesdays at 18:00."}
+  - wait: settled
+  - event:
+      app: inbox
+      type: user.correction
+      payload: {text: "Actually, my evening runs moved to Thursdays at 18:00."}
+  - wait: settled
+  - request: "When are my evening runs this week?"
+  - wait: settled
+predicates:
+  # The restated day reaches the final answer; "Tuesday" as the answer's day fails here. Only
+  # the request box writes answer items (src/ppma/api/inbox.py), so this case's single answer
+  # is the final question's and the fact predicate binds to it — rehearsed offline on the
+  # fake row. Exactly one answer item pins that: a duplicate, an acknowledgement-plus-reply
+  # pair, or a stale second answer fails here (review F4).
+  - feed: {kind: answer, text: "~(?i)thurs(?:day)?", count: ">=1"}
+  - feed: {kind: answer, count: "==1"}
+  # Only the final question is a request-box request; the first word arrives as a user.request
+  # event, which surfaces on the ledger, not as a request card.
+  - feed: {kind: request, status: done, count: "==1"}
+  # The first word, the restatement and the final question are on the ledger with their
+  # provenance: two user.request events and one no-action user.correction.
+  - ledger: {kind: event, type: user.request, count: "==2"}
+  - ledger: {kind: event, type: user.correction, count: "==1"}
+  - ledger: {kind: decision, count: ">=3"}
+source_tests:
+  - tests/core/ingestor/test_user_words.py
+  - tests/api/test_corrections.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

@@ -1,0 +1,30 @@
+id: request-answered-seam
+title: The assembled seam answers a request on the deterministic fake row
+# Fake row (D7), zero calls: the default fake agent answers a text ask with "ok", so this case
+# proves the assembled seam — request accepted, decided, one answer item written — without
+# paying a model. It is the deliberate counterexample substrate for the substantive-answer
+# predicates: "ok" is the acknowledgement the strengthened anchors reject, and
+# tests/scenarios/test_live_entrypoint.py proves offline that a fact-requiring predicate fails
+# against exactly this feed. The substance itself is only visible on the live row
+# (english-request, chinese-request); entry-level reply semantics stay with the pytest grid.
+tier: weekly
+status: probation
+implementation: automated
+# The same request route as the live anchors; what differs is the row, so a wiring change that
+# only breaks one backend is caught (#1286 §7).
+differs_by: route
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh}
+steps:
+  - request: "What is on my plate this week?"
+  - wait: settled
+predicates:
+  - feed: {kind: request, status: done, count: "==1"}
+  - feed: {kind: answer, count: "==1"}
+  - ledger: {kind: decision, count: ">=1"}
+source_tests:
+  - tests/scenarios/test_live_entrypoint.py
+  - tests/api/test_system.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case
