@@ -120,7 +120,7 @@ def render_entry(
     entry that prevails over it (``challenges`` over the entries shown with it).
 
     ``work_answers=False`` renders each open work item as a pointer (kind, id, title, status,
-    and leaves its answer to the ask's own open-work block (#2296): a record whose ``about``
+    since) and leaves its answer to the ask's own open-work block (#2296): a record whose ``about``
     names hundreds of entries would otherwise repeat one answer on every one of them.
     """
     rendered: dict[str, JsonValue] = {
