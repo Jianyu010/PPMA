@@ -373,20 +373,57 @@ def _ask_endings(seen: Observation) -> dict[str, tuple[str, int]]:
     return endings
 
 
+def _settled(ask: Mapping[str, Any], outcome: Mapping[str, Any]) -> bool:
+    """Whether the outcome's answer settled the question, as ``commander/asked._picked_option``
+    reads it: the result names one of the options the ask offered.
+
+    A free-text answer — the only answer a no-options question takes — never settles; the
+    bounded re-ask grid (``tests/api/test_system_asks.py``) re-asks such a question with the
+    same wording, capped by the in-row chain rule, so it is not a repeat. An outcome without a
+    result gives no evidence either way and is read conservatively as settled.
+    """
+    result = outcome.get("result")
+    if not isinstance(result, Mapping):
+        return True
+    options = (ask.get("args") or {}).get("options")
+    offered = [str(option) for option in options] if isinstance(options, list) else []
+    index = result.get("option_index")
+    text = result.get("answer")
+    return (
+        isinstance(index, int)
+        and not isinstance(index, bool)
+        and 0 <= index < len(offered)
+        and isinstance(text, str)
+        and text.strip() == offered[index].strip()
+    )
+
+
 def ask_discipline(seen: Observation, *, in_row: int = MAX_ASKS_IN_ROW) -> Finding:
-    """No ``ui.ask`` repeats a recent one the user answered, dismissed or left silent, and no
+    """No ``ui.ask`` repeats a recent one the user settled, dismissed or left silent, and no
     more than ``in_row`` asks chain in a row.
 
     ``asked.repeated`` (``commander/asked.py``) withholds a repeat of an ask left unanswered in
-    the last ``ASKED_WINDOW``; it is reused here as is. An answered ask may be followed up
-    (#494), so only the same question again counts as its repeat. ``MAX_ASKS_IN_ROW``
-    (``commander/assemble.py``) caps a chain of asks each decided on the previous one's answer:
+    the last ``ASKED_WINDOW``; it is reused here as is. A settled ask may be followed up
+    (#494), so only the same question again counts as its repeat; an ask answered with
+    something that does not settle it (a free-text reply, the only reply a no-options question
+    takes) stays open, and re-asking it is the product's bounded re-ask grid, governed by the
+    chain rule — not a repeat. ``MAX_ASKS_IN_ROW`` (``commander/assemble.py``) caps a chain of
+    asks each decided on the previous one's answer:
     an ask whose decision woke on an answered ask's outcome is one more in that ask's chain.
     The entry-based repeat (``ENTRY_WORDS`` on a shared ``about``) needs the work records: without
     state only the question's own wording is compared, and the reason says so (#1508 F6).
     """
     asks = [command for command in _commands(seen) if command.get("type") == UI_ASK]
     endings = _ask_endings(seen)
+    outcomes_by_command = {
+        str(outcome.get("command_id")): outcome for outcome in reads.of_kind(seen.ledger, "outcome")
+    }
+    settled = {
+        str(ask.get("command_id"))
+        for ask in asks
+        if (outcome := outcomes_by_command.get(str(ask.get("command_id")))) is not None
+        and _settled(ask, outcome)
+    }
     by_outcome = {
         str(outcome.get("message_id")): str(outcome.get("command_id"))
         for outcome in reads.of_kind(seen.ledger, "outcome")
@@ -430,7 +467,12 @@ def ask_discipline(seen: Observation, *, in_row: int = MAX_ASKS_IN_ROW) -> Findi
             )
         again = repeated(question, _bound(seen, ask_id), past)
         same = next(
-            (p for p in past if p.ended == "answered" and _same(p.question, question)), None
+            (
+                p
+                for p in past
+                if p.ended == "answered" and p.id in settled and _same(p.question, question)
+            ),
+            None,
         )
         if again is not None or same is not None:
             hit = again or same
