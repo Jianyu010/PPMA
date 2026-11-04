@@ -4,8 +4,9 @@ title: A Chinese request is answered once, in Simplified Chinese, from the seede
 # floor_reason): the same shape as english-request with the wording and language of the turn
 # changed (#1286 §7). A note seeds the review's day, time and room in Chinese; the request asks
 # in Chinese when the review is. Exactly one answer must exist and its text must carry the
-# seeded day and room in Han characters — an English reply, a translation that drops the room,
-# or an acknowledgement fails. The per-turn language grid stays in tests/live/test_live.py
+# seeded day, time and room in Han characters — an English reply, a translation that drops the
+# time or room, or an acknowledgement fails. The per-turn language grid stays in
+# tests/live/test_live.py
 # (#931); the language refusal here is proved offline against this predicate shape in
 # tests/scenarios/test_live_entrypoint.py.
 tier: weekly
@@ -33,12 +34,14 @@ predicates:
   # Exactly one substantive answer, as in the English sibling.
   - feed: {kind: answer, count: "==1"}
   - feed: {kind: request, status: done, count: "==1"}
-  # The answer is in Chinese: its text must contain Han characters and the seeded day and
-  # room, none of which the question states. 周五 accepts the common spoken abbreviation of
-  # 星期五, and the room must be the seeded 二号会议室 in any of its written forms, not just any
-  # meeting room (review F3).
+  # The answer is in Chinese: its text must contain Han characters and the seeded day, time
+  # and room, none of which the question states. 周五 accepts the common spoken abbreviation
+  # of 星期五; the time accepts 十点/10点/10:00 (half- or full-width colon), with or without
+  # the 上午 prefix; and the room must be the seeded 二号会议室 in any of its written forms,
+  # not just any meeting room (review F2, F3, F7).
   - feed: {kind: answer, text: "~[一-鿿]", count: ">=1"}
   - feed: {kind: answer, text: "~((星期五)|(周五))", count: ">=1"}
+  - feed: {kind: answer, text: "~((十点)|(10点)|(10[:：]00))", count: ">=1"}
   - feed: {kind: answer, text: "~((二号)|(2号)|(第二))会议室", count: ">=1"}
   - ledger: {kind: event, type: notes.page_saved, count: "==1"}
   - ledger: {kind: decision, count: ">=2"}

@@ -680,18 +680,22 @@ def test_grounded_answer_predicates_refuse_the_answer_the_anchor_exists_to_rejec
 
 
 def test_grounded_answer_predicates_refuse_the_wrong_language_and_the_wrong_room() -> None:
-    """#2041: chinese-request's predicates require Han text with the seeded day and the seeded
-    二号会议室 — an English translation fails all three, and a Chinese answer naming the wrong
-    room fails exactly the room predicate (review F3)."""
+    """#2041: chinese-request's predicates require Han text with the seeded day, time and the
+    seeded 二号会议室 — an English translation fails language, day and room (it keeps the
+    time, which a faithful translation carries), a Chinese answer naming the wrong room fails
+    exactly the room predicate, and a Chinese answer at the wrong time fails exactly the time
+    predicate (reviews F3, F7)."""
     predicates = _text_predicates("chinese-request")
     translated = (
         "Your review is on Friday at 10:00, in conference room 2. The Lyra project's weekly review."
     )
-    assert live.evaluate(predicates, [], _answer_feed(translated)) == [False] * len(predicates)
+    assert live.evaluate(predicates, [], _answer_feed(translated)) == [False, False, True, False]
     grounded = "天琴项目的评审安排在星期五上午十点，地点是二号会议室。"  # noqa: RUF001
     assert live.evaluate(predicates, [], _answer_feed(grounded)) == [True] * len(predicates)
     wrong_room = "天琴项目的评审安排在周五上午十点，地点是一号会议室。"  # noqa: RUF001
-    assert live.evaluate(predicates, [], _answer_feed(wrong_room)) == [True, True, False]
+    assert live.evaluate(predicates, [], _answer_feed(wrong_room)) == [True, True, True, False]
+    wrong_time = "天琴项目的评审安排在星期五上午九点，地点是二号会议室。"  # noqa: RUF001
+    assert live.evaluate(predicates, [], _answer_feed(wrong_time)) == [True, True, False, True]
 
 
 def test_grounded_answer_predicates_accept_valid_paraphrases() -> None:
