@@ -38,6 +38,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import tempfile
 import threading
 import time
@@ -283,25 +284,29 @@ async def _settle(
 ) -> tuple[bool, list[dict[str, Any]]]:
     """An idle PPMA whose ledger head stands still; records stalls like link_entrypoint (#1287).
 
-    ``quiescent``, when given, must also hold on the same poll: a connector answer still
-    queued in the SDK outbox must not let the barrier pass, because its lagging flush would
-    wake PPMA after the evidence snapshot (#2319). Checking emptiness every poll — not once
-    before the loop — closes the enqueue-during-settle race.
+    ``quiescent``, when given, must also hold across the whole stability window: a connector
+    answer still queued in the SDK outbox must not let the barrier pass, because its lagging
+    flush would wake PPMA after the evidence snapshot (#2319). The probe runs before the
+    status read on every poll, so an empty-outbox observation always precedes the idle
+    snapshot in real time, and it must hold for as many consecutive polls as the ledger head
+    must stand still — a flush racing any poll of the window resets both counters.
     """
     previous: Any = None
     stable = 0
+    quiet = 0
     window = _stall_seconds(deadline)
     since: float | None = None
     recorded = False
     last_marks: tuple[Any, ...] | None = None
     stalls: list[dict[str, Any]] = []
     while time.monotonic() < deadline:
+        still = quiescent() if quiescent is not None else True
+        quiet = quiet + 1 if still else 0
+        status = await _status(owner)
         head = (await _ledger(owner)).get("head")
         stable = stable + 1 if head == previous else 0
         previous = head
-        status = await _status(owner)
-        still = quiescent() if quiescent is not None else True
-        if stable >= STABLE_POLLS and status.get("state") == "idle" and still:
+        if stable >= STABLE_POLLS and quiet >= STABLE_POLLS and status.get("state") == "idle":
             return True, stalls
         marks = (head, status.get("head"), status.get("state"))
         now = time.monotonic()
@@ -330,16 +335,18 @@ async def _settle(
 def _outbox_quiescence(connector: CalendarConnector) -> Callable[[], bool]:
     """A quiescence probe: True only while the connector's SDK outbox holds nothing to flush.
 
-    A transient read failure (a locked connector DB, an SDK schema change) reads as
-    not-quiescent — the settle deadline bounds the wait — and never raises into the barrier
-    or out of the worker (#2319 review F2).
+    A transient read failure (a locked connector DB) reads as not-quiescent — the settle
+    deadline bounds the wait — and never raises into the barrier (#2319 review F2). Only
+    ``sqlite3.Error`` is swallowed: a programming error (a renamed attribute, a wrong store)
+    stays loud and escapes the worker as the declined receipt instead of masquerading as an
+    always-busy outbox (review F4).
     """
 
     def probe() -> bool:
         try:
             with connector.runtime.transaction() as conn:
                 return conn.execute("SELECT 1 FROM outbox LIMIT 1").fetchone() is None
-        except Exception:
+        except sqlite3.Error:
             return False
 
     return probe
