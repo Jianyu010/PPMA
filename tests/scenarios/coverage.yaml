@@ -99,7 +99,7 @@ capabilities:
         backend: fake
     cases:
       - case: runtime-engine-outage/outage-pending-then-restored
-        hash: 0334b6631a974a833f1a13328da62231099d55a683b748f7ab73a528a2afb4fb
+        hash: 72dbe1a8daa56dcc1f3ec98cb92f2f430a58e3b74440e90bae50f46fd2f6ce73
 
   - id: gui-settings-controls
     title: GUI Settings controls persistence
