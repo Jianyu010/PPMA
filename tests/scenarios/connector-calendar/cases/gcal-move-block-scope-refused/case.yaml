@@ -1,0 +1,29 @@
+id: gcal-move-block-scope-refused
+title: A block another install created is not moved by this install
+tier: weekly
+status: probation
+# The stub upstream holds an event tagged ppma_instance "another-install". A move request
+# makes the Core issue gcal.move_block; the connector refuses before any write because the
+# block is not this install's (connector.py owned()), so the receipt is an explained rejected
+# outcome: no PATCH upstream, no write_verified, no leaked token. Per-target write scope.
+implementation: automated
+entrypoint: tests/scenarios/connector_entrypoint.py::run_case
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget: {calls: 24, minutes: 5}
+setup: {connector: gcal, fault: gcal-other-instance-event, issue: [gcal-move-block]}
+steps:
+  - request: Move my block to the day after tomorrow.
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: gcal, type: gcal.move_block, count: 1}
+  - ledger: {kind: outcome, app: gcal, type: gcal.move_block, where: {status: rejected}, count: 1}
+  - ledger: {kind: event, app: gcal, type: gcal.write_verified, count: 0}
+  - upstream: {calls: {method: PATCH, path: "~events/scenario-other-event"}, count: 0}
+  - upstream: {events: {where: {summary: Scenario other install block}}, count: 1}
+  - artifact: {pattern: offline-calendar-upstream-token, count: 0}
+source_tests:
+  - connectors/gcal/tests/test_calendar.py
+  - conformance/src/ppma_conformance/fake_calendar.py
+  - conformance/src/ppma_conformance/suite/test_calendar_connector.py

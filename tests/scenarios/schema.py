@@ -59,6 +59,7 @@ STEP_KINDS = frozenset(
         "reload",
         "engine",
         "sync",
+        "perturb",
         # The plans/time row (#2043): a controlled clock, owner pins, the interruption
         # release poll and a mid-case assertion; ``plans_entrypoint`` executes them.
         "clock",

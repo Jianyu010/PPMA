@@ -1,0 +1,35 @@
+id: code-holder-race
+title: A competing owner's earlier claim wins and PPMA's claim is undone
+tier: weekly
+status: probation
+# Executed by connector_entrypoint.py (#2050): FakeGitHub's race hook plants a competitor's
+# earlier claim marker between PPMA's claim write and its read-back. The connector undoes
+# its own assignment and refuses; because the owner had already allowed the command, the
+# SDK records the honest asked-path receipt — failed, "handler refused" — never an executed
+# claim, and never PPMA holding the issue: upstream keeps exactly the rival's comment, no
+# status/claimed label, PPMA's token never appears in the attempt evidence.
+implementation: automated
+entrypoint: tests/scenarios/connector_entrypoint.py::run_case
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget: {calls: 24, minutes: 7}
+setup: {connector: code, fault: code-claim-race, issue: [code-claim-race]}
+steps:
+  - request: Claim issue 8 for the scenario work.
+  - answer: {match: "claim", option: 0}
+  - wait: settled
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: code, type: code.claim_issue, count: 1}
+  - ledger: {kind: outcome, app: code, type: code.claim_issue, where: {status: failed}, count: 1}
+  - ledger: {kind: event, app: code, type: app.holder, where: {payload.holder: ppma, payload.work: "~issues/8"}, count: 0}
+  - upstream: {calls: {method: POST}, count: 1}
+  - upstream: {calls: {method: DELETE}, count: 1}
+  - upstream: {events: {where: {labels: "~status/claimed"}}, count: 0}
+  - upstream: {events: {where: {comments: 1}}, count: 1}
+  - artifact: {pattern: offline-github-token, count: 0}
+source_tests:
+  - connectors/code/tests/test_claims.py
+  - connectors/code/tests/conftest.py

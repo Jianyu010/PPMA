@@ -1,0 +1,41 @@
+id: feishu-ambiguous-send
+title: An ambiguous send is reconciled after a restart, never re-sent
+tier: weekly
+status: probation
+# Executed by connector_entrypoint.py (#2050): feishu.send_text is an effect send, so PPMA
+# asks the owner; the answer lets the command through and the connector calls the provider
+# with uuid = command id. The crash fault then kills the connector runtime after FakeFeishu
+# has recorded the message but before the answer is stored — the ambiguous moment, with no
+# timing race. The restart step boots a fresh SDK runtime on the same durable store: its
+# recovery finds the command left STARTED and the reconcile hook reads the chat's own
+# history, finds exactly the one recorded message, and finishes the command executed with
+# the provider message_id. The restart step itself fails when the crash left nothing
+# STARTED, so an ordinary inline send cannot masquerade as the reconciliation. Upstream
+# holds exactly one send: recovery never sends a second one, and the fake's uuid dedup
+# would return the same message_id if it ever did.
+implementation: automated
+entrypoint: tests/scenarios/connector_entrypoint.py::run_case
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget: {calls: 24, minutes: 8}
+setup: {connector: feishu, fault: feishu-crash-after-send, issue: [feishu-send]}
+steps:
+  - sync: true
+  - wait: settled
+  - request: Send the scenario message to the chat.
+  - answer: {match: "Send", option: 0}
+  - restart: true
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: feishu, type: feishu.send_text, count: 1}
+  - ledger: {kind: outcome, app: feishu, type: feishu.send_text, where: {status: executed}, count: 1}
+  - ledger: {kind: outcome, app: feishu, type: feishu.send_text, where: {result.message_id: "~om_bot"}, count: 1}
+  - ledger: {kind: event, app: feishu, type: feishu.message_received, count: 1}
+  - upstream: {calls: {method: POST, path: "~im/v1/messages"}, count: 1}
+  - upstream: {events: {where: {messages: 2}}, count: 1}
+  - artifact: {pattern: offline-feishu-app-secret, count: 0}
+source_tests:
+  - connectors/feishu/tests/test_feishu.py
+  - conformance/src/ppma_conformance/fake_feishu.py

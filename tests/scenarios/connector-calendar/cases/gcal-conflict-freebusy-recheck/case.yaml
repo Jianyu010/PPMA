@@ -1,0 +1,32 @@
+id: gcal-conflict-freebusy-recheck
+title: A conflicting slot is rechecked through freebusy and left unwritten
+tier: weekly
+status: probation
+# Executed by connector_entrypoint.py (#2050): the stub upstream already holds an event in
+# the requested hour. The scripted engine does not blindly issue gcal.add_block: its first
+# decide asks for the gcal://freebusy read, and only when the answer (rendered in OPEN_WORK
+# by the real Core) shows the busy window does it notify the owner instead. Nothing inserts
+# upstream, so the conflicting write never happens and the user-visible state says why.
+implementation: automated
+entrypoint: tests/scenarios/connector_entrypoint.py::run_case
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget: {calls: 24, minutes: 6}
+setup: {connector: gcal, fault: gcal-busy-slot, issue: [gcal-freebusy-read]}
+steps:
+  - request: Please put a one-hour block on my calendar tomorrow.
+  - wait: settled
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: gcal, type: resources.read, count: 1}
+  - ledger: {kind: command, app: gcal, type: gcal.add_block, count: 0}
+  - ledger: {kind: command, app: inbox, type: ui.notify, where: {args.title: "~taken"}, count: 1}
+  - upstream: {calls: {method: POST, path: /calendar/v3/freeBusy}, count: 1}
+  - upstream: {calls: {method: POST, path: "~events"}, count: 0}
+  - artifact: {pattern: offline-calendar-upstream-token, count: 0}
+source_tests:
+  - connectors/gcal/tests/test_calendar.py
+  - conformance/src/ppma_conformance/fake_calendar.py
+  - conformance/src/ppma_conformance/suite/test_calendar_connector.py

@@ -1,0 +1,50 @@
+id: obsidian-lifecycle-confirm
+title: A created note is verified on disk; rename and delete are sensed
+tier: weekly
+status: probation
+# Executed by connector_entrypoint.py (#2050) against a synthetic throwaway vault: the
+# write-enabled real connector executes obsidian.create_note, re-reads the file and sha256
+# hashes it, so the executed outcome carries verified_on_disk (a mismatch fails closed).
+# The scanner confirms a new note, a rename and a delete only on the second consecutive
+# sighting (a single scan never reports them), so each lifecycle phase gets two syncs; the
+# rename keeps the note's identity via its content hash, and the delete leaves nothing the
+# connector wrote behind on disk.
+implementation: automated
+entrypoint: tests/scenarios/connector_entrypoint.py::run_case
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget: {calls: 24, minutes: 10}
+setup: {connector: obsidian, writes: true, issue: [obsidian-create]}
+steps:
+  - request: Create a note about the confirmed write.
+  - wait: settled
+  - sync: true
+  - wait: settled
+  - sync: true
+  - wait: settled
+  - perturb: obsidian-rename-note
+  - sync: true
+  - wait: settled
+  - sync: true
+  - wait: settled
+  - perturb: obsidian-delete-note
+  - sync: true
+  - wait: settled
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: obsidian, type: obsidian.create_note, count: 1}
+  - ledger:
+      kind: outcome
+      app: obsidian
+      type: obsidian.create_note
+      where: {result.verified_on_disk: "~True"}
+      count: 1
+  - ledger: {kind: event, app: obsidian, type: obsidian.note_observed, count: 2}
+  - ledger: {kind: event, app: obsidian, type: obsidian.note_renamed, count: 1}
+  - ledger: {kind: event, app: obsidian, type: obsidian.note_deleted, count: 1}
+  - upstream: {events: {where: {content: "~confirmed write, verified on disk"}}, count: 0}
+source_tests:
+  - connectors/obsidian/tests/test_tools.py
+  - connectors/obsidian/tests/test_connector.py

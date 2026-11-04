@@ -1,0 +1,15 @@
+id: connector-confirmed-writes
+title: Confirmed writes through the vault, collection and chat connectors
+goal: The real Obsidian, Anki and Feishu connectors execute PPMA's writes against synthetic
+  local storage and a stub chat upstream on the weekly fake row, proving on-disk/upstream
+  verification, per-deck cursors, provider-UUID deduplication and restart-after-ambiguous-send
+  reconciliation with no duplicate or unconfirmed effect.
+family: apps
+feature_issue: 2050
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-04
+floor: weekly
+floor_reason: Connector edge cases join the weekly lane on the offline fake row; the real
+  provider matrix stays with the biweekly slice (#2050).
+hard_invariants: default

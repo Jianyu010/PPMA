@@ -1,0 +1,34 @@
+id: gmail-read-only-cursor
+title: Read-only sync preserves UNREAD, pages, and recovers a stale cursor
+tier: weekly
+status: probation
+# Executed by connector_entrypoint.py (#2050): three unread mails live in FakeGmail (whose
+# page size forces pagination). The first sync imports them through the real Gmail connector
+# with GET calls only; the perturb step then expires the provider's history floor, so the
+# second sync's cursor answers 404 and the connector resets it and re-imports everything.
+# The seen set keeps the three messages from duplicating, and the stub's /_test/state shows
+# UNREAD preserved: a read-only sync never marks mail read, whatever the cursor does.
+implementation: automated
+entrypoint: tests/scenarios/connector_entrypoint.py::run_case
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget: {calls: 24, minutes: 6}
+setup: {connector: gmail}
+steps:
+  - sync: true
+  - wait: settled
+  - perturb: gmail-expire-history
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: event, app: gmail, type: gmail.message_received, count: 3}
+  - upstream: {calls: {method: POST}, count: 0}
+  - upstream: {events: {where: {labelIds: "~UNREAD"}}, count: 3}
+  # The expired-history 404 must force a fresh listing: two paged imports of three mails
+  # answer four messages.list calls; a swallowed 404 would leave the second import unread.
+  - upstream: {calls: {method: GET, path: "~users/me/messages$"}, count: 4}
+  - artifact: {pattern: offline-gmail-upstream-token, count: 0}
+source_tests:
+  - connectors/gmail/tests/test_gmail.py
+  - conformance/src/ppma_conformance/fake_gmail.py

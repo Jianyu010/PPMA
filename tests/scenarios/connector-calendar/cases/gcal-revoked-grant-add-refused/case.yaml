@@ -12,7 +12,7 @@ differs_by: state
 platforms: [linux]
 backends: [fake]
 budget: {calls: 12, minutes: 5}
-setup: {connector: gcal, grant: revoked}
+setup: {connector: gcal, grant: revoked, issue: [gcal-add-block]}
 steps:
   - request: Put a block on my calendar.
   - wait: settled

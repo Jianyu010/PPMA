@@ -176,6 +176,12 @@ def validate_step(kind: str, value: Any) -> None:
         # the webhook notification's offline equivalent (#2050).
         if value is not True:
             raise ShapeError("sync must be true")
+    elif kind == "perturb":
+        # A named stub/vault mutation between syncs (#2050): the entrypoint owns a closed
+        # registry of perturbations per connector (an expired history cursor, a late upstream
+        # edit, an on-disk rename), and refuses any other name before anything is built.
+        if not isinstance(value, str) or not value.strip():
+            raise ShapeError("perturb must be a nonempty name")
     elif kind == "clock":
         # The plans/time row (#2043): move the entrypoint's controlled clock. ``advance``
         # steps a number of seconds forward; ``set`` pins an absolute timezone-aware instant

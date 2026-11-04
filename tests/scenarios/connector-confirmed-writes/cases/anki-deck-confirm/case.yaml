@@ -1,0 +1,45 @@
+id: anki-deck-confirm
+title: Per-deck cursors and a confirmed write survive a stale cursor
+tier: weekly
+status: probation
+# Executed by connector_entrypoint.py (#2050) against FakeAnki with two decks: the first
+# sync reads each deck from its own cursor, so both decks' reviews arrive. anki.add_note is
+# a requires_confirmation tool, so PPMA asks the owner and only then the connector writes
+# and reads the note back, executing with verified_in_anki in the result. The perturb step
+# then wipes the per-deck cursors: re-reading from scratch must not duplicate the reviews
+# already reported (the INSERT OR IGNORE seen set), and the added note must exist upstream
+# with its ppma-op marker.
+implementation: automated
+entrypoint: tests/scenarios/connector_entrypoint.py::run_case
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget: {calls: 24, minutes: 8}
+setup: {connector: anki, writes: true, issue: [anki-add-note]}
+steps:
+  - sync: true
+  - wait: settled
+  - request: Add a scenario note to my deck.
+  - answer: {match: "note", option: 0}
+  - wait: settled
+  - perturb: anki-stale-cursor
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: event, app: anki, type: anki.review_recorded, count: 3}
+  - ledger: {kind: command, app: anki, type: anki.add_note, count: 1}
+  - ledger:
+      kind: outcome
+      app: anki
+      type: anki.add_note
+      where: {result.verified_in_anki: "~True"}
+      count: 1
+  - upstream: {events: {where: {fields: "~Scenario added note"}}, count: 1}
+  # The wiped per-deck cursors must force a fresh read of both decks: two syncs answer two
+  # cardReviews calls each; a perturb that missed its keys would leave only the first two.
+  - upstream: {calls: {method: POST, path: /anki/cardReviews}, count: 4}
+  - artifact: {pattern: '"Front": "Scenario added note"', files: upstream.json, count: 1}
+source_tests:
+  - connectors/anki/tests/test_connector.py
+  - connectors/anki/tests/test_tools.py
+  - connectors/anki/tests/fake_anki.py

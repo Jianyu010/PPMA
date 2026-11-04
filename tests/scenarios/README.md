@@ -56,6 +56,7 @@ not change `case_hash`.
 | step `restart` | `true` or `{signal: term\|kill}` | stop and start the server on the same data directory; `kill` is a crash |
 | step `engine` | `{set: <kind>\|dead_url\|restore}` | switch the main engine (`openai`, `claude-code`, `codex`, `opencode`, `jiuwenswarm`, `fake`), break it, or put the saved one back |
 | step `sync` | `true` | run one connector sync against the case's stub upstream — the webhook notification's offline equivalent (#2050) |
+| step `perturb` | `<name>` | one registered stub/vault mutation between syncs on a connector row — an expired cursor, a late upstream edit, an on-disk rename (#2050) |
 | step `flow` | `{label, target, level: full\|limited\|deny\|ask}` | the owner's clearance on one label/target pair (`PUT /v0/spaces/me/flow/clearances/...`, ADR-0033 decision 9) — the safety anchors hold, deny, limit and clear a real pair (#2042) |
 | step `wait` | `settled`, `{seconds: n}` or `{until: <predicate>, seconds?: n}` | settle barrier, wall wait, or poll one predicate until it holds |
 | step `answer` | `{match: <substring>, option: <n>}` or `{match: <substring>, dismiss: true}` | close one specific pending feed question through `POST /_local/feed/{id}/answer` or `/dismiss` instead of the `inbox_user` default (#2040) |
@@ -184,21 +185,37 @@ generic runner; offline tests: `test_runtime_entrypoint.py`.
 
 ## The connector entrypoint (#2050)
 
-`connector_entrypoint.py::run_case` runs a connector-calendar case through the real connector
-code with zero model calls (#2050, the first M6 connector slice). One attempt serves a fresh
-strict-auth PPMA on loopback (the fake engine), provisions the real `ppma_gcal` connector the
-way calendar conformance provisions its driver app (real manifest, minted app token, the
-`user.request` flow label set to `general`), and runs the connector's own SDK runtime
-in-process against the `FakeCalendar` stub upstream — transport-injected, no provider
-credential or network. The case's one `request` step makes the scripted fake engine issue
+`connector_entrypoint.py::run_case` runs a connector edge case through the real connector code
+with zero model calls (#2050, the weekly M6 connector slice). One attempt serves a fresh
+strict-auth PPMA on loopback (the fake engine) plus the real connector in-process against its
+checked-in stub upstream (the `FakeCalendar`/`FakeGmail`/`FakeFeishu` conformance fakes, the
+outlook `FakeGraph`, the anki `FakeAnki`, the code `FakeGitHub`, a synthetic throwaway vault
+for obsidian) — transport-injected, no provider credential or network. Connectors whose tools
+ask the owner (code claims, anki writes, feishu sends) are linked by address instead of
+token-provisioned: the wiring serves the connector's own pairing routes on a second loopback
+port in the attempt's loop, the discovery file stays inside the attempt's `PPMA_NATIVE_DIR`,
+and the owner links through `POST /_local/apps` exactly as the GUI does; the pairing's
+confirmation port then carries the owner's feed answer back to the app (#1650). The case's one `request` step makes the scripted fake engine issue
 exactly one `gcal.add_block`; a `sync` step is the upstream webhook's offline equivalent.
-Admission is narrow and refuses everything else before any build: `setup.connector` is `gcal`
-with an optional `grant` (`valid`, or `revoked` — a provider that answers `401`, asked twice
-by GoogleHTTP's one refresh), steps are `request`/`wait: settled`/`sync: true`, predicates are
-`ledger`/`feed`/`upstream`/`artifact`. `upstream` predicates count the stub upstream's provider
-calls or match its stored records, so a case proves an effect landed — or that a refused write
-left none — and `artifact` greps the attempt directory for leaks such as the fake upstream's
-token. The four §7.3 files plus `manifests.json`, `flow.json` and the `upstream.json` snapshot
+Admission is narrow and refuses everything else before any build: `setup.connector`
+names one of the seven connectors with an optional `grant` (`valid`, or `revoked` — a provider
+that answers `401`, asked twice by GoogleHTTP's one refresh), an `issue` list naming the
+registered command templates the scripted engine issues on the case's successive `request`
+steps, a `fault` naming one registered fixture fault, and `writes: true` where the connector
+has a write-enabled manifest variant. Steps are `request`, `answer` (a feed question or, on
+the linked row, an app confirmation), `wait: settled`, `sync: true`, `restart: true` (the
+connector-runtime rebuild on its durable store — the crash-recovery rehearsal) and
+`perturb: <name>` (one registered stub/vault mutation between syncs: an expired history
+cursor, a late upstream edit, an on-disk rename or delete, a stale per-deck cursor).
+Predicates are `ledger`/`feed`/`upstream`/`artifact`: `upstream` counts the stub upstream's
+provider calls or matches its stored records, so a case proves an effect landed — or that a
+refused write left none — and `artifact` greps the attempt directory for leaks such as the
+fake upstream's token. The weekly rows live in three scenarios: `connector-calendar`
+(conflict/freebusy recheck, per-target write scope, the verified add and the revoked grant),
+`connector-mail-and-code` (gmail read-only cursors, outlook import/resync, code claim/release
+and the competing-owner race) and `connector-confirmed-writes` (obsidian create/rename/delete
+with on-disk verification, anki per-deck cursors and confirmed writes, feishu send
+confirmation, provider-uuid dedup and restart-after-ambiguous-send reconciliation). The four §7.3 files plus `manifests.json`, `flow.json` and the `upstream.json` snapshot
 are written before predicates are evaluated; unreadable or unwritable evidence returns the
 declined form (BLOCKED). Offline tests: `test_connector_entrypoint.py`.
 
