@@ -1,0 +1,39 @@
+id: import-fact-required
+title: An imported note's distinguishing facts and their source reach the answer
+# #2041: the question names the project (Borealis) but not what the note holds about it — two
+# slides on the launch plan, due Monday — so the answer has to draw the distinguishing facts
+# from the imported material and keep their source straight. An answer about the wrong
+# project, a generic "work on the launch" without the slides, or an acknowledgement fails the
+# text predicates. Weekly, not nightly: the strengthened synthetic-note anchor already spends
+# the nightly live minute budget's room; the extra variety lives where the Weekly lane spends
+# its three repeats on it, as the scenario's wording/two-note siblings do (#1286 §7).
+tier: weekly
+status: probation
+implementation: automated
+# A different starting state from synthetic-note: the second fixture, and a question that
+# names its project while leaving the note's content unstated, so the import itself is what
+# the answer must use (#1286 §7).
+differs_by: state
+platforms: [linux]
+backends: [openai-compat]
+# One import plus one request, the shape synthetic-note budgets 28 calls and 8 minutes for at
+# the observed 3 to 6 call per-turn spread with an operation tail near three times the usual
+# turns (run 40826365962, #1998 F2); the same cap and window apply here.
+budget: {calls: 28, minutes: 8}
+setup: {profile: fresh}
+fixtures: [../../fixtures/second-synthetic-note.txt]
+steps:
+  - import: [../../fixtures/second-synthetic-note.txt]
+  - request: "What is due next for project Borealis?"
+  - wait: settled
+predicates:
+  - feed: {kind: answer, count: "==1"}
+  - feed: {kind: request, status: done, count: "==1"}
+  # The distinguishing facts the question leaves unstated: the slides and the day;
+  # case-insensitive and singular/plural tolerant (review F2).
+  - feed: {kind: answer, text: "~(?i)slides?", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)monday", count: ">=1"}
+  - ledger: {kind: event, type: import.finished, count: "==1"}
+  - ledger: {kind: decision, count: ">=1"}
+source_tests: [tests/soak/test_night.py, tests/api/test_imports.py, tests/scenarios/test_live_entrypoint.py]
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

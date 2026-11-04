@@ -1,0 +1,49 @@
+id: rule-18-correction
+title: Edit, That's wrong and Forget this land the user's own entry whatever the model said
+# Documented, not yet executable: the rule-18 flow names the about_me statement the view
+# rendered ("What PPMA knows", #1032), and no declarative step can name a statement id the
+# case cannot know before the run — applying it needs a correction step that reads the
+# rendered statement (M4 executable semantics, #2040), so this case records the exact intended
+# shape and stays out of every lane until then. The Core-side semantics it pins are proven
+# entry-level in tests/api/test_corrections.py: a replace/wrong correction retires the named
+# statement into a user entry holding exactly the user's text, forget retires it with nothing
+# in its place, the correction applies even when the model fails for good, and a later app
+# event never overrides the user's entry (rule 4).
+tier: weekly
+status: probation
+implementation: documented
+differs_by: state
+platforms: [linux]
+backends: [openai-compat]
+# The executable intent costs what edit-affects-next-answer costs (three intakes plus the
+# follow-up question); the budget binds once a runner can apply the correction step.
+budget: {calls: 28, minutes: 8}
+setup: {profile: fresh}
+steps:
+  - event:
+      app: notes
+      type: notes.page_saved
+      payload: {text: "The standing record says evening runs are on Tuesdays at 18:00."}
+  - wait: settled
+  # The user's Edit on the statement the about_me view rendered; statement_id is filled by the
+  # correction step from the rendered view, never hard-coded (a wrong id is plain user input).
+  - event:
+      app: inbox
+      type: user.correction
+      payload:
+        statement_id: "<the about_me statement id the view rendered>"
+        action: replace
+        text: "My evening runs are on Thursdays at 18:00."
+  - wait: settled
+  - request: "When are my evening runs this week?"
+  - wait: settled
+predicates:
+  # The correction itself is on the ledger once, with its provenance.
+  - ledger: {kind: event, type: user.correction, count: "==1"}
+  # The next answer carries the user's own words; an answer repeating the old record fails.
+  - feed: {kind: answer, text: "~(?i)thurs(?:day)?", count: ">=1"}
+  - feed: {kind: request, status: done, count: "==1"}
+  - ledger: {kind: decision, count: ">=3"}
+source_tests:
+  - tests/api/test_corrections.py
+  - tests/core/ingestor/test_user_words.py

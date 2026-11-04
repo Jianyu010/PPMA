@@ -1,0 +1,23 @@
+id: core-corrections
+title: The user's newer word wins and an old inference never regains authority
+goal: >
+  A user correction governs what PPMA says and does next (#2041): restating a fact moves the
+  answer to the newer word, a re-reported old inference cannot silently take authority back,
+  and the rule-18 user.correction flow (Edit / That's wrong / Forget this) lands the user's own
+  entry whatever the model answered. The user's newer word prevailing over an app record is
+  also weekly edge coverage (#2047); the ledger facts both stand on are proven by
+  core-event-integrity.
+family: core
+feature_issue: 2041
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-04
+floor: weekly
+floor_reason: >-
+  Delivery order 1 nightly anchors (#2041, owner plan 2026-10-29), held at weekly until the
+  nightly live minute budget has room: the nightly reserve is 44 of its 45 minutes (retry
+  included, schema NIGHTLY_MINUTE_BUDGET), and §13 D5 grows only through the M4 budget change,
+  not through this content PR. The Weekly lane runs the same Linux live row with three repeats,
+  so the correction anchors gather their pinned receipts there; promotion to nightly tiers is
+  a one-line tier change per case once the budget moves.
+hard_invariants: default
