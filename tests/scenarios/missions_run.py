@@ -21,7 +21,12 @@ from typing import Any
 
 from tests.scenarios.schema import Case, _entrypoint_file, load_reservoir
 
-SCENARIOS = {"missions-lifecycle-control", "missions-dispatch-kinds", "missions-delegation"}
+SCENARIOS = {
+    "missions-lifecycle-control",
+    "missions-dispatch-kinds",
+    "missions-delegation",
+    "workers-lifecycle",
+}
 
 
 def predicate_matches(observation: dict[str, Any], predicate: dict[str, Any]) -> bool:
