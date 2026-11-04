@@ -512,6 +512,16 @@ def test_a_wiring_failure_is_scored_not_raised(
         ),
         (
             "gcal-add-block-verified-upstream",
+            {"setup": {"connector": "gcal", "fault": ["gcal-busy-slot"]}},
+            "no fault named",
+        ),
+        (
+            "gcal-add-block-verified-upstream",
+            {"setup": {"connector": "gcal", "grant": ["revoked"]}},
+            "grant must be valid or revoked",
+        ),
+        (
+            "gcal-add-block-verified-upstream",
             {"setup": {"connector": "gcal", "issue": ["code-claim"]}},
             "do not belong to connector 'gcal'",
         ),

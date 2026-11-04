@@ -1273,7 +1273,7 @@ def _admit(case: Case) -> None:
     if not isinstance(connector, str) or connector not in CONNECTORS:
         raise Unsupported(f"connector {connector!r} (supported: {sorted(CONNECTORS)})")
     grant = case.setup.get("grant", "valid")
-    if grant not in GRANTS:
+    if not isinstance(grant, str) or grant not in GRANTS:
         raise Unsupported("grant must be valid or revoked")
     if grant == "revoked" and connector not in REVOKED_GRANT_CONNECTORS:
         raise Unsupported(f"connector {connector!r} has no revoked-grant stub row")
@@ -1282,7 +1282,9 @@ def _admit(case: Case) -> None:
     if case.setup.get("writes") and connector not in WRITES_CONNECTORS:
         raise Unsupported(f"connector {connector!r} has no write-enabled manifest variant")
     fault = case.setup.get("fault")
-    if fault is not None and fault not in FAULTS.get(connector, frozenset()):
+    if fault is not None and (
+        not isinstance(fault, str) or fault not in FAULTS.get(connector, frozenset())
+    ):
         raise Unsupported(f"no fault named {fault!r} for connector {connector!r}")
     issues = case.setup.get("issue", [])
     if not isinstance(issues, list) or not all(isinstance(i, str) for i in issues):
