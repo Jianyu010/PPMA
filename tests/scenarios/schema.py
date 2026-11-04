@@ -62,6 +62,11 @@ STEP_KINDS = frozenset(
         "flow",
         "outcome",
         "burst",
+        # #2044 nightly data-safety row (``backup_entrypoint``): a copy step, a restore
+        # step that may target another root or expect a refusal, and a budget-ledger op.
+        "backup",
+        "restore",
+        "money",
     }
 )
 NIGHTLY_CALL_BUDGET = 300

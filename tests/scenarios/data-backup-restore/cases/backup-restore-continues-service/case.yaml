@@ -1,0 +1,40 @@
+id: backup-restore-continues-service
+title: A backup restores into an empty directory and the restored service answers new work
+# #2044 nightly data safety: the owner flow end to end — work is accepted, a question is
+# pending at the feed, the live data directory is copied, and the copy restores into an
+# empty directory the next generation serves from. The restored server must hold the same
+# authoritative state (the accepted event, its decision, the feed thread) and still answer
+# new work, and the obligations the backup held must match what the restore produced. Fake
+# row (D7): the online backup, the restore checks and the Committer over real SQLite run
+# for real; only the engine is a scripted offline stub — never a live row.
+tier: nightly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 2}
+setup: {profile: fresh}
+steps:
+  - engine: {set: fake}
+  - event: {app: notes, type: fake.note, payload: {text: "before the backup"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6G8}
+  - wait: settled
+  - request: "What is still open from before the backup?"
+  - wait: settled
+  - backup: true
+  - restore: {into: restored}
+  - event: {app: notes, type: fake.note, payload: {text: "after the restore"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6G9}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: "==2"}
+  - ledger: {kind: event, type: fake.note, where: {payload.text: "before the backup"}, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6G8}, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6G9}, count: "==1"}
+  - feed: {text: "What is still open from before the backup?", count: "==1"}
+  - status: {path: restored.balances_match, value: true}
+  - status: {path: restored.domain_match, value: true}
+  - status: {path: state, value: idle}
+source_tests:
+  - tests/storage/adapters/test_backup.py
+  - tests/api/test_restart.py
+entrypoint: tests/scenarios/backup_entrypoint.py::run_case

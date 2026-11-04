@@ -101,10 +101,12 @@ from tests.runtime.helpers import fake_agent
 from tests.scenarios.fake_entrypoint import _message
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.live_entrypoint import (
+    FEED_FIELDS,
     LEDGER_FIELDS,
     _counted,
     _same,
     blocked,
+    feed_matches,
     ledger_matches,
 )
 from tests.scenarios.schema import Case
@@ -531,6 +533,9 @@ def _admit(case: Case) -> _Plan:
         if kind == "ledger":
             if not isinstance(spec, dict) or set(spec) - LEDGER_FIELDS:
                 raise Unsupported("predicate ledger")
+        elif kind == "feed":
+            if not isinstance(spec, dict) or set(spec) - FEED_FIELDS:
+                raise Unsupported("predicate feed")
         elif kind == "status":
             _admit_status_predicate(spec)
         else:
@@ -1373,8 +1378,10 @@ def _predicates(attempt: _Attempt, case: Case) -> list[bool]:
     """Each declared predicate against the evidence the final generation wrote."""
     ledger_path = attempt.directory / "ledger.json"
     status_path = attempt.directory / "status.json"
+    feed_path = attempt.directory / "feed.json"
     ledger = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.is_file() else []
     status = json.loads(status_path.read_text(encoding="utf-8")) if status_path.is_file() else {}
+    feed = json.loads(feed_path.read_text(encoding="utf-8")) if feed_path.is_file() else []
     results = []
     for predicate in case.predicates:
         kind, spec = next(iter(predicate.items()))
@@ -1383,6 +1390,13 @@ def _predicates(attempt: _Attempt, case: Case) -> list[bool]:
                 _counted(
                     spec,
                     sum(1 for row in ledger if isinstance(row, dict) and ledger_matches(row, spec)),
+                )
+            )
+        elif kind == "feed":
+            results.append(
+                _counted(
+                    spec,
+                    sum(1 for row in feed if isinstance(row, dict) and feed_matches(row, spec)),
                 )
             )
         elif kind == "status":
