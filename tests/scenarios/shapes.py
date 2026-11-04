@@ -149,8 +149,6 @@ def validate_step(kind: str, value: Any) -> None:
             _positive_seconds("restart", step["advance"])
         else:
             _choice("restart", "signal", step.get("signal", "term"), RESTART_SIGNALS)
-        step = _mapping("restart", value, set(), {"signal"})
-        _choice("restart", "signal", step.get("signal", "term"), RESTART_SIGNALS)
     elif kind == "reload":
         # ``reload: true`` reloads the browser page: what a control saved must survive the
         # app's own boot again, not only the click that wrote it (#2046).
