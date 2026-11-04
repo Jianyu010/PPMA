@@ -758,6 +758,9 @@ async function restartSidecar() {
     return { ok: false, reason: t("PPMA is already restarting.") };
   }
   restartingSidecar = true;
+  // The disabled CLI item must say "starting…" for the seconds the backend is down, not keep the
+  // pre-restart action label until an unrelated refresh replaces it (#2293 F5).
+  refreshTray();
   try {
     const old = sidecar;
     if (old) {
@@ -772,10 +775,11 @@ async function restartSidecar() {
       }
     }
     const started = await ensurePpma();
-    refreshTray();
     return started;
   } finally {
     restartingSidecar = false;
+    // The restart is over: show the state that is really there, not the "starting…" one (#2293 F5).
+    refreshTray();
   }
 }
 
@@ -903,6 +907,35 @@ function openFeedItem(id) {
   const send = () => win?.webContents.send("ppma:open-item", id);
   if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
   else send();
+}
+
+let attachedMisses = 0; // consecutive polls that found the attached backend gone (#2293 F4)
+
+/**
+ * Forget an attached backend that exited. It is not this shell's child, so no exit handler runs;
+ * the labels would keep saying `(attached)` and advise quitting a PPMA that is already gone
+ * (#2293 F4). Only a failed feed read probes the port, and one miss is that server restarting,
+ * not evidence of its exit: two consecutive misses are.
+ */
+async function forgetAttachedBackendIfGone() {
+  if (!backendAttached || sidecar) return; // our own child has an exit handler of its own
+  if (await ppmaIsUp()) {
+    attachedMisses = 0;
+    return;
+  }
+  attachedMisses += 1;
+  if (attachedMisses < 2) return;
+  attachedMisses = 0;
+  backendAttached = false;
+  feedTrusted = false; // proving the owner again is cheap compared to acting on a dead one
+  refreshTray();
+}
+
+/** The feed read the inbox watcher uses: a failed one also checks that an attached backend lives. */
+async function readFeedWatchingBackend(space) {
+  const feed = await readFeed(space);
+  if (feed === null) await forgetAttachedBackendIfGone();
+  return feed;
 }
 
 let feedTrusted = false; // the server proved it knows the owner token; checked again after a failure
@@ -1215,7 +1248,7 @@ if (!app.requestSingleInstanceLock()) {
     // The feed (space `me`, the owner's) announced as PPMA notifications (#629, ADR-0038 point 4).
     // Its open questions also open the question window, answered through the feed (#738).
     inbox = watchInbox({
-      read: readFeed,
+      read: readFeedWatchingBackend,
       announce: (notice) => (Notification.isSupported() ? showNotice(notice, () => openFeedItem(notice.itemId)) : false),
       // where notifications cannot show, claim nothing: the connector's own path still shows
       claim: (id) => Notification.isSupported() && claimOnce(id),

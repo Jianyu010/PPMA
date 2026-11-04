@@ -193,6 +193,162 @@ def test_the_tray_refreshes_when_the_backend_becomes_ready() -> None:
     assert shell.index("refreshTray();", ready) < shell.index("startNotices(", ready)
 
 
+def test_a_restart_shows_the_starting_state_until_it_finishes() -> None:
+    """#2293 F5: the menu says "starting…" while the backend is down, the real state after.
+
+    ``restartSidecar`` cleared the sidecar and set ``restartingSidecar`` without rebuilding the
+    menu, so the disabled CLI item kept its pre-restart action label for the whole downtime and
+    only an unrelated refresh after the restart replaced it.
+    """
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    block = shell.split("let restartingSidecar = false;", 1)[1].split(
+        "/**\n * Is the backup at", 1
+    )[0]
+    scenario = _node(
+        f"""
+        const vm = require("node:vm");
+        const refreshes = [];
+        const started = [];
+        const sandbox = {{
+          t: require({I18N}).t, // main.js's words (#1042)
+          sidecar: {{ pid: 1 }},
+          stopSidecar: async () => {{}},
+          portAnswers: async () => false,
+          ensurePpma: async () => {{
+            started.push(vm.runInContext("restartingSidecar", sandbox));
+            return {{ ok: true }};
+          }},
+          refreshTray: () => {{ refreshes.push(vm.runInContext("restartingSidecar", sandbox)); }},
+        }};
+        vm.createContext(sandbox);
+        vm.runInContext({json.dumps("let restartingSidecar = false;" + block)}, sandbox);
+        (async () => {{
+          const result = await vm.runInContext("restartSidecar()", sandbox);
+          console.log(JSON.stringify({{ result, refreshes, started }}));
+        }})().catch((e) => {{ console.error(e); process.exitCode = 1; }});
+        """,
+        module=False,
+    )
+    assert isinstance(scenario, dict)
+    assert scenario["result"] == {"ok": True}
+    # One rebuild while the restart is in progress, one once it is over.
+    assert scenario["refreshes"] == [True, False]
+    assert scenario["started"] == [True]
+
+
+def test_the_shell_forgets_an_attached_backend_that_went_away() -> None:
+    """#2293 F4: an attached PPMA is not this shell's child, so nothing observes it exiting.
+
+    The labels kept saying `(attached)` and told the owner to quit a PPMA that was already gone.
+    Two consecutive polls that find the port dead are evidence enough to clear the flag, while a
+    single miss (that server restarting) is not.
+    """
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    block = (
+        "let attachedMisses = 0;"
+        + shell.split("let attachedMisses = 0;", 1)[1].split("let feedTrusted = false;", 1)[0]
+    )
+    scenario = _node(
+        f"""
+        const vm = require("node:vm");
+        const answers = [false, false, true];
+        const refreshes = [];
+        const sandbox = {{
+          sidecar: null,
+          backendAttached: true,
+          ppmaIsUp: async () => answers.shift(),
+          readFeed: async () => null,
+          refreshTray: () => {{ refreshes.push(vm.runInContext("backendAttached", sandbox)); }},
+        }};
+        vm.createContext(sandbox);
+        vm.runInContext({json.dumps(block)}, sandbox);
+        (async () => {{
+          const reads = [];
+          for (let i = 0; i < 3; i += 1) {{
+            reads.push(await vm.runInContext("readFeedWatchingBackend('me')", sandbox));
+          }}
+          console.log(JSON.stringify({{ reads, refreshes,
+            attached: vm.runInContext("backendAttached", sandbox) }}));
+        }})().catch((e) => {{ console.error(e); process.exitCode = 1; }});
+        """,
+        module=False,
+    )
+    assert isinstance(scenario, dict)
+    assert scenario["reads"] == [None, None, None]
+    assert scenario["attached"] is False
+    assert scenario["refreshes"] == [False]
+    # The watcher reads through the wrapper, or nothing would ever notice.
+    assert "read: readFeedWatchingBackend" in shell
+
+
+def test_one_dead_poll_does_not_forget_an_attached_backend() -> None:
+    """#2293 F4: a single miss is that server restarting, not evidence it is gone."""
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    block = (
+        "let attachedMisses = 0;"
+        + shell.split("let attachedMisses = 0;", 1)[1].split("let feedTrusted = false;", 1)[0]
+    )
+    scenario = _node(
+        f"""
+        const vm = require("node:vm");
+        const answers = [false, true];
+        const refreshes = [];
+        const sandbox = {{
+          sidecar: null,
+          backendAttached: true,
+          ppmaIsUp: async () => answers.shift(),
+          readFeed: async () => null,
+          refreshTray: () => {{ refreshes.push(1); }},
+        }};
+        vm.createContext(sandbox);
+        vm.runInContext({json.dumps(block)}, sandbox);
+        (async () => {{
+          await vm.runInContext("readFeedWatchingBackend('me')", sandbox);
+          await vm.runInContext("readFeedWatchingBackend('me')", sandbox);
+          console.log(JSON.stringify({{ refreshes,
+            attached: vm.runInContext("backendAttached", sandbox) }}));
+        }})().catch((e) => {{ console.error(e); process.exitCode = 1; }});
+        """,
+        module=False,
+    )
+    assert isinstance(scenario, dict)
+    assert scenario["attached"] is True
+    assert scenario["refreshes"] == []
+
+
+def test_the_shell_never_forgets_the_sidecar_it_started() -> None:
+    """#2293 F4: only an attached backend can vanish unseen; our own child has an exit handler."""
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    block = (
+        "let attachedMisses = 0;"
+        + shell.split("let attachedMisses = 0;", 1)[1].split("let feedTrusted = false;", 1)[0]
+    )
+    scenario = _node(
+        f"""
+        const vm = require("node:vm");
+        let probed = 0;
+        const sandbox = {{
+          sidecar: {{ pid: 7 }},
+          backendAttached: false,
+          ppmaIsUp: async () => {{ probed += 1; return false; }},
+          readFeed: async () => null,
+          refreshTray: () => {{}},
+        }};
+        vm.createContext(sandbox);
+        vm.runInContext({json.dumps(block)}, sandbox);
+        (async () => {{
+          await vm.runInContext("readFeedWatchingBackend('me')", sandbox);
+          console.log(JSON.stringify({{ probed,
+            attached: vm.runInContext("backendAttached", sandbox) }}));
+        }})().catch((e) => {{ console.error(e); process.exitCode = 1; }});
+        """,
+        module=False,
+    )
+    assert isinstance(scenario, dict)
+    assert scenario["probed"] == 0
+    assert scenario["attached"] is False
+
+
 def test_windows_cli_isolation_and_update_are_mutually_exclusive() -> None:
     """The update cannot slip in while the confirmation dialog or restart is pending."""
     shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
