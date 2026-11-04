@@ -577,6 +577,27 @@ class WeeklyCheckpointTests(unittest.TestCase):
                 assert self.assess()["checkpoint"]["state"] != "PASS"
                 assert self.gh.posts == []
 
+    def test_a_blocked_checkpoint_never_carries_the_full_cadence_contract(self) -> None:
+        """F40: the contract copied from an OBSERVED_PASS proof dies with any refusal."""
+
+        def complete_live(payload: dict[str, Any]) -> None:
+            path = "weekly-scenarios/scenario-execution.json"
+            payload[path].update(
+                {
+                    "recovery_verdict": "PASS",
+                    "performance_verdict": "PASS",
+                    "recovery_sha": B,
+                    "performance_sha": B,
+                }
+            )
+
+        self.gh.replace("weekly", complete_live)
+        self.gh.nightly["conclusion"] = "failure"
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "BLOCKED"
+        assert result["full_cadence_contract"] == "NOT_AUTHORIZED"
+        assert self.gh.posts == []
+
     def test_superseded_attempt_before_the_write_never_writes(self) -> None:
         # Reads of the source run: advance 1, proof 2, proof refresh 3, advance final 4.
         self.gh.flip_after = 3

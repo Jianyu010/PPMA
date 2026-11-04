@@ -272,6 +272,9 @@ def advance(
     def block(reason: str, *, state: str = "BLOCKED") -> dict[str, Any]:
         # Every reason is bounded here so the receipt always fits its upload shape.
         result["checkpoint"] = {"state": state, "reason": _flat(reason), "ref": None}
+        # F40: a refused checkpoint never carries the proof's full-cadence contract; the
+        # contract belongs to a verified run, not to a receipt that refused its checks.
+        result["full_cadence_contract"] = "NOT_AUTHORIZED"
         return result
 
     if (
