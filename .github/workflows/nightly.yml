@@ -1284,7 +1284,17 @@ jobs:
       LIVE_ON: >-
         ${{ ((github.event_name == 'schedule' || inputs.night) && vars.SOAK_NIGHTLY == 'true')
         || (github.event_name == 'workflow_dispatch' && inputs.soak) }}
+    outputs:
+      # F33: the job can conclude 'success' with the lane off (its steps are LIVE_ON-gated),
+      # so the tag job's receipt gate reads this to tell "no lane tonight" from "lane ran
+      # but produced no receipt" (which fails closed).
+      ran: ${{ steps.lane-state.outputs.ran }}
     steps:
+      - name: Record whether the scenario lane ran
+        if: ${{ always() }}
+        id: lane-state
+        run: echo "ran=$LIVE_ON" >> "$GITHUB_OUTPUT"
+
       - name: The scenario lane is off
         if: ${{ env.LIVE_ON != 'true' }}
         run: echo "The scenario lane runs with the soak; the owner sets SOAK_NIGHTLY=true (#527)."
@@ -1759,11 +1769,13 @@ jobs:
         # uploaded. The artifact is resolved across attempts (a tag-only re-run of a
         # failed job bumps GITHUB_RUN_ATTEMPT, #1316): the newest scenarios-<run>-*
         # artifact is this run's evidence, wherever it was uploaded. When the lane
-        # concluded but no artifact exists, or a listed artifact fails to download or
+        # executed but no artifact exists, or a listed artifact fails to download or
         # parse, this strict step fails and the tag step never runs: the gate fails
-        # closed instead of silently switching off. Only a 'skipped' lane (SOAK_NIGHTLY
-        # off) leaves the gate off, and decide() makes a skipped lane no promotion
-        # evidence either way (a full night needs the soak, which needs the lane on).
+        # closed instead of silently switching off. A lane that did not run tonight
+        # (F33: its job still reports 'success' when LIVE_ON is false) leaves the gate
+        # off through the job's ran output; decide() makes a lane-off night no
+        # promotion evidence either way (a full night needs the soak, which needs the
+        # lane on).
         id: scenario-receipt
         if: ${{ always() }}
         timeout-minutes: 5
@@ -1773,19 +1785,24 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/scenario-receipt"
-          lane=$(python3 -I -c 'import json,os; print(json.loads(os.environ["NEEDS"]).get("scenarios-live",{}).get("result") or "")')
+          lane_info=$(python3 -I -c 'import json,os; n=json.loads(os.environ["NEEDS"]).get("scenarios-live",{}); print(n.get("result") or "", n.get("outputs",{}).get("ran") or "")')
+          lane_result=${lane_info%% *}
+          lane_ran=${lane_info##* }
           prefix="scenarios-${GITHUB_RUN_ID}-"
-          id=$(curl -fsSL --connect-timeout 10 --max-time 20 --retry 3 --retry-delay 2 --retry-all-errors \
+          curl -fsSL --connect-timeout 10 --max-time 20 --retry 3 --retry-delay 2 --retry-all-errors \
             -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
-            | python3 -I - "$prefix" <<'PY'
+            -o "$RUNNER_TEMP/scenario-receipt/artifacts.json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100"
+          id=$(python3 -I - "$prefix" "$RUNNER_TEMP/scenario-receipt/artifacts.json" <<'PY'
           import json
           import re
           import sys
 
-          prefix = sys.argv[1]
+          prefix, listing = sys.argv[1], sys.argv[2]
+          with open(listing, encoding="utf-8") as handle:
+              artifacts = json.load(handle).get("artifacts", [])
           best = None
-          for artifact in json.load(sys.stdin).get("artifacts", []):
+          for artifact in artifacts:
               match = re.fullmatch(re.escape(prefix) + r"(\d+)", artifact.get("name") or "")
               if match and (best is None or int(match.group(1)) > best[0]):
                   best = (int(match.group(1)), artifact["id"])
@@ -1793,11 +1810,11 @@ jobs:
           PY
           )
           if [ -z "$id" ]; then
-            if [ "$lane" = "skipped" ] || [ -z "$lane" ]; then
+            if [ "$lane_result" = "skipped" ] || [ "$lane_ran" != "true" ]; then
               echo "The scenario lane did not run; the coverage gate stays off."
               exit 0
             fi
-            echo "::error::scenarios-live concluded '${lane}' but its receipt artifact is missing; refusing to tag without coverage evidence"
+            echo "::error::scenarios-live ran but its receipt artifact is missing; refusing to tag without coverage evidence"
             exit 1
           fi
           curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-delay 2 --retry-all-errors \

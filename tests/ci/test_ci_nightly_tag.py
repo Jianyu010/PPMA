@@ -9,6 +9,10 @@ from __future__ import annotations
 import io
 import json
 import re
+import subprocess
+import sys
+import tempfile
+import textwrap
 import urllib.error
 from email.message import Message
 from pathlib import Path
@@ -474,12 +478,22 @@ def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     listed = set(re.search(r"for f in ([^;]+);", fetch).group(1).replace("\\", " ").split())  # type: ignore[union-attr]
     assert {f"{name}.py" for name in script_closure("ci_nightly_tag")} <= listed
     # #2039 F8/F27: the tag job resolves the scenarios receipt across attempts and
-    # fails closed when the lane concluded without an artifact.
-    assert "actions/runs/$GITHUB_RUN_ID/artifacts" in tag["steps"][1]["run"]
-    assert "scenarios-" in tag["steps"][1]["run"]
-    assert "refusing to tag without coverage evidence" in tag["steps"][1]["run"]
+    # fails closed when the lane ran but produced no artifact (F33: the lane's own
+    # 'ran' output, since the job reports success even when LIVE_ON is false).
+    receipt = tag["steps"][1]["run"]
+    assert "actions/runs/$GITHUB_RUN_ID/artifacts" in receipt
+    assert "scenarios-" in receipt
+    assert "artifacts.json" in receipt  # F32: the listing goes to a file, never a pipe
+    assert 'get("outputs",{}).get("ran")' in receipt
+    assert "refusing to tag without coverage evidence" in receipt
     assert "--scenario-receipt" in tag["steps"][2]["run"]
     assert "scripts.ci_nightly_tag" in tag["steps"][2]["run"]
+    # F33: the lane job exposes whether it actually executed tonight.
+    assert jobs["scenarios-live"]["outputs"] == {"ran": "${{ steps.lane-state.outputs.ran }}"}
+    lane_steps = jobs["scenarios-live"]["steps"]
+    record = next(step for step in lane_steps if step.get("id") == "lane-state")
+    assert record["if"] == "${{ always() }}"
+    assert 'echo "ran=$LIVE_ON"' in record["run"]
 
 
 def test_a_skipped_scenarios_live_lane_is_not_a_red_night() -> None:
@@ -491,6 +505,43 @@ def test_a_skipped_scenarios_live_lane_is_not_a_red_night() -> None:
     decision = _decide(needs=red)
     assert decision.tag is None
     assert "scenarios-live" in decision.reason
+
+
+def test_the_receipt_step_artifact_picker_runs_against_a_listing_file() -> None:
+    """F32: execute the step's embedded picker for real (a pipe+heredoc silently broke it)."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    receipt = workflow["tag"]["steps"][1]["run"]
+    # The first embedded block is the artifact picker; it must read a listing file,
+    # never piped stdin (which the heredoc already consumed as its own program).
+    assert 'python3 -I - "$prefix" "$RUNNER_TEMP/scenario-receipt/artifacts.json"' in receipt
+    script = textwrap.dedent(receipt.split("<<'PY'\n", 1)[1].split("\nPY", 1)[0])
+    assert "sys.argv[2]" in script
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp = Path(tmp_dir)
+
+        def pick(entries: list[tuple[str, int]]) -> str:
+            listing = tmp / f"listing-{abs(hash(tuple(entries))) % 9973}.json"
+            listing.write_text(
+                json.dumps({"artifacts": [{"name": name, "id": num} for name, num in entries]}),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [sys.executable, "-I", "-", "scenarios-7-", str(listing)],
+                input=script,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return result.stdout.strip()
+
+        # The newest attempt of THIS run wins; another run's never satisfies it.
+        entries = [("scenarios-7-1", 101), ("scenarios-7-3", 303), ("scenarios-8-1", 801)]
+        assert pick(entries) == "303"
+        assert pick([("scenarios-7-2", 202)]) == "202"
+        # A tag-only re-run (attempt bumped, #1316) still finds attempt 1's receipt.
+        assert pick([("scenarios-7-1", 101)]) == "101"
+        assert pick([("other-9-1", 901), ("scenarios-77-1", 771)]) == ""
 
 
 def test_the_closure_reads_every_name_of_a_multi_name_import() -> None:
