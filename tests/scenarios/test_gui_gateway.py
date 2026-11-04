@@ -333,6 +333,51 @@ def test_models_probe_refuses_redirects_off_loopback() -> None:
         target_thread.join(timeout=5)
 
 
+def test_close_delimited_response_ends_for_the_client() -> None:
+    """F20: a body the child ends by closing the connection must reach the client's EOF."""
+
+    class _CloseStub(BaseHTTPRequestHandler):
+        # BaseHTTPRequestHandler's default HTTP/1.0: no Content-Length, the body ends
+        # when the handler returns and the connection closes.
+        def log_message(self, *_args: Any) -> None:
+            return None
+
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"closed": true}')
+            self.wfile.flush()
+
+    inner = _Server(("127.0.0.1", 0), _CloseStub)
+    inner_thread = threading.Thread(target=inner.serve_forever, kwargs={"poll_interval": 0.05})
+    inner_thread.start()
+    settings = _Settings()
+    handler = type(
+        "GatewayHandlerF20",
+        (_Handler,),
+        {"_settings": settings, "_inner_port": inner.server_address[1]},
+    )
+    proxy = _Server(("127.0.0.1", 0), handler)
+    proxy_thread = threading.Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.05})
+    proxy_thread.start()
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", proxy.server_address[1], timeout=5)
+        connection.request("GET", "/raw")
+        response = connection.getresponse()
+        assert response.status == 200
+        # Without the fix both sides wait on each other and this read hangs past 5 s.
+        assert json.loads(response.read()) == {"closed": True}
+        connection.close()
+    finally:
+        proxy.shutdown()
+        proxy.server_close()
+        proxy_thread.join(timeout=5)
+        inner.shutdown()
+        inner.server_close()
+        inner_thread.join(timeout=5)
+
+
 def test_stop_child_terminates_by_pid_without_a_group_signal() -> None:
     """F8: the child shares the gateway's group, so teardown must signal the PID, not a PGID."""
     from tests.scenarios.gui_gateway import _stop_child

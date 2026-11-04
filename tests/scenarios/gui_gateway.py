@@ -454,6 +454,10 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header(bheader.decode("latin-1"), braw_value.decode("latin-1"))
             self.send_header("Connection", "close")
             self.end_headers()
+            # Announcing the header is not enough: the server side only closes the client
+            # socket when the handler's own flag says so (a close-delimited body ends only
+            # when this socket closes, #2302 F20).
+            self.close_connection = True
             self.wfile.write(rest)
             self.wfile.flush()
             selector = selectors.DefaultSelector()
@@ -471,9 +475,14 @@ class _Handler(BaseHTTPRequestHandler):
                                 self.wfile.write(data)
                                 self.wfile.flush()
                             else:
+                                # Upstream EOF ends a close-delimited body: stop the loop so the
+                                # handler closes the client too, or both sides wait on each
+                                # other until the client's own timeout (#2302 F20).
                                 inner_open = False
+                                client_open = False
                                 with suppress(OSError):
                                     selector.unregister(inner)
+                                break
                         else:
                             data = self.connection.recv(65536)
                             if data:
