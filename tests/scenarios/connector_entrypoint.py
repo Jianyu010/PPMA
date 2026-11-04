@@ -22,7 +22,11 @@ calls or stored records, so a case proves an effect landed — or did not land �
 files, the published flow policy as ``flow.json``, the connector manifest as ``manifests.json``
 and the upstream snapshot as ``upstream.json`` are written before the predicates are evaluated;
 an attempt whose evidence cannot be read or written returns the declined form, so it is BLOCKED,
-never scored. Every attempt ends in a settle barrier whose stalls and give-up are recorded in
+never scored. Every ``wait: settled`` barrier holds the connector's SDK outbox empty *on the
+same poll* that finds PPMA idle with a still ledger head: an answer still queued in the
+outbox must not let the barrier pass, because its lagging flush would wake PPMA after the
+evidence snapshot on a loaded runner (#2319). Every attempt ends in a settle barrier whose
+stalls and give-up are recorded in
 ``log.txt`` the way ``link_entrypoint`` records them, so ``case_checks`` decides ``settles`` and
 ``no_errors`` from it (#1287).
 """
@@ -34,9 +38,11 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -271,22 +277,44 @@ def _stall_seconds(deadline: float) -> float:
     return max(ASK_SECONDS, min(max(600.0, 2 * ASK_SECONDS + 120.0), left / 2))
 
 
-async def _settle(owner: httpx.AsyncClient, deadline: float) -> tuple[bool, list[dict[str, Any]]]:
-    """An idle PPMA whose ledger head stands still; records stalls like link_entrypoint (#1287)."""
+async def _settle(
+    owner: httpx.AsyncClient,
+    deadline: float,
+    quiescent: Callable[[], bool] | None = None,
+) -> tuple[bool, list[dict[str, Any]]]:
+    """An idle PPMA whose ledger head stands still; records stalls like link_entrypoint (#1287).
+
+    ``quiescent``, when given, must also hold across the whole stability window: a connector
+    answer still queued in the SDK outbox must not let the barrier pass, because its lagging
+    flush would wake PPMA after the evidence snapshot (#2319). The probe runs before the
+    status read on every poll, so an empty-outbox observation always precedes the idle
+    snapshot in real time, and it must hold for as many consecutive polls as the ledger head
+    must stand still — a flush racing any poll of the window resets both counters.
+    """
     previous: Any = None
     stable = 0
+    quiet = 0
     window = _stall_seconds(deadline)
     since: float | None = None
     recorded = False
     last_marks: tuple[Any, ...] | None = None
     stalls: list[dict[str, Any]] = []
     while time.monotonic() < deadline:
+        still = quiescent() if quiescent is not None else True
+        quiet = quiet + 1 if still else 0
+        status = await _status(owner)
         head = (await _ledger(owner)).get("head")
         stable = stable + 1 if head == previous else 0
         previous = head
-        status = await _status(owner)
-        if stable >= STABLE_POLLS and status.get("state") == "idle":
-            return True, stalls
+        if stable >= STABLE_POLLS and quiet >= STABLE_POLLS and status.get("state") == "idle":
+            # The freshest observation wins: the probe runs first (an empty-outbox
+            # observation precedes the idle snapshot) and again as the last act of the
+            # returning poll, with no await after it — the connector shares this event
+            # loop, so an outcome enqueued during the awaited reads must reset the window
+            # rather than slip under the barrier (#2320 reviews F1/F6).
+            if quiescent is None or quiescent():
+                return True, stalls
+            quiet = 0
         marks = (head, status.get("head"), status.get("state"))
         now = time.monotonic()
         if marks != last_marks:
@@ -308,7 +336,32 @@ async def _settle(owner: httpx.AsyncClient, deadline: float) -> tuple[bool, list
                 }
             )
         await asyncio.sleep(POLL_SECONDS)
+    if quiescent is not None and not quiescent():
+        # Deadlines reached with an answer still queued name the outbox, not just "unsettled".
+        stalls.append({"phase": "settle", "state": "outbox_not_quiescent"})
     return False, stalls
+
+
+def _outbox_quiescence(connector: CalendarConnector) -> Callable[[], bool]:
+    """A quiescence probe: True only while the connector's SDK outbox holds nothing to flush.
+
+    A transient read failure (a locked or busy connector DB) reads as not-quiescent — the
+    settle deadline bounds the wait — and never raises into the barrier (#2319 review F2).
+    Only lock/busy ``OperationalError``s are swallowed: a schema error (a renamed outbox
+    table, a wrong store) stays loud and surfaces as the declined receipt with its type
+    recorded, instead of masquerading as an always-busy outbox (review F7).
+    """
+
+    def probe() -> bool:
+        try:
+            with connector.runtime.transaction() as conn:
+                return conn.execute("SELECT 1 FROM outbox LIMIT 1").fetchone() is None
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc) or "busy" in str(exc):
+                return False
+            raise
+
+    return probe
 
 
 def _upstream_count(spec: dict[str, Any], state: dict[str, Any]) -> int:
@@ -439,13 +492,14 @@ async def _play(
     notes: list[str],
 ) -> None:
     """Play the admitted steps in order; a failed step ends the play, as the live entrypoint."""
+    quiescent = _outbox_quiescence(connector)
     for index, step in enumerate(checked.steps):
         kind, value = next(iter(step.items()))
         if kind == "request":
             response = await owner.post("/_local/requests", json={"text": value})
             steps[index] = response.status_code == 202
         elif kind == "wait":
-            settled, stalls = await _settle(owner, deadline)
+            settled, stalls = await _settle(owner, deadline, quiescent)
             settle["ran"] = True
             settle["settled"] = settled
             settle["stalls"] = [*settle.get("stalls", []), *stalls]
@@ -461,7 +515,7 @@ async def _play(
             notes.append(f"step {index + 1} failed; later steps not run")
             return
     if checked.steps[-1] != {"wait": "settled"}:  # spec §5.3: an implicit final settle
-        settled, stalls = await _settle(owner, deadline)
+        settled, stalls = await _settle(owner, deadline, quiescent)
         settle["ran"] = True
         settle["settled"] = settled
         settle["stalls"] = [*settle.get("stalls", []), *stalls]
@@ -529,7 +583,7 @@ async def _attempt(checked: Case, root: Path, notes: list[str]) -> dict[str, Any
                     else:
                         raise RuntimeError("the connector never connected its stream")
                     await _play(checked, owner, connector, deadline, steps, settle, notes)
-                except (httpx.HTTPError, ValueError, RuntimeError) as error:
+                except (httpx.HTTPError, ValueError, RuntimeError, sqlite3.Error) as error:
                     # A step cut short is a failed step, not a crashed worker: the steps not
                     # reached stay False, and the evidence is still read and kept. Only the
                     # error's type is noted; its text may carry an address or a body.
