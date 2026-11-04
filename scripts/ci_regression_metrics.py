@@ -1256,7 +1256,9 @@ def resolve_best_verified_reference(
                     relative_mad = None
             threshold = 5.0
             if name in LATENCY_METRICS and relative_mad is not None and relative_mad > 5:
-                threshold = max(5.0, _finite_computed(3 * relative_mad))
+                # The persisted reference and bridge validators require 0 <= tolerance <= 1,
+                # so the tuned bar caps at 100% no matter how large the measured variance is.
+                threshold = min(100.0, max(5.0, _finite_computed(3 * relative_mad)))
             allowance = threshold / 100.0
             if name == "accuracy_score":
                 direction = "higher"
@@ -1966,10 +1968,22 @@ def _compare_from_snapshot(
             if breached:
                 state = "WARN"
 
+        # Escalation is measured from the bar that raised the warning. A non-resource metric
+        # with an inherited envelope escalates from the tighter of its own calibrated limit
+        # and that envelope — never the looser envelope alone (F37).
+        own_limit = b_metric.get("limit")
+        escalation_limit = limit
+        if escalation_limit is None and envelope_limit is not None and own_limit is not None:
+            own_limit_f = float(own_limit)
+            if direction == "higher":
+                escalation_limit = max(own_limit_f, envelope_limit)
+            else:
+                escalation_limit = min(own_limit_f, envelope_limit)
+
         if state == "WARN" and _escalates(
             current=float(current),
             percent=percent,
-            limit=limit if limit is not None else envelope_limit,
+            limit=escalation_limit,
             threshold=threshold,
             direction=direction,
         ):
@@ -2029,8 +2043,9 @@ def markdown_summary(report: dict[str, Any]) -> str:
     else:
         lines.extend(
             (
-                "| Metric | Prior median (n=5) | Candidate median | Signed Δ | Δ% | Result |",
-                "|---|---:|---:|---:|---:|---|",
+                "| Metric | Reference | Prior median (n=5) | Candidate median "
+                "| Signed Δ | Δ% | Result |",
+                "|---|---:|---:|---:|---:|---:|---|",
             )
         )
         for name, item in report["metrics"].items():
@@ -2039,7 +2054,8 @@ def markdown_summary(report: dict[str, Any]) -> str:
             percent = item["delta_percent"]
             percentage = f"{percent:+.2f}%" if percent is not None else "n/a (zero base)"
             lines.append(
-                f"| `{name}` | {item['baseline']['median']:.3f} | "
+                f"| `{name}` | {item['best_verified']['reference']:.3f} | "
+                f"{item['baseline']['median']:.3f} | "
                 f"{item['candidate']['median']:.3f} | {item['delta']:+.3f} | "
                 f"{percentage} | {item['state']} |"
             )
@@ -2171,15 +2187,17 @@ def scenario_markdown(report: dict[str, Any]) -> str:
     if flagged:
         lines.extend(
             (
-                "| Case | Metric | Prior median | Candidate median | Signed Δ | Δ% | State |",
-                "|---|---|---:|---:|---:|---:|---|",
+                "| Case | Metric | Reference | Prior median | Candidate median "
+                "| Signed Δ | Δ% | State |",
+                "|---|---|---|---:|---:|---:|---:|---|",
             )
         )
         for case_id, name, item in flagged:
             percent = item["delta_percent"]
             shown = f"{percent:+.2f}%" if percent is not None else "n/a (zero base)"
             lines.append(
-                f"| `{case_id}` | `{name}` | {item['baseline']['median']:.3f} | "
+                f"| `{case_id}` | `{name}` | {item['best_verified']['reference']:.3f} | "
+                f"{item['baseline']['median']:.3f} | "
                 f"{item['candidate']['median']:.3f} | {item['delta']:+.3f} | {shown} | "
                 f"{item['state']} |"
             )
@@ -2245,6 +2263,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--changed-scope", help="documented scope change for reset/bridge")
     parser.add_argument("--from-run", type=Path, help="prior stratum runner's run.json for bridge")
+    parser.add_argument(
+        "--from-expected-sha",
+        help="exact, trusted tested commit SHA of --from-run; bridges normally span commits",
+    )
     parser.add_argument("--retained-workload", help="retained workload case_id for bridge")
     parser.add_argument(
         "--inherited-envelope", help="path to JSON file or raw JSON for inherited envelope"
@@ -2293,7 +2315,8 @@ def main(argv: list[str] | None = None) -> int:
                     envelope = _read_json(env_path)
                 if not args.from_run:
                     raise MetricsError("bridge requires --from-run")
-                from_records = extract(_read_json(args.from_run), args.expected_sha)
+                from_sha = args.from_expected_sha or args.expected_sha
+                from_records = extract(_read_json(args.from_run), from_sha)
                 from_selected = [
                     r for r in from_records if r["key"]["case_id"] == retained_workload
                 ]

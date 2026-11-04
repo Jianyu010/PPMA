@@ -193,7 +193,8 @@ warns**, because it can mean a truncated answer. Improved latency/accuracy do no
 
 A metric is not judged by a bar it cannot clear. A latency metric whose historical MAD exceeds
 5% of its median is compared against a threshold tuned from that variance — three median absolute
-deviations, never below 5% — and the report records it as `threshold_percent`. A resource counter
+deviations, never below 5% and capped at 100% so the persisted tolerance stays within the
+reference validators' `0 ≤ tolerance ≤ 1` — and the report records it as `threshold_percent`. A resource counter
 is compared against a limit calibrated from its own baseline, `median + 3 × MAD`, recorded as
 `limit`; exceeding either is `WARN`, and `>20%` past the tuned bar is `CRITICAL`. Both are
 derived from the five green runs themselves, so a new baseline recalibrates them. All statuses
@@ -459,7 +460,11 @@ references per standard §4.1 and ADR-0021 Amendment 20:
 
 1. **Diagnostic trend vs. acceptance reference**: The recent-five-run median is preserved strictly
    as a diagnostic trend (`baseline.spread`). It is never used as the acceptance reference.
-   Acceptance decisions compare candidate cohorts against the `best_verified` reference.
+   Acceptance decisions compare candidate cohorts against the `best_verified` reference. The
+   Markdown reports render the acceptance reference as the baseline the signed Δ/Δ% are computed
+   against, with the rolling five-run median alongside as the diagnostic trend. When an inherited
+   envelope applies, escalation to `CRITICAL` is measured from the tighter of the metric's own
+   calibrated limit and that envelope — never from the looser envelope alone.
 2. **Bootstrap and confirmation (5+1 cohorts)**: A baseline bootstraps from five distinct green,
    comparable three-repeat cohorts (`PROVISIONAL`). A sixth independent green cohort confirms the
    quality and establishes the predeclared variability band (`CONFIRMED`).
@@ -484,6 +489,9 @@ references per standard §4.1 and ADR-0021 Amendment 20:
    preventing cumulative creep from repeated transitions (e.g. 100 → 104 → 108 or 100 → 200).
    Any regressing or incomparable bridge without explicit owner approval (`approved_by`, `reason`,
    quantified `old_bound`, `replacement_bound`, `changed_scope`, `retained_history`) is `BLOCKED`.
+   Bridges normally span commits: the CLI `bridge` action validates `--from-run` against
+   `--from-expected-sha` (falling back to `--expected-sha` only when the prior stratum's evidence
+   belongs to the same commit).
 8. **Owner-approved reset audit**: Explicit maintainer resets record quantified `old_bound`,
    `new_bound`, and `changed_scope` in tamper-evident reset markers, ensuring an append-only,
    auditable lineage.

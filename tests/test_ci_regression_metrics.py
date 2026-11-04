@@ -586,6 +586,22 @@ class TestRegressionMetrics(unittest.TestCase):
         far = self._compare(run(8, 200))["metrics"]
         assert far["wall_seconds"]["state"] == "CRITICAL"
 
+    def test_latency_allowance_is_capped_so_the_reference_stays_loadable(self) -> None:
+        """A relative MAD above 33% must not persist a tolerance the loader rejects (F36)."""
+        noisy = (100, 100, 400, 700, 700)
+        for i, value in enumerate(noisy, 1):
+            self._ingest(run(i, value))
+        # Sixth cohort confirms inside the (clamped) band: 400 <= 420 for tokens,
+        # 400 <= 1300 for the unclamped wall_seconds bar.
+        self._ingest(run(6, 400))
+        confirmed = self._compare(run(7, 500))
+        wall = confirmed["metrics"]["wall_seconds"]
+        assert wall["best_verified"]["tolerance_percent"] == 100.0
+        assert wall["best_verified"]["limit"] == 800.0
+        # The confirmed reference persists and reloads on the next comparison.
+        again = self._compare(run(8, 500))
+        assert again["metrics"]["wall_seconds"]["best_verified"]["tolerance_percent"] == 100.0
+
     def test_a_warning_escalates_past_its_own_bar_not_a_raw_twenty_percent(self) -> None:
         # A tuned latency bar above 20% used to consume its whole warning band: WARN was
         # unreachable for exactly the noisy metrics the tuning exists for (#2004 F1).
@@ -1089,6 +1105,24 @@ class TestRegressionMetrics(unittest.TestCase):
         # Rolling-five median is preserved as diagnostic trend:
         assert c109["metrics"]["input_tokens"]["baseline"]["median"] == 104
 
+    def test_markdown_baseline_column_is_the_acceptance_reference(self) -> None:
+        """F38: the rendered baseline must be the reference the delta is computed against."""
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        for i in range(7, 12):
+            self._ingest(run(i, 104))
+        report = self._compare(run(20, 104))
+        assert report["metrics"]["input_tokens"]["baseline"]["median"] == 104
+        assert report["metrics"]["input_tokens"]["best_verified"]["reference"] == 100
+        summary = markdown_summary(report)
+        assert "| Metric | Reference | Prior median (n=5) |" in summary
+        assert "| `input_tokens` | 100.000 | 104.000 |" in summary
+
+        flagged = compare_scenario(self.history, [extract(run(20, 109), SHA)[0]])
+        scenario = scenario_markdown(flagged)
+        assert "| Case | Metric | Reference | Prior median |" in scenario
+        assert "| 100.000 | 104.000 |" in scenario
+
     def test_sudden_regression_escalates_to_critical(self) -> None:
         """A worsening metric deviation greater than 20% escalates to CRITICAL."""
         for i in range(1, 7):
@@ -1459,6 +1493,38 @@ class TestRegressionMetrics(unittest.TestCase):
         rep = self._compare(cand)
         assert rep["metrics"]["input_tokens"]["state"] in ("WARN", "CRITICAL")
 
+    def test_escalation_uses_the_tighter_own_bar_not_the_inherited_envelope(self) -> None:
+        """F37: a loose inherited envelope must not downgrade a breach of the metric's own bar."""
+        for i in range(1, 7):
+            self._ingest(run(i, 100))
+        key_a = extract(run(1), SHA)[0]["key"]
+
+        r_new = run(10, 100)
+        r_new["model"] = "bridged-model"
+        key_new = extract(r_new, SHA)[0]["key"]
+
+        from scripts.ci_regression_metrics import register_bridge
+
+        register_bridge(
+            self.history,
+            from_key=key_a,
+            to_key=key_new,
+            retained_workload="core-confidence/respond-once",
+            inherited_envelope={
+                "input_tokens": {"reference": 100.0, "limit": 210.0, "tolerance": 1.0}
+            },
+        )
+        for i in range(10, 16):
+            r = run(i, 100)
+            r["model"] = "bridged-model"
+            self._ingest(r)
+
+        # Reference 100, own bar 105, inherited envelope 210: candidate 130 breaches the
+        # own bar past its 20% escalation margin (126) but not the envelope (252).
+        cand = run(30, 130)
+        cand["model"] = "bridged-model"
+        assert self._compare(cand)["metrics"]["input_tokens"]["state"] == "CRITICAL"
+
     def test_f4_f5_f12_export_confirmed_reference_validation(self) -> None:
         """export_confirmed_reference enforces single stratum, known cases, and metadata."""
         from scripts.ci_regression_metrics import export_confirmed_reference
@@ -1538,6 +1604,48 @@ class TestRegressionMetrics(unittest.TestCase):
         content = json.loads(bridges[0].read_text())
         assert content["retained_workload"] == "core-confidence/respond-once"
         assert content["inherited_envelope"]["input_tokens"]["limit"] == 105.0
+
+    def test_f40_cli_bridge_accepts_a_from_run_on_a_different_commit(self) -> None:
+        """Bridges span commits: --from-run needs its own trusted SHA (F40)."""
+        from_sha = "b" * 40
+        run_a = self.path / "run_a.json"
+        ra = run(1, 100)
+        ra["sha"] = from_sha
+        run_a.write_text(json.dumps(ra))
+        run_b = self.path / "run_b.json"
+        rb = run(2, 102)
+        rb["model"] = "model-b"
+        run_b.write_text(json.dumps(rb))
+
+        env_file = self.path / "envelope.json"
+        env_file.write_text(
+            json.dumps({"input_tokens": {"reference": 100.0, "limit": 105.0, "tolerance": 0.05}})
+        )
+
+        def bridge_args(*extra: str) -> list[str]:
+            return [
+                "bridge",
+                "--history",
+                str(self.history),
+                "--from-run",
+                str(run_a),
+                "--run",
+                str(run_b),
+                "--expected-sha",
+                SHA,
+                "--retained-workload",
+                "core-confidence/respond-once",
+                "--inherited-envelope",
+                str(env_file),
+                *extra,
+            ]
+
+        # Without the override the cross-commit --from-run is refused as stale evidence.
+        assert metrics_main(bridge_args()) == 2
+        assert metrics_main(bridge_args("--from-expected-sha", from_sha)) == 0
+        content = json.loads(next((self.history / "bridges").glob("*.json")).read_text())
+        assert content["from_key"]["model"] == "fixed-model"
+        assert content["to_key"]["model"] == "model-b"
 
     def test_f10_reset_requires_bounds_and_scope(self) -> None:
         """reset() fails closed when quantified bounds or scope are omitted."""
