@@ -1,0 +1,42 @@
+id: duplicate-outcome-settles-once
+title: A duplicate outcome after a restart settles once and never resends the command
+# #2048 weekly rollback safety: the scripted command is issued, a graceful restart lands,
+# and the executed outcome arrives. Reposting the byte-identical outcome message is deduped
+# by the doorbell (the event is dedupe-safe); posting a fresh outcome message answering the
+# same command is recorded as a second answer with the newest winning — and in neither case
+# is the command re-issued or its effect re-applied: one command row, exactly the memories
+# one effect produces. Fake row (D7): the doorbell dedupe, the work record and the Committer
+# run for real over SQLite; only the engine is a scripted offline stub — never live.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  apps:
+    - id: notes
+      tools:
+        - {name: notes.add_block, effect: create}
+  command: {tool: notes.add_block, args: {text: "from the scripted command"}}
+steps:
+  - engine: {set: fake}
+  - event: {app: notes, type: fake.note, payload: {text: "wake the scripted command"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GG}
+  - wait: {until: {ledger: {kind: command, count: ">=1"}}, seconds: 30}
+  - restart: {signal: term}
+  - outcome: {status: executed}
+  - wait: settled
+  - outcome: {status: executed, resend: same}
+  - outcome: {status: executed, resend: new}
+  - wait: settled
+predicates:
+  - ledger: {kind: command, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GG}, count: "==1"}
+  - ledger: {kind: outcome, where: {status: executed}, count: "==2"}
+  - ledger: {kind: memory, count: "==3"}
+source_tests:
+  - tests/api/test_system_outcome_admission.py
+  - tests/api/test_outbound_delivery.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case

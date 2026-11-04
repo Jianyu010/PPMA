@@ -1,0 +1,33 @@
+id: burst-does-not-starve-direct-requests
+title: A burst of concurrent events does not starve a direct request
+# #2048 weekly rollback safety: 24 events posted at once must not starve the interactive
+# path — the direct request posted right behind them is still accepted and answered, every
+# burst event is recorded and decided exactly once, and the queue delay shows up as a number:
+# status.burst records each event's acceptance latency, the burst total and the request's own
+# acceptance, bounded by the predicates below. Fake row (D7): the real lanes, the scheduler
+# and the Committer run over SQLite; only the engine is a scripted offline stub — never live.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: route
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+steps:
+  - engine: {set: fake}
+  - burst: {count: 24, request: "What do you know about my notes?"}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: "==24"}
+  - ledger: {kind: memory, count: ">=24"}
+  - status: {path: burst.accepted, value: 24}
+  - status: {path: burst.max_accept_ms, op: "<=", value: 30000}
+  - status: {path: burst.request_accepted, value: true}
+  - status: {path: burst.request_accept_ms, op: "<=", value: 5000}
+  - status: {path: inference.failures.permanent, value: 0}
+source_tests:
+  - tests/api/test_engine_outage_recovery.py
+  - tests/hyper_agent/adapters/agents/test_routing.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case

@@ -3,10 +3,12 @@ title: An engine outage keeps accepted events pending and decides them on restor
 goal: >
   The weekly checkpoint's outage edges hold on the assembled runtime seam (#2048): while the
   main engine is an address nothing answers, accepted events stay pending — neither dropped
-  nor half-decided — the retries stay bounded, and restoring the saved engine decides them
-  without a restart or a duplicate effect. The cases run the real EngineManager switch
+  nor half-decided — the retries stay bounded across every transient shape (a 429 burst, a
+  read timeout that names its retry_after, a dropped connection), a malformed answer is
+  classified permanent and retried zero times, and replacing the engine decides the pending
+  work without a restart or a duplicate effect. The cases run the real EngineManager switch
   (PUT /_local/engines/main), the real lane park loop (#679) and the real Committer over
-  SQLite, with the engine itself scripted offline at the checked-in _build seam; they are
+  SQLite, with the engines scripted offline at the checked-in _build seam; they are
   rehearsal-grade evidence on the fake row (D7), never a live-row observation.
 family: runtime
 feature_issue: 2048

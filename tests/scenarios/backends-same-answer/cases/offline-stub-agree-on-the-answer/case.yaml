@@ -1,0 +1,35 @@
+id: offline-stub-agree-on-the-answer
+title: Two scripted backends agree on the same answer substance
+# #2048 weekly rollback safety, the offline half of this scenario's goal: the same question
+# answered by the first scripted backend and then by the second (a different backend kind,
+# switched mid-run through the real PUT /_local/engines/main route) lands the same memory
+# twice — equivalent answer substance across an engine switch, no restart, zero permanent
+# failures. The live rows above prove the same goal on real providers (#807); this row pins
+# the assembled-seam wiring weekly on the deterministic fake row (D7, zero calls).
+tier: weekly
+status: probation
+implementation: automated
+differs_by: route
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+steps:
+  - engine: {set: fake, model: runtime-a}
+  - event: {app: notes, type: fake.note, payload: {text: "the same question"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GW}
+  - wait: settled
+  - engine: {set: second, model: runtime-b}
+  - event: {app: notes, type: fake.note, payload: {text: "the same question"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GX}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: "==2"}
+  - ledger: {kind: memory, where: {text: the same question}, count: "==2"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GW}, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GX}, count: "==1"}
+  - status: {path: engine_faults.second_calls.ingest.gate, op: ">=", value: 1}
+  - status: {path: inference.failures.permanent, value: 0}
+source_tests:
+  - tests/hyper_agent/test_engine_runtime.py
+  - tests/hyper_agent/adapters/agents/test_routing.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case
