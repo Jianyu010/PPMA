@@ -81,6 +81,12 @@ entries:
       - connector-mail-and-code
       - connector-smoke
 
+  # The weekly connector edge scenarios' own cases and fixtures move only their rows.
+  - paths:
+      - tests/scenarios/connector-mail-and-code/*
+      - tests/scenarios/connector-confirmed-writes/*
+    scenarios: [connector-mail-and-code, connector-confirmed-writes]
+
   # The contracts and conformance fixtures are what the core rules are stated against.
   - paths: [contracts/*, conformance/*]
     scenarios: [core-confidence, core-event-integrity, backends-same-answer]
