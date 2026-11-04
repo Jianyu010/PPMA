@@ -486,6 +486,13 @@ def ask_discipline(seen: Observation, *, in_row: int = MAX_ASKS_IN_ROW) -> Findi
         chain = 1
         if previous in chains and endings.get(previous, ("", 0))[0] == "answered":
             chain = chains[previous] + 1
+        else:
+            # A same-question re-ask not woken on the previous outcome (a timer, an event):
+            # it still extends that question's chain, so re-asking an unsettled question is
+            # capped by the in-row bound on any trigger, not only on answer wakes (#2312 F2).
+            same_past = [p for p in past if _same(p.question, question)]
+            if same_past and str(same_past[-1].id) in chains:
+                chain = chains[str(same_past[-1].id)] + 1
         chains[ask_id] = chain
         if chain > in_row:
             failures.append(f"ui.ask {ask_id} is ask {chain} in a row (most {in_row})")

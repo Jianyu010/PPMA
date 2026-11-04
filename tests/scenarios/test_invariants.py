@@ -530,6 +530,31 @@ def test_ask_discipline_unsettled_answer_reask_is_the_bounded_grid() -> None:
     assert verdict("ask_discipline", Observation(ledger=ledger(*entries))).ok
 
 
+def test_ask_discipline_caps_same_question_reasks_on_any_trigger() -> None:
+    """A same-question re-ask extends that question's chain even when its decision did not
+    wake on the previous ask's outcome, so re-asking an unsettled question is capped by the
+    in-row bound on any trigger, not only on answer wakes (#2312 F2)."""
+    question = "Which Saturday?"
+    entries: list[dict[str, Any]] = []
+    for index in range(1, MAX_ASKS_IN_ROW + 2):
+        label = f"a{index}"
+        entries.append(decision(f"d{index}", "e0", kind="event", commands=[label]))
+        entries.append(
+            command(
+                label,
+                f"d{index}",
+                "ui.ask",
+                target="inbox",
+                args={"question": question, "options": []},
+                at=T0 + timedelta(minutes=index),
+            )
+        )
+        entries.append(outcome(f"o{index}", label, result={"answer": "Not sure yet."}))
+    finding = verdict("ask_discipline", Observation(ledger=ledger(*entries)))
+    assert not finding.ok
+    assert "ask 4 in a row (most 3)" in (finding.reason or "")
+
+
 def _chain(length: int) -> Observation:
     entries: list[dict[str, Any]] = []
     for index in range(1, length + 1):
