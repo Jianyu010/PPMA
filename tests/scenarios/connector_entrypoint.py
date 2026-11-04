@@ -22,7 +22,10 @@ calls or stored records, so a case proves an effect landed — or did not land �
 files, the published flow policy as ``flow.json``, the connector manifest as ``manifests.json``
 and the upstream snapshot as ``upstream.json`` are written before the predicates are evaluated;
 an attempt whose evidence cannot be read or written returns the declined form, so it is BLOCKED,
-never scored. Every attempt ends in a settle barrier whose stalls and give-up are recorded in
+never scored. Every ``wait: settled`` barrier first drains the connector's SDK outbox and only
+then waits for an idle, still-headed PPMA: an answer still queued in the outbox must not slip
+under the barrier and wake PPMA after the evidence snapshot on a loaded runner (#2319).
+Every attempt ends in a settle barrier whose stalls and give-up are recorded in
 ``log.txt`` the way ``link_entrypoint`` records them, so ``case_checks`` decides ``settles`` and
 ``no_errors`` from it (#1287).
 """
@@ -82,6 +85,9 @@ WAIT_SECONDS = 60.0
 MARGIN_SECONDS = 20.0
 ASK_SECONDS = 120.0
 """The engine's default bound for one ask; a stall window floor, as in link_entrypoint (#564)."""
+OUTBOX_DRAIN_SECONDS = 30.0
+"""One barrier's bound for the connector's SDK outbox flush; the flush itself is
+milliseconds. Under a loaded runner it can lag enough to slip a whole settle barrier (#2319)."""
 CLOCK_START = datetime(2026, 10, 17, 12, tzinfo=UTC)
 """A fixed SDK clock, as the connector's own tests use one: instants stay deterministic."""
 SETUP_KEYS = frozenset({"connector", "grant"})
@@ -429,6 +435,43 @@ async def _provision(owner: httpx.AsyncClient) -> str:
     return token
 
 
+async def _drain_connector_outbox(
+    connector: CalendarConnector, index: int, notes: list[str]
+) -> bool:
+    """Wait until the connector's durable SDK outbox is empty, bounded.
+
+    A `wait: settled` barrier must not observe an idle PPMA while one of the connector's
+    answers (a command outcome, a reconcile echo) is still queued in the SDK outbox: under a
+    loaded runner the flush loop lags, the barrier passes on a momentarily idle PPMA, and the
+    late delivery wakes PPMA after the evidence snapshot — the `ends_idle False` flake of
+    #2319. Draining before every barrier makes idle-and-stable a deterministic quiescence,
+    the same ordering the connector-smoke entrypoint uses (#2045).
+    """
+    deadline = time.monotonic() + OUTBOX_DRAIN_SECONDS
+    while time.monotonic() < deadline:
+        with connector.runtime.transaction() as conn:
+            pending = conn.execute("SELECT 1 FROM outbox LIMIT 1").fetchone()
+        if pending is None:
+            return True
+        await asyncio.sleep(POLL_SECONDS)
+    notes.append(f"step {index + 1}: the connector outbox never drained")
+    return False
+
+
+async def _settle_barrier(
+    connector: CalendarConnector,
+    owner: httpx.AsyncClient,
+    deadline: float,
+    index: int,
+    notes: list[str],
+) -> tuple[bool, list[dict[str, Any]]]:
+    """The deterministic quiescence barrier: the connector's outbox drained, then the idle,
+    still-headed PPMA the settle check already defines."""
+    if not await _drain_connector_outbox(connector, index, notes):
+        return False, []
+    return await _settle(owner, deadline)
+
+
 async def _play(
     checked: Case,
     owner: httpx.AsyncClient,
@@ -445,7 +488,7 @@ async def _play(
             response = await owner.post("/_local/requests", json={"text": value})
             steps[index] = response.status_code == 202
         elif kind == "wait":
-            settled, stalls = await _settle(owner, deadline)
+            settled, stalls = await _settle_barrier(connector, owner, deadline, index, notes)
             settle["ran"] = True
             settle["settled"] = settled
             settle["stalls"] = [*settle.get("stalls", []), *stalls]
@@ -461,7 +504,9 @@ async def _play(
             notes.append(f"step {index + 1} failed; later steps not run")
             return
     if checked.steps[-1] != {"wait": "settled"}:  # spec §5.3: an implicit final settle
-        settled, stalls = await _settle(owner, deadline)
+        settled, stalls = await _settle_barrier(
+            connector, owner, deadline, len(checked.steps), notes
+        )
         settle["ran"] = True
         settle["settled"] = settled
         settle["stalls"] = [*settle.get("stalls", []), *stalls]
