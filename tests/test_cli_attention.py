@@ -52,13 +52,15 @@ def _day(
     }
 
 
-def _report(daily: list[dict[str, Any]], **totals: Any) -> dict[str, Any]:
+def _report(
+    daily: list[dict[str, Any]], *, timezone: str = "UTC", truncated: bool = False, **totals: Any
+) -> dict[str, Any]:
     return {
         "space": "me",
         "as_of": "2026-11-04T05:50:27+00:00",
         "from": "2026-11-02T00:00:00+00:00",
-        "timezone": "UTC",
-        "truncated": False,
+        "timezone": timezone,
+        "truncated": truncated,
         "limitations": ["Executed/rejected/modified are correctness proxies, not user ratings."],
         "totals": {
             "explicit_inputs": sum(day["explicit_inputs"] for day in daily),
@@ -99,7 +101,7 @@ def test_the_report_prints_the_four_numbers_and_the_targets() -> None:
     lines = cli._attention_report(report).splitlines()
 
     assert lines[0] == (
-        "North-star attention, space 'me', 3 UTC days through 2026-11-04 (today is partial)"
+        "North-star attention, space 'me', 3 days in UTC through 2026-11-04 (today is partial)"
     )
     assert lines[1].split() == ["DATE", "INPUTS", "AUTO/EXEC", "QUESTIONS", "UNWANTED", "BRIER"]
     assert lines[2].split() == ["2026-11-02", "5", "1/4", "2", "2", "0.200"]
@@ -188,3 +190,93 @@ def test_a_window_outside_one_to_366_days_is_refused(
 
     assert exit_info.value.code == 2
     assert "days" in capsys.readouterr().err
+
+
+def test_a_truncated_scan_says_its_counts_are_incomplete() -> None:
+    report = _report([_day("2026-11-02", inputs=1), _day("2026-11-03", inputs=1)], truncated=True)
+
+    lines = cli._attention_report(report).splitlines()
+
+    assert lines[4].split()[0] == "TOTAL"
+    assert lines[5] == (
+        "WARNING: the server's scan was truncated, so these counts and the targets may be "
+        "incomplete."
+    )
+    assert lines[6] == (
+        "Targets (#181): at most 3 explicit inputs a day, at most 1 unwanted interruption a day"
+    )
+
+
+def test_a_complete_scan_prints_no_warning() -> None:
+    report = _report([_day("2026-11-02")])
+
+    assert "truncated" not in cli._attention_report(report)
+
+
+def test_the_header_names_the_servers_own_zone() -> None:
+    # A server that cohorts days in another zone must not be labeled UTC by the printer.
+    report = _report([_day("2026-11-02")], timezone="Asia/Shanghai")
+
+    assert cli._attention_report(report).splitlines()[0] == (
+        "North-star attention, space 'me', 1 day in Asia/Shanghai through 2026-11-02 "
+        "(today is partial)"
+    )
+
+
+def test_a_server_written_date_cannot_drive_the_terminal() -> None:
+    # Dates are the server's text: an escape sequence in one must not reach the owner's screen.
+    report = _report(
+        [_day("2026-11-02\x1b[2J", inputs=9), _day("2026-11-03\x1b[1A")],
+        timezone="UTC\x1b]0;owned",
+    )
+
+    out = cli._attention_report(report)
+
+    assert "\x1b" not in out
+    assert "2026-11-02 [2J" in out
+    assert "days in UTC ]0;owned through" in out
+
+
+def test_a_busy_server_is_not_described_as_a_delivery_target(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from fastapi import FastAPI, HTTPException
+
+    app = FastAPI()
+
+    @app.get("/_local/metrics/attention")
+    def attention() -> dict[str, object]:
+        raise HTTPException(status_code=503, detail="the ledger is busy")
+
+    with helpers.served(app) as base:
+        code = cli.main(["attention", "--server", base])
+
+    out = capsys.readouterr()
+    assert code == 1
+    assert out.out == ""
+    assert "the ledger is busy" in out.err
+    assert "delivery" not in out.err
+
+
+def test_a_silent_server_sends_the_owner_back_to_the_report(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import asyncio
+
+    from fastapi import FastAPI
+
+    app = FastAPI()
+
+    @app.get("/_local/metrics/attention")
+    async def attention() -> dict[str, object]:
+        await asyncio.sleep(5)
+        return {}
+
+    with helpers.served(app) as base:
+        code = cli.main(["attention", "--server", base, "--timeout", "0.2"])
+
+    out = capsys.readouterr()
+    assert code == 1
+    assert "did not answer" in out.err
+    assert "narrow --days" in out.err
+    assert "ppma deliveries" not in out.err

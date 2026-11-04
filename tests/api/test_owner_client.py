@@ -250,14 +250,134 @@ def test_the_client_reads_the_attention_report() -> None:
 
 
 def test_a_report_this_client_cannot_read_is_a_refusal() -> None:
+    app = _app_returning({"daily": "not a list", "totals": {}})
+
+    with helpers.served(app) as base, pytest.raises(OwnerUnreadable, match="attention report"):
+        OwnerClient(base, "test-token").attention()
+
+
+def _app_returning(answer: dict[str, Any]) -> Any:
+    """A server that answers the attention route with exactly ``answer``."""
     from fastapi import FastAPI
 
     app = FastAPI()
 
     @app.get(ATTENTION_PATH)
     def attention() -> dict[str, Any]:
-        return {"daily": "not a list", "totals": {}}
+        return answer
 
+    return app
+
+
+def _row(**overrides: Any) -> dict[str, Any]:
+    """One cohort row as ``AttentionMetrics`` writes it, with every field the report reads."""
+    row: dict[str, Any] = {
+        "date": "2026-11-03",
+        "explicit_inputs": 2,
+        "actions_executed": 1,
+        "actions_auto": 1,
+        "actions_asked": 0,
+        "unknown_tools": 0,
+        "actions_issued": 1,
+        "questions": 0,
+        "questions_dismissed": 0,
+        "questions_unanswered_expired": 0,
+        "calibration_samples": 1,
+        "autonomous_share": 1.0,
+        "outcome_proxy_brier": 0.1,
+        "reliability": [],
+    }
+    row.update(overrides)
+    return row
+
+
+def _row_without(*missing: str) -> dict[str, Any]:
+    """A cohort row with ``missing`` fields deleted: what a renamed or older answer looks like."""
+    row = _row()
+    for key in missing:
+        del row[key]
+    return row
+
+
+def _report(**overrides: Any) -> dict[str, Any]:
+    """A whole report as ``AttentionMetrics`` writes it, with any field replaced."""
+    report: dict[str, Any] = {
+        "space": "me",
+        "truncated": False,
+        "timezone": "UTC",
+        "as_of": "2026-11-03T12:00:00+00:00",
+        "totals": _row(date="2026-11-03"),
+        "daily": [_row()],
+    }
+    report.update(overrides)
+    return report
+
+
+@pytest.mark.parametrize(
+    "daily",
+    [
+        ["2026-11-03"],
+        [_row_without("date")],
+        [{**_row(), "date": 20261103}],
+    ],
+    ids=["a-string", "a-row-without-a-date", "a-number-for-a-date"],
+)
+def test_a_day_this_client_cannot_read_is_a_refusal(daily: list[Any]) -> None:
+    app = _app_returning(_report(daily=daily))
+    with helpers.served(app) as base, pytest.raises(OwnerUnreadable, match="attention report"):
+        OwnerClient(base, "test-token").attention()
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "explicit_inputs",
+        "actions_executed",
+        "actions_auto",
+        "questions",
+        "questions_dismissed",
+        "questions_unanswered_expired",
+        "outcome_proxy_brier",
+    ],
+)
+def test_a_missing_count_is_a_refusal_not_a_zero(field: str) -> None:
+    # A day of 20 inputs whose field was renamed must never print as a compliant day of 0.
+    row = _row(explicit_inputs=20)
+    del row[field]
+
+    app = _app_returning(_report(daily=[row]))
+    with helpers.served(app) as base, pytest.raises(OwnerUnreadable, match="attention report"):
+        OwnerClient(base, "test-token").attention()
+
+
+@pytest.mark.parametrize(
+    "totals",
+    [
+        {**_row(), "actions_auto": "1"},
+        {key: value for key, value in _row().items() if key != "questions"},
+        {**_row(), "outcome_proxy_brier": "0.1"},
+    ],
+    ids=["a-string-count", "a-missing-count", "a-string-brier"],
+)
+def test_totals_this_client_cannot_read_are_a_refusal(totals: dict[str, Any]) -> None:
+    app = _app_returning(_report(totals=totals))
+    with helpers.served(app) as base, pytest.raises(OwnerUnreadable, match="attention report"):
+        OwnerClient(base, "test-token").attention()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"truncated": None},
+        {"timezone": None},
+        {"timezone": ""},
+    ],
+    ids=["no-truncation-flag", "no-timezone", "an-empty-timezone"],
+)
+def test_a_report_that_does_not_say_what_it_covers_is_a_refusal(
+    overrides: dict[str, Any],
+) -> None:
+    app = _app_returning(_report(**overrides))
     with helpers.served(app) as base, pytest.raises(OwnerUnreadable, match="attention report"):
         OwnerClient(base, "test-token").attention()
 

@@ -23,7 +23,7 @@ Four properties are deliberate:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from urllib.parse import quote
 
 import httpx
@@ -153,18 +153,14 @@ class OwnerClient:
 
         The report is returned as the server wrote it: a ``daily`` list of cohort rows plus
         ``totals`` and the limitations that come with them. Its shape is checked here, so a
-        server whose answer no longer matches is reported rather than printed as numbers.
+        server whose answer no longer matches is reported rather than printed as numbers: a
+        renamed field must never read as a compliant day of zero.
         """
         if not 1 <= days <= 366:
             raise ValueError(f"days must be in [1, 366], not {days}")
         answer = self._send("GET", ATTENTION_PATH, space, extra={"days": days})
-        if (
-            not isinstance(answer, dict)
-            or not isinstance(answer.get("daily"), list)
-            or not isinstance(answer.get("totals"), dict)
-        ):
-            raise OwnerUnreadable("the attention report is not the shape this PPMA reads")
-        return answer
+        _check_report(answer)
+        return cast("dict[str, Any]", answer)
 
     def _send(
         self, method: str, path: str, space: str, *, extra: dict[str, Any] | None = None
@@ -217,3 +213,74 @@ def _record(answer: Any) -> DeliveryRecord:
         return DeliveryRecord.model_validate(answer)
     except ValidationError as exc:
         raise OwnerUnreadable(f"the answer is not a delivery record: {exc}") from exc
+
+
+_ATTENTION_COUNTS = (
+    "explicit_inputs",
+    "actions_executed",
+    "actions_auto",
+    "questions",
+    "questions_dismissed",
+    "questions_unanswered_expired",
+)
+"""The counts the north-star table reads; every one is required inside a row and in the totals."""
+
+
+def _is_count(value: Any) -> bool:
+    """A whole number; ``True`` is not one, whatever Python's bool arithmetic says."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_counts(counts: dict[str, Any], where: str) -> None:
+    """Every count the table prints, and the Brier score it may print as ``-``."""
+    for key in _ATTENTION_COUNTS:
+        if not _is_count(counts.get(key)):
+            raise OwnerUnreadable(
+                f"the attention report is not the shape this PPMA reads: {where}.{key} is not a "
+                "count"
+            )
+    if "outcome_proxy_brier" not in counts:
+        raise OwnerUnreadable(
+            f"the attention report is not the shape this PPMA reads: {where} has no "
+            "outcome_proxy_brier"
+        )
+    brier = counts["outcome_proxy_brier"]
+    if brier is not None and (isinstance(brier, bool) or not isinstance(brier, (int, float))):
+        raise OwnerUnreadable(
+            f"the attention report is not the shape this PPMA reads: {where}.outcome_proxy_brier "
+            "is not a number"
+        )
+
+
+def _check_report(answer: Any) -> None:
+    """Refuse a report the north-star table would misprint, before any number is shown.
+
+    A missing or renamed count is not a zero: printing it as one would report a day of 20
+    inputs as compliant, which is worse than an error for a milestone report. So every daily
+    row and the totals must carry the fields the table reads, each row must be a mapping with a
+    string date, and the report must say whether its scan was truncated and whose zone its days
+    are in.
+    """
+    if not isinstance(answer, dict):
+        raise OwnerUnreadable("the attention report is not the shape this PPMA reads")
+    daily, totals = answer.get("daily"), answer.get("totals")
+    if not isinstance(daily, list) or not isinstance(totals, dict):
+        raise OwnerUnreadable("the attention report is not the shape this PPMA reads")
+    if not isinstance(answer.get("truncated"), bool):
+        raise OwnerUnreadable(
+            "the attention report is not the shape this PPMA reads: it does not say whether its "
+            "scan was truncated"
+        )
+    if not isinstance(answer.get("timezone"), str) or not answer["timezone"].strip():
+        raise OwnerUnreadable(
+            "the attention report is not the shape this PPMA reads: it does not name the zone "
+            "its days are in"
+        )
+    for index, row in enumerate(daily):
+        if not isinstance(row, dict) or not isinstance(row.get("date"), str):
+            raise OwnerUnreadable(
+                f"the attention report is not the shape this PPMA reads: daily[{index}] is not a "
+                "day with a date"
+            )
+        _check_counts(row, f"daily[{index}]")
+    _check_counts(totals, "totals")

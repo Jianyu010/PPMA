@@ -18,7 +18,7 @@ import sqlite3
 import sys
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import uvicorn
 from fastapi import FastAPI
@@ -192,6 +192,7 @@ def _attention_command(commands: "argparse._SubParsersAction[argparse.ArgumentPa
 def _run_owner_command(args: argparse.Namespace) -> int:
     """Run one command over the owner routes; every failure is one line on stderr."""
     command = f"ppma {args.command}"
+    what, busy, silent = _OWNER_ADVICE.get(args.command, _DEFAULT_ADVICE)
     try:
         client = OwnerClient(args.server, owner_token(), args.timeout)
     except (RuntimeError, ValueError) as exc:  # an owner token or server URL this install refuses
@@ -204,12 +205,10 @@ def _run_owner_command(args: argparse.Namespace) -> int:
             return _promote_delivery(client, args, command=command)
         return _list_deliveries(client, args)
     except OwnerRefused as exc:
-        what = "attention report" if args.command == "attention" else "owner delivery routes"
-        print(f"{command}: {_refusal(exc, what=what)}", file=sys.stderr)
+        print(f"{command}: {_refusal(exc, what=what, busy=busy)}", file=sys.stderr)
     except OwnerTimedOut as exc:
         print(
-            f"{command}: the server at {client.base_url} did not answer: {exc}. It may still be "
-            "working on it; `ppma deliveries` shows where it stands.",
+            f"{command}: the server at {client.base_url} did not answer: {exc}. {silent}",
             file=sys.stderr,
         )
     except OwnerUnreachable as exc:
@@ -241,26 +240,36 @@ def _attention_report(report: dict[str, Any]) -> str:
 
     ``daily`` is what the server reported, oldest day first and today last and partial. The
     targets are counted over whole days only, so a morning at the desk never reads as a day.
+    Dates and the zone are the server's own text, so they go through ``_printable`` like every
+    other remote string; a truncated scan says so rather than passing for the whole record.
     """
     daily: list[dict[str, Any]] = list(report.get("daily") or [])
     totals: dict[str, Any] = dict(report.get("totals") or {})
     space = _printable(str(report.get("space", "")))
-    through = str(daily[-1]["date"]) if daily else str(report.get("as_of", ""))[:10]
-    days = f"{len(daily)} UTC day{'s' if len(daily) != 1 else ''}"
+    zone = _printable(str(report.get("timezone") or "UTC"))
+    through = _printable(str(daily[-1]["date"] if daily else report.get("as_of", ""))[:10])
+    days = f"{len(daily)} day{'s' if len(daily) != 1 else ''} in {zone}"
     lines = [
         f"North-star attention, space '{space}', {days} through {through} (today is partial)",
         f"{'DATE':<10}  {'INPUTS':>6}  {'AUTO/EXEC':>9}  {'QUESTIONS':>9}  "
         f"{'UNWANTED':>8}  {'BRIER':>6}",
     ]
-    lines.extend(_attention_row(str(day["date"]), day) for day in daily)
+    lines.extend(_attention_row(_printable(str(day["date"])), day) for day in daily)
     lines.append(_attention_row("TOTAL", totals))
     whole = daily[:-1]  # today is partial: it never counts as a day over a target
     over_inputs = [
-        (str(day["date"]), _count_of(day, "explicit_inputs"))
+        (_printable(str(day["date"])), _count_of(day, "explicit_inputs"))
         for day in whole
         if _count_of(day, "explicit_inputs") > 3
     ]
-    over_unwanted = [(str(day["date"]), _unwanted(day)) for day in whole if _unwanted(day) > 1]
+    over_unwanted = [
+        (_printable(str(day["date"])), _unwanted(day)) for day in whole if _unwanted(day) > 1
+    ]
+    if report.get("truncated"):
+        lines.append(
+            "WARNING: the server's scan was truncated, so these counts and the targets may be "
+            "incomplete."
+        )
     lines.extend(
         [
             "Targets (#181): at most 3 explicit inputs a day, at most 1 unwanted interruption a "
@@ -384,7 +393,20 @@ def _printable(text: str) -> str:
     return "".join(" " if unicodedata.category(char)[0] == "C" else char for char in text)
 
 
-def _refusal(exc: OwnerRefused, *, what: str = "owner delivery routes") -> str:
+class _Advice(NamedTuple):
+    """What one owner command's owner reads when the route is absent, busy, or silent."""
+
+    what: str
+    busy: str
+    silent: str
+
+
+def _refusal(
+    exc: OwnerRefused,
+    *,
+    what: str = "owner delivery routes",
+    busy: str = "this server has no delivery target wired",
+) -> str:
     """What to say about a server that said no, naming the next step where there is one."""
     if exc.status == 401:
         return (
@@ -396,8 +418,27 @@ def _refusal(exc: OwnerRefused, *, what: str = "owner delivery routes") -> str:
     if exc.status == 404:
         return f"this server does not serve the {what} (a version mismatch?)"
     if exc.status == 503:
-        return f"this server has no delivery target wired ({exc.reason})"
+        return f"{busy} ({exc.reason})"
     return exc.reason
+
+
+# What each owner command says when the server answers 404, answers 503, or does not answer:
+# a delivery's next step is `ppma deliveries`, a report's is a narrower window.
+_OWNER_ADVICE: dict[str, _Advice] = {
+    "attention": _Advice(
+        what="attention report",
+        busy="the server could not answer the report; retry, or check that the server is healthy",
+        silent=(
+            "The report scans the whole ledger, so a large install takes a while: retry, or "
+            "narrow --days"
+        ),
+    ),
+}
+_DEFAULT_ADVICE = _Advice(
+    what="owner delivery routes",
+    busy="this server has no delivery target wired",
+    silent="It may still be working on it; `ppma deliveries` shows where it stands",
+)
 
 
 def main(argv: list[str] | None = None) -> int:
