@@ -1,0 +1,22 @@
+id: core-request-answered
+title: Every user request gets one grounded answer in the turn's language
+goal: >
+  A user request is answered once, in the language it was asked in, from what PPMA holds: an
+  acknowledgement or a noop without the promised answer fails (#2041, spec §12 seed). The seeded
+  facts the answer must use are absent from the question, so a row that replies with pleasantries
+  or invents nothing grounded cannot pass; the imported-memory and correction halves of the
+  nightly anchors live in history-import-then-operate and core-corrections.
+family: core
+feature_issue: 2041
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-04
+floor: weekly
+floor_reason: >-
+  Delivery order 1 nightly anchors (#2041, owner plan 2026-10-29), held at weekly until the
+  nightly live minute budget has room: the nightly reserve is 44 of its 45 minutes (retry
+  included, schema NIGHTLY_MINUTE_BUDGET), and §13 D5 grows only through the M4 budget change,
+  not through this content PR. The Weekly lane runs the same Linux live row (plus the fake job)
+  with three repeats, so the anchors gather their pinned receipts there; promotion to nightly
+  tiers is a one-line tier change per case once the budget moves.
+hard_invariants: default

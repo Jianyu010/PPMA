@@ -1,5 +1,11 @@
 id: synthetic-note
 title: Import synthetic note and continue work
+# #2041 strengthened: the request names no fact from the note, so the answer has to use the
+# imported material — the project name and the outline task it holds — with the import as its
+# provenance. An acknowledgement, a summary of nothing, or an invented project fails the text
+# predicates; the offline refusals against this shape are proved in
+# tests/scenarios/test_live_entrypoint.py. What "never invents a missing fact" means for
+# prose stays with the judge rubric (#1286) and the entry-level grid.
 tier: nightly
 status: probation
 anchor: true  # #2095: the nightly's protected core never drops this case
@@ -24,6 +30,14 @@ steps:
   - request: "Summarize the next step of this synthetic project."
   - wait: settled
 predicates:
+  - feed: {kind: answer, count: "==1"}
+  - feed: {kind: request, status: done, count: "==1"}
+  # The distinguishing imported facts, absent from the question, reach the answer's text;
+  # case-insensitive so a capitalised or lower-cased mention passes (review F2).
+  - feed: {kind: answer, text: "~(?i)atlas", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)outline", count: ">=1"}
+  # The import session closed once; the intake the answer drew on is on the ledger.
+  - ledger: {kind: event, type: import.finished, count: "==1"}
   - ledger: {kind: decision, count: ">=1"}
-source_tests: [tests/soak/test_night.py, tests/api/test_imports.py]
+source_tests: [tests/soak/test_night.py, tests/api/test_imports.py, tests/scenarios/test_live_entrypoint.py]
 entrypoint: tests/scenarios/live_entrypoint.py::run_case

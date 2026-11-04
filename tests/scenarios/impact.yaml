@@ -15,9 +15,20 @@ entries:
       - commands-and-outcomes
       - core-asking-discipline
       - core-confidence
+      - core-corrections
       - core-event-integrity
       - core-flow-policy
       - core-holding
+      - core-request-answered
+
+  # Grounded request answers ride the request box, the converse reply and the ingest that
+  # seeds what the answer must use.
+  - paths: [src/ppma/api/feed.py, src/ppma/api/inbox.py]
+    scenarios: [core-request-answered]
+
+  # Corrections are decided in the ingestor's user-words path, whatever the model answered.
+  - paths: [src/ppma/core/ingestor/*]
+    scenarios: [core-corrections]
 
   # Missions: dispatch, delegation and lifecycle control are separate scenarios because their
   # failure modes differ, and all three share this package.
@@ -103,9 +114,11 @@ entries:
       - connector-smoke
       - core-asking-discipline
       - core-confidence
+      - core-corrections
       - core-event-integrity
       - core-flow-policy
       - core-holding
+      - core-request-answered
       - gui-controls
       - history-import-then-operate
       - install-clean
