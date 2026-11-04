@@ -386,6 +386,8 @@ def _admit(case: Case) -> bool:
         elif kind == "assert":
             _assert_predicate(value)
         elif kind == "restart":
+            if isinstance(value, dict) and "replay" in value:
+                raise Unsupported("restart replay is the outage row's move, not this row's")
             if isinstance(value, dict) and value.get("signal") not in (None, "term"):
                 raise Unsupported("restart is graceful on this row; there is no kill move")
             advance = value.get("advance") if isinstance(value, dict) else None
@@ -1046,7 +1048,16 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
             receipt = {
                 "steps": attempt.steps,
                 "predicates": _predicates(attempt, checked),
-                "hard_invariants": all(attempt.steps) and not attempt.problems,
+                # The spec's settles/no_errors invariants read the same signals: a settled
+                # barrier that gave up, a stall, or a captured ERROR line fails the attempt
+                # even when every declared step completed (OpenCode F12 on #2306).
+                "hard_invariants": (
+                    all(attempt.steps)
+                    and not attempt.problems
+                    and not attempt.stalls
+                    and attempt.unsettled == 0
+                    and not attempt.error_lines
+                ),
                 "calls_used": 0,
             }
             if not receipt["hard_invariants"]:
