@@ -163,6 +163,34 @@ def test_windows_cli_isolation_explains_an_attached_backend_instead_of_offering_
     assert 't("CLI isolation (quit the attached PPMA first)")' in shell
     # During startup/restart, a neutral label avoids wrong advice.
     assert "!ppmaReady || restartingSidecar" in shell
+    # A backend this shell started but no longer runs is neither attached nor actionable: the
+    # crash state must say so rather than name an action that cannot take effect.
+    assert 't("CLI isolation (PPMA is not running)")' in shell
+
+
+def test_the_attached_state_is_the_flag_everywhere_not_sidecar_null() -> None:
+    """#2293 F3: the status line and the Update item use the explicit flag too.
+
+    Both inferred "attached" from ``sidecar`` truthiness, so startup, a restart and a crash read
+    as an attached backend and gave the owner advice about a PPMA that was not there.
+    """
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    tray = shell.split("function createTray()", 1)[1].split("let updating = false;", 1)[0]
+    assert "label: sidecar\n" not in tray, "no label infers the attached backend from sidecar"
+    assert tray.count("backendAttached") >= 3, "status line, Update item and CLI item"
+    assert 't("Not running on 127.0.0.1:{port}"' in tray
+    assert 't("Update (PPMA is not running)")' in tray
+
+
+def test_the_tray_refreshes_when_the_backend_becomes_ready() -> None:
+    """#2293 F2: a hidden start opens no window, so the shell must rebuild the menu itself.
+
+    The last build happens while ``ppmaReady`` is still false; without a rebuild the new neutral
+    "starting…" label would stick for the whole session on an "Open at login" start.
+    """
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    ready = shell.index("ppmaReady = true;")
+    assert shell.index("refreshTray();", ready) < shell.index("startNotices(", ready)
 
 
 def test_windows_cli_isolation_and_update_are_mutually_exclusive() -> None:

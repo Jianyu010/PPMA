@@ -436,16 +436,28 @@ function createTray() {
         notifyState.status() !== "ok" && { label: t("Check that PPMA can notify you…"), click: openNotifyCheck },
         { type: "separator" },
         {
-          label: sidecar
-            ? t("Running on 127.0.0.1:{port} ({auth} auth)", { port: PORT, auth: AUTH })
-            : t("Running on 127.0.0.1:{port} (attached)", { port: PORT }),
+          // Which backend answers is the flag's to say, not `sidecar`'s: that is null before the
+          // shell spawns one, after it crashes and while a restart replaces it, none of which is
+          // an attached backend (#2293 F3).
+          label: backendAttached
+            ? t("Running on 127.0.0.1:{port} (attached)", { port: PORT })
+            : sidecar
+              ? t("Running on 127.0.0.1:{port} ({auth} auth)", { port: PORT, auth: AUTH })
+              : ppmaReady
+                ? t("Not running on 127.0.0.1:{port}", { port: PORT })
+                : t("Starting on 127.0.0.1:{port}…", { port: PORT }),
           enabled: false,
         },
         { label: versionLabel(INSTALL), enabled: false },
         {
           // Only for the PPMA this shell started: quitting the app does not stop an attached one,
-          // which would keep running from the environment the installer replaces.
-          label: updating ? t("Updating PPMA…") : sidecar ? updateLabel(INSTALL) : t("Update (quit the attached PPMA first)"),
+          // which would keep running from the environment the installer replaces. A backend this
+          // shell started but no longer runs is not its to replace either (#2293 F3).
+          label: backendAttached
+            ? t("Update (quit the attached PPMA first)")
+            : !sidecar
+              ? t("Update (PPMA is not running)")
+              : updating ? t("Updating PPMA…") : updateLabel(INSTALL),
           enabled: !updating && !moving && !changingCliIsolation && sidecar !== null && fs.existsSync(INSTALLER),
           click: updatePpma,
         },
@@ -454,15 +466,18 @@ function createTray() {
           // design. Say why the item is disabled, as the Update item above does, instead of naming
           // an action that cannot take effect (#2292). During startup or restart, show a neutral
           // label: `attached` is maintained alongside `sidecar` to distinguish a backend the shell
-          // did not start from the moments before/during spawning.
+          // did not start from the moments before/during spawning, and a backend it started that
+          // is gone gets its own neutral label rather than one of the two actions (#2293 F1).
           label: !ppmaReady || restartingSidecar
             ? t("CLI isolation (starting…)")
             : backendAttached
               ? t("CLI isolation (quit the attached PPMA first)")
-              : process.env.PPMA_AGENT_SANDBOX === "off"
-                ? t("Disable unisolated CLI (restart PPMA)")
-                : t("Allow unisolated CLI for this session…"),
-          enabled: sidecar !== null && !changingCliIsolation && !updating && !moving,
+              : !sidecar
+                ? t("CLI isolation (PPMA is not running)")
+                : process.env.PPMA_AGENT_SANDBOX === "off"
+                  ? t("Disable unisolated CLI (restart PPMA)")
+                  : t("Allow unisolated CLI for this session…"),
+          enabled: sidecar !== null && !restartingSidecar && !changingCliIsolation && !updating && !moving,
           click: toggleWindowsCliIsolation,
         },
         // Login items are a macOS/Windows API; Linux autostart (XDG) is not wired yet.
@@ -1188,6 +1203,9 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
     ppmaReady = true;
+    // The tray was built while the backend was still coming up, and a hidden start opens no
+    // window whose page would rebuild it: nothing else would replace the neutral label (#2293 F2).
+    refreshTray();
     try {
       notices = await startNotices({ notify: showNotice, ask: showAsk, claim: claimOnce, defer: (notice) => Boolean(notice.ref) && Notification.isSupported() });
     } catch (error) {
