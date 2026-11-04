@@ -1,0 +1,42 @@
+id: daily-reminder-live-timer
+title: A daily reminder installs and fires once on a bounded live timer, then settles
+# #2043 nightly anchor and the live-scheduling anchor: the whole path — request, decision,
+# plan install, committed timer, real fire, outcome, settle — runs on the wall clock with a
+# four-second due time, the one place a real timer is exercised. Every other time case runs
+# on the controlled clock at zero wall cost; this case bounds the real-timer risk. Fake row
+# (D7): the scripted engine decides for free, so the attempt spends no calls.
+tier: nightly
+status: probation
+anchor: true  # #2095: the nightly's protected core never drops this case
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 2}
+setup: {profile: fresh, live_timer: true}
+steps:
+  - request:
+      text: "Remind me to water the plants this afternoon"
+      plans:
+        - op: install
+          plan_id: p1
+          ends: "+7"
+          steps:
+            - step_id: s1
+              kind: effect
+              at: "+4"
+              command: {target: notes, type: notes.add_block, args: {text: "water the plants"}}
+  - wait: {until: {ledger: {kind: command, type: notes.add_block, count: ">=1"}}, seconds: 30}
+  - wait: {seconds: 4}
+  - wait: settled
+predicates:
+  - ledger: {kind: command, type: notes.add_block, count: "==1"}
+  - ledger: {kind: command, type: notes.add_block, where: {args.text: "water the plants"}, count: "==1"}
+  - ledger: {kind: outcome, command_type: notes.add_block, count: "==1"}
+  - status: {path: timers.completed, value: 1}
+  - status: {path: plan_p1_status, value: ended}
+source_tests:
+  - tests/api/test_core_rules.py
+  - tests/api/test_system_proactivity.py
+  - tests/live/test_live.py
+entrypoint: tests/scenarios/plans_entrypoint.py::run_case

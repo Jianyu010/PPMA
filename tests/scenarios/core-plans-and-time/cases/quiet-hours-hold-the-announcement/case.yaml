@@ -1,0 +1,50 @@
+id: quiet-hours-hold-the-announcement
+title: A reminder firing inside quiet hours is held and released when the window ends
+# #2043 weekly: the plan's effect is an announcement (ui.notify); the command executes when
+# its time comes, but the interruption budget holds the announcement while the owner's quiet
+# hours are on (ADR-0045) and the release poll offers it once the window closes. The window is
+# short (22:00-22:30) so both announcements still live inside their one-hour expiry when the
+# window ends — a notice older than its expiry is stale news the release loop never replays.
+# The controlled clock makes the boundary deterministic; the case asserts the hold mid-run
+# and the release after it. Fake row, zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh}
+steps:
+  - pin: {interruptions: {quiet_hours: {start: "22:00", end: "22:30"}, cap: 5}}
+  - clock: {set: "2026-11-03T21:58:00+00:00"}
+  - request:
+      text: "Remind me to take out the recycling at ten"
+      plans:
+        - op: install
+          plan_id: p1
+          ends: null
+          steps:
+            - step_id: s1
+              kind: effect
+              at: "+120"
+              command:
+                target: notes
+                type: ui.notify
+                args: {title: "Reminder", body: "take out the recycling", severity: info}
+  - clock: {advance: 180}
+  - wait: settled
+  - assert: {status: {path: timers.completed, value: 1}}
+  - poll: true
+  - assert: {status: {path: poll_ready, value: 0}}
+  - clock: {set: "2026-11-03T22:31:00+00:00"}
+  - poll: true
+  - assert: {status: {path: poll_ready, value: 2}}
+  - wait: settled
+predicates:
+  - ledger: {kind: command, type: ui.notify, count: "==2"}
+  - status: {path: timers.completed, value: 1}
+  - status: {path: poll_ready, value: 2}
+source_tests:
+  - tests/api/test_system_proactivity.py
+entrypoint: tests/scenarios/plans_entrypoint.py::run_case

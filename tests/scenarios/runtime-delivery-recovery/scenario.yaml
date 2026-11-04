@@ -3,12 +3,18 @@ title: A 429 burst, a graceful restart and a crash during ingest lose no accepte
 goal: >
   The weekly checkpoint's delivery and crash edges hold on the assembled runtime seam (#2048):
   a 429-bursting gateway is retried inside HyperAgent's one bounded retry level and the engine
-  stays connected (no permanent failure, no disconnection); a graceful restart keeps an
-  accepted event decided afterwards; and a crash (SIGKILL) landed while ingest is mid-ask
-  loses no accepted event — after the restart the event is recorded and decided exactly once.
-  The cases run the real lanes, the call policy, the park/recovery paths and the Committer over
-  SQLite, with the engine scripted offline at the checked-in _build seam; they are
-  rehearsal-grade evidence on the fake row (D7), never a live-row observation.
+  stays connected (no permanent failure, no disconnection); graceful restarts and a crash
+  (SIGKILL) landed mid-ingest or mid-review lose no accepted event and duplicate no effect;
+  commands and their outcomes reconcile across restarts — executed, duplicate, rejected —
+  with no resend and no success claim before the outcome exists; a burst of concurrent
+  events does not starve the interactive path, with the queue delay recorded as a number;
+  kept money liabilities from unmeasured dispatch attempts survive engine switches and
+  restarts, refusing every later attempt before egress; and a replay restart reruns the
+  recording with zero physical calls, failing closed on what the cassette never saw. The
+  cases run the real lanes, the call policy, the command/outcome boundary, the money
+  admission, the park/recovery paths and the Committer over SQLite, with the engines
+  scripted offline at the checked-in _build seam; they are rehearsal-grade evidence on the
+  fake row (D7), never a live-row observation.
 family: runtime
 feature_issue: 2048
 owner: "@Jianyu010"

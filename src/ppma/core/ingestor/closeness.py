@@ -237,9 +237,16 @@ def score_entry(
     return points
 
 
-def _line_tokens(entry: Entry, open_work: Work) -> int:
-    """An entry's rendered token cost (+1 for its separator), the counter the size check uses."""
-    line = json.dumps(render_entry(entry, open_work.get(entry.entry_id, ())), ensure_ascii=False)
+def _line_tokens(entry: Entry, open_work: Work, work_answers: bool = True) -> int:
+    """An entry's rendered token cost (+1 for its separator), the counter the size check uses.
+
+    ``work_answers`` matches the rendering the caller will carry: a decide slice renders its open
+    work as a pointer and leaves the answers to ``OPEN_WORK`` (#2296), so its budget is measured
+    on exactly those lines."""
+    line = json.dumps(
+        render_entry(entry, open_work.get(entry.entry_id, ()), work_answers=work_answers),
+        ensure_ascii=False,
+    )
     return estimate_tokens(line) + 1
 
 
@@ -290,6 +297,8 @@ def _split(
     selected: Sequence[Entry],
     budget: int,
     required: frozenset[str] = frozenset(),
+    *,
+    work_answers: bool = True,
 ) -> tuple[list[Entry], list[Entry]]:
     """The selected entries by surface, trimmed until the exact measure fits the budget.
 
@@ -298,8 +307,8 @@ def _split(
         external = [entry for entry in selected if surfaces.is_external(entry)]
         internal = [entry for entry in selected if not surfaces.is_external(entry)]
         measured = measure(
-            render_surface(external, surfaces.open_work),
-            render_surface(internal, surfaces.open_work),
+            render_surface(external, surfaces.open_work, work_answers=work_answers),
+            render_surface(internal, surfaces.open_work, work_answers=work_answers),
         )
         if measured <= budget or len(selected) <= 1:
             return external, internal
@@ -324,6 +333,7 @@ def select(
     must: Must | None = None,
     keep: Keep | None = None,
     size: int | None = None,
+    work_answers: bool = True,
 ) -> tuple[list[Entry], list[Entry]]:
     """The entries closest to the ask, under ``budget``, split ``(external, internal)``.
 
@@ -334,7 +344,7 @@ def select(
     what is left (review F4, F6). ``size`` is the surface's measured size when the caller has it:
     measuring renders the whole surface, so a stage measures once (review F8).
     """
-    if (surfaces.size() if size is None else size) <= budget:
+    if (surfaces.size(work_answers=work_answers) if size is None else size) <= budget:
         return surfaces.split()  # the whole surface fits: nothing to choose (review F1)
     available = budget - _FRAME_TOKENS
     closest = _ranked(surfaces, wanted)
@@ -352,19 +362,19 @@ def select(
     used = 0
     held = 0
     for entry in first:  # the entries without which the ask is wrong: they come before the share
-        cost = _line_tokens(entry, surfaces.open_work)
+        cost = _line_tokens(entry, surfaces.open_work, work_answers)
         selected.append(entry)
         taken.add(entry.entry_id)
         used += cost
     for entry in shared:  # the entries it should see, within its share of the budget
-        cost = _line_tokens(entry, surfaces.open_work)
+        cost = _line_tokens(entry, surfaces.open_work, work_answers)
         if held + cost <= available // _KEPT_SHARE and used + cost <= available:
             selected.append(entry)
             taken.add(entry.entry_id)
             used += cost
             held += cost
     for entry in rest:  # the entries the ask is about, with the half the kept ones leave
-        cost = _line_tokens(entry, surfaces.open_work)
+        cost = _line_tokens(entry, surfaces.open_work, work_answers)
         if used + cost <= available:
             selected.append(entry)
             taken.add(entry.entry_id)
@@ -372,14 +382,14 @@ def select(
     for entry in shared:  # a kept entry over the share still gets what is left
         if entry.entry_id in taken:
             continue
-        cost = _line_tokens(entry, surfaces.open_work)
+        cost = _line_tokens(entry, surfaces.open_work, work_answers)
         if used + cost <= available:
             selected.append(entry)
             taken.add(entry.entry_id)
             used += cost
     if not selected and closest:  # every entry is over the budget: keep the closest (review F3)
         selected = [closest[0]]
-    return _split(surfaces, selected, budget, frozenset(firsts))
+    return _split(surfaces, selected, budget, frozenset(firsts), work_answers=work_answers)
 
 
 def part(
@@ -392,6 +402,7 @@ def part(
     keep: Keep | None = None,
     size: int | None = None,
     render: Blocks = surface_blocks,
+    work_answers: bool = True,
 ) -> SurfacePart:
     """The slice as a reducible part (#447): on a retry the slice is chosen again from the
     permitted entries, still under the same budget, never from the whole surface.
@@ -403,11 +414,19 @@ def part(
     measurement the caller already took, which the part carries so the stage need not render the
     surface again for its resistance framing (#1114, review F8). ``render`` is how the selected
     entries become blocks: both surfaces for the gate and the stages, the one decide carries for
-    the Commander (#1244).
+    the Commander (#1244). ``work_answers`` is how those blocks show each entry's open work, and the
+    slice is measured on exactly that: decide renders a pointer and leaves the answers to its
+    ``OPEN_WORK`` block (#2296), while the gate and the stages show them.
     """
-    measured = surfaces.size() if size is None else size
+    measured = surfaces.size(work_answers=work_answers) if size is None else size
     external, internal = select(
-        surfaces, wanted, budget=budget, must=must, keep=keep, size=measured
+        surfaces,
+        wanted,
+        budget=budget,
+        must=must,
+        keep=keep,
+        size=measured,
+        work_answers=work_answers,
     )
     shown = tuple(entry.entry_id for entry in (*external, *internal))
     labels = labeller.sensitivity(active_sources(surfaces.entries))
@@ -439,6 +458,7 @@ def part(
                 must=must,
                 keep=keep,
                 size=size,
+                work_answers=work_answers,
             )
             blocks = render(external_kept, internal_kept, reduced.open_work)
         return (

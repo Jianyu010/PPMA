@@ -1,0 +1,41 @@
+id: cancel-before-due-prevents-the-effect
+title: Cancelling a reminder before its due time prevents the effect
+# #2043 nightly: install, then stop before the due instant; stepping the controlled clock
+# past the due time must not produce the effect, the plan is stopped and its pending timer
+# is discarded (rule 10, tests/api/test_core_rules.py). The mid-case assert proves the effect
+# had not landed before the cancellation either — no premature completion. Fake row, zero calls.
+tier: nightly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 2}
+setup: {profile: fresh}
+steps:
+  - request:
+      text: "Remind me to call the dentist tomorrow"
+      plans:
+        - op: install
+          plan_id: p1
+          ends: null
+          steps:
+            - step_id: s1
+              kind: effect
+              at: "+600"
+              command: {target: notes, type: notes.add_block, args: {text: "call the dentist"}}
+  - assert: {ledger: {kind: command, type: notes.add_block, count: "==0"}}
+  - request:
+      text: "Cancel that reminder"
+      plans:
+        - op: stop
+          plan_id: p1
+  - clock: {advance: 700}
+  - wait: settled
+predicates:
+  - ledger: {kind: command, type: notes.add_block, count: "==0"}
+  - status: {path: plan_p1_status, value: stopped}
+  - status: {path: timers.discarded, value: 1}
+source_tests:
+  - tests/api/test_core_rules.py
+entrypoint: tests/scenarios/plans_entrypoint.py::run_case

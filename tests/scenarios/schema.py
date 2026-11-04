@@ -56,10 +56,24 @@ STEP_KINDS = frozenset(
         "link",
         "install",
         "restart",
+        "reload",
         "engine",
         "sync",
         "perturb",
+        # The plans/time row (#2043): a controlled clock, owner pins, the interruption
+        # release poll and a mid-case assertion; ``plans_entrypoint`` executes them.
+        "clock",
+        "pin",
+        "poll",
+        "assert",
         "flow",
+        # #2044 nightly data-safety row (``backup_entrypoint``): a copy step, a restore
+        # step that may target another root or expect a refusal, and a budget-ledger op.
+        "backup",
+        "restore",
+        "money",
+        "outcome",
+        "burst",
     }
 )
 NIGHTLY_CALL_BUDGET = 300
@@ -69,10 +83,11 @@ NIGHTLY_MINUTE_BUDGET = 45
 # nightly case per supported connector plus one revoked-grant row (3 min each, doubled for
 # the one-retry reserve), so the fake job's admission cap moves 45 -> 120 — the coordinated
 # target the parallel M6 sessions agreed in the shared notes (#2041-#2046 all add nightly
-# fake rows; #2043 reserves 16 of the 75 added minutes, this PR 48). The job's wall-clock
-# stays minutes: each smoke runs in seconds (measured 2-35 s), well inside nightly.yml's
-# fake-lane timeout.
-NIGHTLY_FAKE_MINUTE_BUDGET = 120
+# fake rows; #2043 reserves 16 of the 75 added minutes, this PR 48). 2026-11-04 later
+# (#2043 again, owner review in the PR): the day's remaining M6 merges (#2040-#2042,
+# #2044-#2046 nightly rows) filled the 120 headroom to 118, so the cap moves 120 -> 140;
+# the lane runs in parallel and every case still executes in seconds.
+NIGHTLY_FAKE_MINUTE_BUDGET = 140
 SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 
 

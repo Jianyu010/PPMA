@@ -20,7 +20,7 @@ from ppma.core.commander.wakes import WokeBy
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.entry import Entry, EventSource, Handle, Hold, Link, LinkKind, Tier
-from ppma.core.surface.layout import SurfaceLayouts
+from ppma.core.surface.layout import SURFACE_EXTERNAL, SurfaceLayouts
 from ppma.core.surface.render import OpenWorkItem, estimate_tokens, render_surface
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -175,6 +175,80 @@ def test_a_sliced_surface_is_never_rendered_through_the_stable_layout() -> None:
     assert _shown(part) == render_surface(
         [view.entries[item] for item in chosen], view.open_work, work_answers=False
     )
+
+
+def test_a_works_answer_rides_the_ask_once_and_not_per_entry() -> None:
+    # #2296: OPEN_WORK carries each open record once, with its answer; the surface's per-entry
+    # open work is a pointer. A record about several entries must not repeat its answer on each
+    # of them, or a few long answers can push a modest surface past the slice budget for good.
+    item = OpenWorkItem(
+        kind="dispatch",
+        id="d1",
+        title="look",
+        status="answered",
+        # One answer bigger than the whole slice, repeated on each of three entries: the surface
+        # would be sliced for nothing if the pointer lines carried it (#2296).
+        answer={"reply": "ANSWER-MUST-APPEAR-ONCE" + "x" * (4 * DECIDE_SLICE_TOKENS)},
+        since=at(-1),
+    )
+    work = {f"e{index}": [item] for index in range(3)}
+    view = _view([_plain(entry(f"e{index}", "A note")) for index in range(3)], open_work=work)
+
+    part = _part(view, _wake("e0"))
+
+    assert part is not None
+    assert part.sliced is False, "the pointer lines fit the budget; the answers are not in them"
+    shown = _shown(part)
+    assert "ANSWER-MUST-APPEAR-ONCE" not in shown
+    assert shown.count('"id": "d1"') == 3, "each entry still names the work hanging on it"
+
+
+def test_a_stable_layout_carries_the_pointer_surface() -> None:
+    # #2296: the pointer surface fits the budget, so the ask reads the whole surface through the
+    # stable layout. That block renders the pointer too, or one fanned-out answer would ride it
+    # whole even though the plain surface was measured without it.
+    item = OpenWorkItem(
+        kind="dispatch",
+        id="d1",
+        title="look",
+        status="answered",
+        answer={"reply": "ANSWER-MUST-APPEAR-ONCE" + "x" * (4 * DECIDE_SLICE_TOKENS)},
+        since=at(-1),
+    )
+    work = {f"e{index}": [item] for index in range(3)}
+    view = _view([_plain(entry(f"e{index}", "A note")) for index in range(3)], open_work=work)
+
+    assert _part(view, _wake("e0"), layouts=SurfaceLayouts()) is None, "the pointer fits"
+    blocks = call.decide_blocks(view, _wake("e0"), now=NOW, layouts=SurfaceLayouts())
+
+    surface = next(block for block in blocks if block.label == SURFACE_EXTERNAL)
+    assert "ANSWER-MUST-APPEAR-ONCE" not in surface.content
+    assert estimate_tokens(surface.content) <= DECIDE_SLICE_TOKENS
+
+
+def test_a_slice_taken_without_a_measured_size_measures_the_pointer_lines() -> None:
+    # #2296 review F3: with no size handed in, the slice's own fallback must measure the lines
+    # it carries — otherwise a small pointer surface looks over the budget, is marked sliced,
+    # and the ask is told it sees a part it does not.
+    item = OpenWorkItem(
+        kind="dispatch",
+        id="d1",
+        title="look",
+        status="answered",
+        answer={"reply": "ANSWER-MUST-APPEAR-ONCE" + "x" * (4 * DECIDE_SLICE_TOKENS)},
+        since=at(-1),
+    )
+    work = {f"e{index}": [item] for index in range(3)}
+    view = _view([_plain(entry(f"e{index}", "A note")) for index in range(3)], open_work=work)
+
+    part = decide_slice.part(
+        view.external, view.open_work, view.labeller, _wake("e0"), event_apps=(), now=NOW
+    )
+
+    assert part.sliced is False
+    shown = "".join(block.content for block in part.blocks)
+    assert "ANSWER-MUST-APPEAR-ONCE" not in shown
+    assert estimate_tokens(shown) <= DECIDE_SLICE_TOKENS
 
 
 def test_the_entry_the_wake_links_to_is_in_the_part() -> None:

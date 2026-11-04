@@ -1,0 +1,39 @@
+id: reviewed-checkpoint-continuation
+title: Same work routes to its reviewed Worker checkpoint
+tier: weekly
+status: probation
+implementation: in-suite
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget:
+  calls: 1
+  minutes: 2
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: real Worker routing and review on the in-memory adapters; a reviewed mission
+    followed by a second dispatch on the same work key
+  pytest_entrypoint: tests/core/workers/test_scenario_checkpoints.py::test_same_work_routes_to_its_reviewed_worker_checkpoint
+steps:
+- request: Continue the reviewed fix on the same issue.
+- wait: settled
+predicates:
+- missions:
+    path: checkpoint_reused
+    value: true
+- missions:
+    path: transcript_preserved
+    value: true
+- missions:
+    path: missions_count
+    value: 2
+- missions:
+    path: second_dispatch_bound
+    value: true
+source_tests:
+- tests/core/workers/test_scenario_checkpoints.py
+- tests/core/workers/test_route.py
+- tests/core/workers/test_review.py
+entrypoint: tests/scenarios/missions_run.py::run

@@ -1,0 +1,50 @@
+id: moved-plan-fires-at-the-new-time
+title: Moving a reminder discards the old timer and fires only at the new time
+# #2043 weekly: an amend moves the step from +1h to +2h on the controlled clock. Stepping
+# past the old due time must fire nothing (the stale timer is discarded); the effect lands
+# once, at the new time. Asserts between the advances are the no-premature-completion and
+# no-duplicate-timer-effect evidence. Fake row, zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh}
+steps:
+  - request:
+      text: "Remind me to submit the report in an hour"
+      plans:
+        - op: install
+          plan_id: p1
+          ends: null
+          steps:
+            - step_id: s1
+              kind: effect
+              at: "+3600"
+              command: {target: notes, type: notes.add_block, args: {text: "submit the report"}}
+  - request:
+      text: "Move that reminder to two hours from now"
+      plans:
+        - op: amend
+          plan_id: p1
+          steps:
+            - step_id: s1
+              kind: effect
+              at: "+7200"
+              command: {target: notes, type: notes.add_block, args: {text: "submit the report"}}
+  - clock: {advance: 3700}
+  - assert: {ledger: {kind: command, type: notes.add_block, count: "==0"}}
+  - clock: {advance: 3600}
+  - wait: {until: {ledger: {kind: command, type: notes.add_block, count: ">=1"}}, seconds: 20}
+  - wait: settled
+predicates:
+  - ledger: {kind: command, type: notes.add_block, count: "==1"}
+  - ledger: {kind: outcome, command_type: notes.add_block, count: "==1"}
+  - status: {path: plan_p1_status, value: active}
+  - status: {path: timers.completed, value: 1}
+  - status: {path: timers.discarded, value: 1}
+source_tests:
+  - tests/api/test_core_rules.py
+entrypoint: tests/scenarios/plans_entrypoint.py::run_case

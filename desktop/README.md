@@ -99,8 +99,12 @@ approved path is a Git worktree. An already-running backend must be restarted se
 the desktop does not reconfigure it.
 
 On native Windows, choose **Allow unisolated CLI for this session** from the tray when using a
-trusted CLI. The permission lasts only until PPMA quits; the saved mission settings never disable
-the isolation check. Commands then run with your Windows user permissions, not in a Claude sandbox.
+trusted CLI. The item is available only for a backend this shell started: after attaching to one
+started elsewhere it reads **CLI isolation (quit the attached PPMA first)** and stays disabled,
+because stopping that server and reopening PPMA from the app is the only supported way to change
+the isolation of a process the shell does not own. The permission lasts only until PPMA quits; the
+saved mission settings never disable the isolation check. Commands then run with your Windows user
+permissions, not in a Claude sandbox.
 Check the CLI in **Configure model → Dispatch agents**, choose its allowed data labels, and set a
 custom gateway's Mission model to an ID that actually works. A CLI login check or a custom-model
 context-window warning does not prove inference works: run a bounded `claude -p` probe with that

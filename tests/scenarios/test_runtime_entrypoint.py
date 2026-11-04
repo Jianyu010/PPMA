@@ -13,6 +13,7 @@ build, never half run.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,6 +74,33 @@ def test_the_gateway_429_case_runs_on_the_fake_row(tmp_path: Path) -> None:
     assert '"not_cleared": 0' in status
 
 
+def test_the_restart_case_runs_on_the_fake_row(tmp_path: Path) -> None:
+    """#2044: a graceful stop/start keeps every accepted effect and asks nothing new."""
+    case = _checked_in("graceful-restart-keeps-state-quiet")
+    receipt = runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * 8
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+    status = json.loads((tmp_path / "status.json").read_text(encoding="utf-8"))
+    # The pinned per-task counts prove the restart spent no startup inference.
+    assert status["engine_faults"]["scripted_calls"]["ingest.extract"] == 2
+    feed = json.loads((tmp_path / "feed.json").read_text(encoding="utf-8"))
+    assert any("before the restart" in str(item.get("body")) for item in feed)
+
+
+def test_the_clean_crash_case_runs_on_the_fake_row(tmp_path: Path) -> None:
+    """#2044: a kill right after the accept still lands the event exactly once."""
+    case = _checked_in("crash-restart-loses-nothing")
+    receipt = runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * 5
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+    ledger = (tmp_path / "ledger.json").read_text(encoding="utf-8")
+    assert ledger.count('"type": "fake.note"') == 1
+
+
 def test_the_outage_case_runs_on_the_fake_row(tmp_path: Path) -> None:
     """A dead engine parks the event; the saved engine's restore decides it without a restart."""
     case = _checked_in("outage-pending-then-restored")
@@ -88,6 +116,37 @@ def _mutated(case: Case, **fields: Any) -> dict[str, Any]:
     body = case.model_dump(mode="json")
     body.update(fields)
     return body
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    [
+        "timeout-retries-bounded-then-connected",
+        "malformed-answer-fails-permanent-no-retry",
+        "crash-mid-decide-loses-nothing",
+        "outcome-settles-command-after-restart",
+        "duplicate-outcome-settles-once",
+        "rejected-outcome-never-claims-completed",
+        "burst-does-not-starve-direct-requests",
+        "money-liability-kept-across-switch-and-restart",
+        "replay-fails-closed-on-changed-context",
+        "switch-mid-run-remembers-settings-key-and-trust",
+        "switch-mid-run-keeps-answering",
+        "offline-stub-agree-on-the-answer",
+    ],
+)
+def test_a_new_weekly_case_runs_end_to_end_on_the_fake_row(tmp_path: Path, case_id: str) -> None:
+    """#2315 F12: admission alone does not run a case — each new weekly row must.
+
+    The receipt asserts every step and predicate, the hard invariants, and the evidence
+    files, exactly as the three original cases' tests do.
+    """
+    case = _checked_in(case_id)
+    receipt = runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * len(case.steps)
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert set(REQUIRED_FILES) <= {p.name for p in tmp_path.iterdir()}
 
 
 def test_a_live_backend_is_blocked_before_any_build(tmp_path: Path) -> None:
@@ -207,6 +266,43 @@ def test_a_missing_artifact_directory_raises(tmp_path: Path) -> None:
             {"predicates": [{"surface": {"category": "fact"}}]},
             "predicate surface",
         ),
+        (
+            "outcome-settles-command-after-restart",
+            {"setup": {"profile": "fresh"}},
+            "outcome step needs setup.command",
+        ),
+        (
+            "outcome-settles-command-after-restart",
+            {"steps": [{"outcome": {"status": "bogus"}}]},
+            "not a command outcome",
+        ),
+        (
+            "burst-does-not-starve-direct-requests",
+            {"steps": [{"burst": {"count": 1}}]},
+            "between 2",
+        ),
+        (
+            "switch-mid-run-remembers-settings-key-and-trust",
+            {"steps": [{"engine": {"set": "restore", "model": "runtime-a"}}]},
+            "restore takes no model",
+        ),
+        (
+            "money-liability-kept-across-switch-and-restart",
+            {"setup": {"profile": "fresh", "money": {"daily": "0.01"}}},
+            "money must be {daily, attempt}",
+        ),
+        (
+            "replay-fails-closed-on-changed-context",
+            {
+                "setup": {"profile": "fresh"},
+                "steps": [
+                    {"engine": {"set": "fake"}},
+                    {"event": {"app": "notes", "type": "fake.note", "payload": {}}},
+                    {"restart": {"signal": "term", "replay": True}},
+                ],
+            },
+            "replay restart needs setup.record",
+        ),
     ],
 )
 def test_an_unsupported_case_is_blocked_before_any_build(
@@ -283,15 +379,51 @@ def test_every_runtime_case_is_automated_and_admitted() -> None:
         if case.entrypoint == ENTRYPOINT
     }
     assert automated == {
+        "burst-does-not-starve-direct-requests",
+        "crash-mid-decide-loses-nothing",
         "crash-mid-ingest-loses-nothing",
+        "crash-restart-loses-nothing",
+        "duplicate-outcome-settles-once",
         "gateway-429-retries-connected",
+        "graceful-restart-keeps-state-quiet",
+        "malformed-answer-fails-permanent-no-retry",
+        "money-liability-kept-across-switch-and-restart",
+        "offline-stub-agree-on-the-answer",
         "outage-pending-then-restored",
+        "outcome-settles-command-after-restart",
+        "rejected-outcome-never-claims-completed",
+        "replay-fails-closed-on-changed-context",
+        "switch-mid-run-keeps-answering",
+        "switch-mid-run-remembers-settings-key-and-trust",
+        "timeout-retries-bounded-then-connected",
     }
     for case_id in automated:
         case = _checked_in(case_id)
         assert case.implementation == "automated"
         assert case.status == "probation"
-        assert case.tier == "weekly"
+        # Pin each case's tier: #2048's recovery edges are weekly, #2044's restart
+        # anchors are nightly — a shared membership assertion could not catch a case
+        # silently moving between tiers (review F12).
+        expected_tier = {
+            "burst-does-not-starve-direct-requests": "weekly",
+            "crash-mid-decide-loses-nothing": "weekly",
+            "crash-mid-ingest-loses-nothing": "weekly",
+            "crash-restart-loses-nothing": "nightly",
+            "duplicate-outcome-settles-once": "weekly",
+            "gateway-429-retries-connected": "weekly",
+            "graceful-restart-keeps-state-quiet": "nightly",
+            "malformed-answer-fails-permanent-no-retry": "weekly",
+            "money-liability-kept-across-switch-and-restart": "weekly",
+            "offline-stub-agree-on-the-answer": "weekly",
+            "outage-pending-then-restored": "weekly",
+            "outcome-settles-command-after-restart": "weekly",
+            "rejected-outcome-never-claims-completed": "weekly",
+            "replay-fails-closed-on-changed-context": "weekly",
+            "switch-mid-run-keeps-answering": "weekly",
+            "switch-mid-run-remembers-settings-key-and-trust": "weekly",
+            "timeout-retries-bounded-then-connected": "weekly",
+        }
+        assert case.tier == expected_tier[case_id]
         assert case.backends == ["fake"]
         runtime._admit(case)
 
@@ -310,8 +442,18 @@ def test_a_tampered_expectation_fails_instead_of_passing(tmp_path: Path) -> None
     "case_id",
     [
         "crash-mid-ingest-loses-nothing",
+        "duplicate-outcome-settles-once",
         "gateway-429-retries-connected",
+        "malformed-answer-fails-permanent-no-retry",
+        "money-liability-kept-across-switch-and-restart",
+        "offline-stub-agree-on-the-answer",
         "outage-pending-then-restored",
+        "outcome-settles-command-after-restart",
+        "rejected-outcome-never-claims-completed",
+        "replay-fails-closed-on-changed-context",
+        "switch-mid-run-keeps-answering",
+        "switch-mid-run-remembers-settings-key-and-trust",
+        "timeout-retries-bounded-then-connected",
     ],
 )
 def test_every_event_has_an_exact_linked_decision_predicate(case_id: str) -> None:
@@ -357,7 +499,9 @@ def test_error_records_reach_the_attempt_log(
 def _finalization_attempt(tmp_path: Path) -> runtime._Attempt:
     case = _checked_in("crash-mid-ingest-loses-nothing")
     box = runtime._EngineBox(runtime._ScriptedEngine(0, None))
-    attempt = runtime._Attempt(case, tmp_path, tmp_path / "data", tmp_path / "cfg", box, 0.01)
+    attempt = runtime._Attempt(
+        case, tmp_path, tmp_path / "data", tmp_path / "cfg", box, 0.01, runtime._Plan()
+    )
     generation = SimpleNamespace(
         night=SimpleNamespace(seen=SimpleNamespace(problems=[], stalls=[], unsettled=0))
     )
@@ -474,3 +618,105 @@ def test_a_failed_feed_read_is_not_empty_evidence(
     with pytest.raises(runtime._EvidenceReadError):
         attempt.loops[0].run_until_complete(attempt._read_evidence())
     attempt.loops[0].close()
+
+
+def test_a_bounded_status_predicate_needs_a_number() -> None:
+    case = _checked_in("burst-does-not-starve-direct-requests")
+    body = case.model_dump(mode="json")
+    body["predicates"] = [{"status": {"path": "burst.accepted", "op": "<=", "value": "many"}}]
+    with pytest.raises(ValueError, match="numeric value"):
+        Case.model_validate(body)
+
+
+@pytest.mark.parametrize(
+    ("case_id", "change", "reason"),
+    [
+        (
+            "duplicate-outcome-settles-once",
+            {"steps": [{"outcome": {"status": ["executed"]}}]},
+            "not a command outcome",
+        ),
+        (
+            "malformed-answer-fails-permanent-no-retry",
+            {"setup": {"profile": "fresh", "engine_faults": {"malformed_on": ["ingest.gate"]}}},
+            "malformed_on",
+        ),
+        (
+            "money-liability-kept-across-switch-and-restart",
+            {"setup": {"profile": "fresh", "dispatch": "yes"}},
+            "dispatch must be true",
+        ),
+        (
+            "replay-fails-closed-on-changed-context",
+            {"setup": {"profile": "fresh", "record": 1}},
+            "record must be true",
+        ),
+        (
+            "outcome-settles-command-after-restart",
+            {
+                "setup": {
+                    "profile": "fresh",
+                    "engine_faults": {"malformed_on": "command.decide"},
+                    "apps": [{"id": "notes", "tools": [{"name": "notes.add_block"}]}],
+                    "command": {"tool": "notes.add_block"},
+                }
+            },
+            "excludes command/dispatch scripts",
+        ),
+        (
+            "duplicate-outcome-settles-once",
+            {"steps": [{"outcome": {"status": "executed", "id": "not-a-ulid"}}]},
+            "event id must be a ULID",
+        ),
+        (
+            "burst-does-not-starve-direct-requests",
+            {"steps": [{"burst": {"count": 24, "request": 7}}]},
+            "burst request must be a nonempty string",
+        ),
+    ],
+)
+def test_a_refused_shape_blocks_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_id: str,
+    change: dict[str, Any],
+    reason: str,
+) -> None:
+    """Unhashable or mistyped YAML values refuse before any build, never a TypeError (#2315)."""
+    monkeypatch.setattr(runtime, "build", lambda *a, **k: pytest.fail("built a refused case"))
+    body = _mutated(_checked_in(case_id), **change)
+    receipt = runtime.run_case(body, _fake_context(tmp_path))
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert reason in receipt["blocked"]
+
+
+def test_a_status_op_must_be_a_string() -> None:
+    case = _checked_in("burst-does-not-starve-direct-requests")
+    body = case.model_dump(mode="json")
+    body["predicates"] = [{"status": {"path": "burst.accepted", "op": ["<="], "value": 3}}]
+    with pytest.raises(ValueError, match="status op must be"):
+        Case.model_validate(body)
+    with pytest.raises(runtime.Unsupported, match="status op"):
+        runtime._admit_status_predicate({"path": "burst.accepted", "op": ["<="], "value": 3})
+
+
+def test_a_missions_predicate_may_not_carry_op() -> None:
+    case = _checked_in("money-liability-kept-across-switch-and-restart")
+    body = case.model_dump(mode="json")
+    body["predicates"] = [{"missions": {"path": "x", "value": 1, "op": "<="}}]
+    with pytest.raises(ValueError, match="invalid missions predicate"):
+        Case.model_validate(body)
+
+
+def test_the_money_case_declares_both_ceilings() -> None:
+    case = _checked_in("money-liability-kept-across-switch-and-restart")
+    plan = runtime._admit(case)
+    assert plan.money == ("0.000005", "0.000001")
+    assert plan.dispatch is True
+    assert plan.transient_on == {"mission.run": 2}
+
+
+def test_the_switching_case_admits_per_backend_payloads() -> None:
+    case = _checked_in("switch-mid-run-remembers-settings-key-and-trust")
+    plan = runtime._admit(case)
+    assert plan.money is None

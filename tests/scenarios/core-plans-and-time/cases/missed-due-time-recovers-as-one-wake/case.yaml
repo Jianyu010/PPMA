@@ -1,0 +1,40 @@
+id: missed-due-time-recovers-as-one-wake
+title: A reminder due while PPMA was down wakes the Commander once and fires nothing by itself
+# #2043 weekly (tests/api/test_restart.py semantics): the plan's step falls due while the
+# server is down — the restart step advances the controlled clock inside the down window. On
+# start, recovery marks the timer missed and wakes the Commander once for the space. A missed
+# effect is a decision for the Commander, not a silent execution: the scripted engine stays
+# silent, so nothing fires. The committed wake is not lost (timers.missed == 1) and the plan
+# is kept. Fake row, zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh}
+steps:
+  - request:
+      text: "Remind me to lock the office in three minutes"
+      plans:
+        - op: install
+          plan_id: p1
+          ends: null
+          steps:
+            - step_id: s1
+              kind: effect
+              at: "+180"
+              command: {target: notes, type: notes.add_block, args: {text: "lock the office"}}
+  - restart: {advance: 600}
+  - wait: settled
+  - assert: {status: {path: timers.missed, value: 1}}
+  - clock: {advance: 60}
+  - wait: settled
+predicates:
+  - ledger: {kind: command, type: notes.add_block, count: "==0"}
+  - status: {path: timers.missed, value: 1}
+  - status: {path: plan_p1_status, value: active}
+source_tests:
+  - tests/api/test_restart.py
+entrypoint: tests/scenarios/plans_entrypoint.py::run_case

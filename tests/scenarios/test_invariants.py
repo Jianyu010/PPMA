@@ -391,6 +391,67 @@ def test_provenance_complete_accepts_an_owner_decision_with_a_zero_cost() -> Non
     assert zero_cost.ok
 
 
+def test_provenance_complete_fails_a_model_ref_beside_zero_cost() -> None:
+    """#2310 review F1: the factory's zero-cost fallback covers decisions that asked nothing;
+    a basis naming an answering model beside ``calls=0`` means a real spend was dropped."""
+    masked = verdict(
+        "provenance_complete",
+        Observation(
+            ledger=ledger(
+                decision(
+                    "d1",
+                    "e1",
+                    activation="update_state",
+                    basis=[
+                        {"kind": "model", "ref": "fake"},
+                        {"kind": "cost", "ref": "calls=0 in=0 out=0"},
+                    ],
+                )
+            )
+        ),
+    )
+    assert not masked.ok
+    assert "zero cost" in (masked.reason or "")
+    # The paid shape stays green: cost first, then the model ref.
+    paid = verdict(
+        "provenance_complete",
+        Observation(
+            ledger=ledger(
+                decision(
+                    "d1",
+                    "e1",
+                    activation="update_state",
+                    basis=[
+                        {"kind": "cost", "ref": "calls=1 in=2 out=3"},
+                        {"kind": "model", "ref": "fake"},
+                    ],
+                )
+            )
+        ),
+    )
+    assert paid.ok
+    # F2: a mixed basis — a paid stage and an engine-less stage on one decision — is
+    # completely accounted for and must not fail on the honest zero-cost ref.
+    mixed = verdict(
+        "provenance_complete",
+        Observation(
+            ledger=ledger(
+                decision(
+                    "d1",
+                    "e1",
+                    activation="update_state",
+                    basis=[
+                        {"kind": "cost", "ref": "calls=2 in=10 out=5"},
+                        {"kind": "cost", "ref": "calls=0 in=0 out=0"},
+                        {"kind": "model", "ref": "fake"},
+                    ],
+                )
+            )
+        ),
+    )
+    assert mixed.ok
+
+
 # ---------------------------------------------------------------------------- answered_once
 
 

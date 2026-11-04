@@ -288,7 +288,11 @@ class SurfaceRead(Protocol):
 def _surface_blocks(
     space_view: SpaceView, *, now: datetime, layouts: SurfaceLayouts | None
 ) -> tuple[ContextBlock, ...]:
-    """The decide ask's surface block: the stable layout when wired (#677), else plain."""
+    """The decide ask's surface block: the stable layout when wired (#677), else plain.
+
+    Both render each entry's open work as a pointer: ``OPEN_WORK`` carries every answer once, so
+    one record about hundreds of entries must not repeat its answer on every one of them (#2296).
+    """
     if layouts is not None:
         return (
             prompts.stable_surface_block(

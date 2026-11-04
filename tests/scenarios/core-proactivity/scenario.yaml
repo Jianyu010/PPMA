@@ -1,0 +1,15 @@
+id: core-proactivity
+title: The proactivity dial holds unsolicited work and still answers direct requests
+goal: >
+  The proactivity dial (#820) at Off decides only on the user's requests: an unsolicited event
+  is held with no decision model call at all, while a direct request is still answered; a plan
+  step whose time comes while the dial is Off is held too, and the plan is kept. Quiet holds a
+  new matter without deciding on it (#2043). The cases count the scripted engine's calls, so
+  "no model call" is evidence, not an absence of assertion.
+family: core
+feature_issue: 2043
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-04
+floor: nightly
+hard_invariants: default

@@ -1,0 +1,38 @@
+id: off-holds-a-plans-effect-and-keeps-the-plan
+title: A plan step due while the dial is Off is held, and the plan is kept
+# #2043 weekly (tests/api/test_system_proactivity.py): the reminder was installed while the
+# dial was Balanced; the owner turns it Off before the step is due. The timer fires on time,
+# the effect is held with an owner basis ("proactivity is off") — no add_block command — and
+# the plan record itself is untouched, so the reminder survives the dial. The held effect
+# costs no decision call. Fake row, zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh}
+steps:
+  - request:
+      text: "Remind me to take my medicine at one"
+      plans:
+        - op: install
+          plan_id: p1
+          ends: null
+          steps:
+            - step_id: s1
+              kind: effect
+              at: "+300"
+              command: {target: notes, type: notes.add_block, args: {text: "take my medicine"}}
+  - pin: {proactivity: 0.0}
+  - clock: {advance: 400}
+  - wait: settled
+predicates:
+  - ledger: {kind: command, type: notes.add_block, count: "==0"}
+  - status: {path: timers.completed, value: 1}
+  - status: {path: plan_p1_status, value: active}
+  - status: {path: proactivity_level, value: "off"}
+source_tests:
+  - tests/api/test_system_proactivity.py
+entrypoint: tests/scenarios/plans_entrypoint.py::run_case

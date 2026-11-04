@@ -35,7 +35,7 @@ import tomllib
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -666,6 +666,34 @@ def _profiling(
     return ProfilingController(settings_path=settings_path, log_path=log_path, scratch=scratch)
 
 
+def _clock_sleeper(clock: Callable[[], datetime]) -> Sleeper:
+    """A domain sleeper over an injected clock (OpenCode F9 on #2306).
+
+    The scheduler derives a timer's wait from the injected clock (``due_at - clock()``);
+    sleeping that many *wall* seconds against a moved clock is wrong in both directions —
+    an eternity for a far-future fake due, or a busy re-check storm for a past one. Waiting
+    on the clock itself keeps the two consistent: with the wall clock it degenerates to an
+    ordinary sleep; with a controlled clock it returns as soon as the clock reaches the
+    target (a caller that injects a clock it never moves waits forever, which is the honest
+    semantics of a stopped clock).
+    """
+
+    async def sleep(seconds: float) -> None:
+        if seconds <= 0:
+            return
+        target = clock() + timedelta(seconds=seconds)
+        # Wait on the clock in one-second polls: gentle (the 10 Hz first cut burned a wake
+        # every 100 ms for the whole wait, #2306 F10) and race-free — no probe that a
+        # concurrent clock move could misclassify (#2306 F11). With the wall clock this
+        # degenerates to approximately the requested wait; a caller that wants an exact
+        # wall sleeper passes ``sleep`` explicitly. A frozen clock waits forever, which is
+        # the honest semantics of a stopped clock.
+        while clock() < target:
+            await asyncio.sleep(min(1.0, max(0.0, (target - clock()).total_seconds())))
+
+    return sleep
+
+
 def build(
     profile: str = "default",
     *,
@@ -685,6 +713,7 @@ def build(
     cassette_reuse: bool = False,
     auth: str = "dev",
     sleep: Sleeper | None = None,
+    clock: Callable[[], datetime] | None = None,
     agent_trust: str | None = None,
     agent_clear: Sequence[str] | None = None,
     engine_settings_path: Path | None = None,
@@ -722,7 +751,11 @@ def build(
     plug-in. ``calibration`` loads a per-command-type calibrated confidence TOML. ``auth`` is
     ``dev`` (any token) or ``strict`` (ADR-0030: the owner token from
     ``ppma.api.auth.owner_token`` and minted app tokens). ``sleep`` replaces the wall-clock
-    sleeper (tests). ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
+    sleeper (tests); ``clock`` replaces the wall clock the stores, the Core and the scheduler
+    read (tests; the scenario reservoir's plans/time row, #2043). An injected ``clock``
+    without an explicit ``sleep`` gets a sleeper that waits on the clock itself, so a
+    controlled clock never leaves the scheduler sleeping wall-time delays (#2306 F9).
+    ``agent_trust`` and ``agent_clear`` are the engine's trust level and the
     sensitive labels it may see (ADR-0033; defaults per agent kind, ``bootstrap.trust``); a
     handed-in agent is ``local`` unless told otherwise. With ``agent="configured"`` they are the
     default of each engine slot the owner has not pinned in the app (#433). ``max_calls`` caps the
@@ -1148,7 +1181,8 @@ def build(
         sandbox_root,
         store=directory.store if directory is not None else None,
         files=files,
-        sleep=sleep,
+        clock=clock or _utcnow,
+        sleep=sleep if sleep is not None else (_clock_sleeper(clock) if clock else None),
         agent=core_agent,
         calibrator=calibrator,
         plugins=plugin_files,
