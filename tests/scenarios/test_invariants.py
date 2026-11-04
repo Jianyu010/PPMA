@@ -107,13 +107,16 @@ def ask(command_id: str, decision_id: str, question: str, *, at: datetime = T0) 
     )
 
 
-def outcome(message_id: str, command_id: str, status: str = "executed") -> dict[str, Any]:
+def outcome(
+    message_id: str, command_id: str, status: str = "executed", result: dict[str, Any] | None = None
+) -> dict[str, Any]:
     return {
         "kind": "outcome",
         "message_id": message_id,
         "command_id": command_id,
         "status": status,
         "path": "asked",
+        **({"result": result} if result is not None else {}),
     }
 
 
@@ -548,6 +551,86 @@ def test_ask_discipline_reads_silence_and_answered_repeats() -> None:
         )
     )
     assert verdict("ask_discipline", follow_up).ok
+
+
+def test_ask_discipline_repeat_of_a_settled_ask_is_a_breach() -> None:
+    """A picked option settles the question: the same wording again repeats an answered ask."""
+    question = "Which room should the team meeting use on Friday?"
+    picked = command(
+        "a1",
+        "d1",
+        "ui.ask",
+        target="inbox",
+        args={"question": question, "options": ["Room A", "Room B"]},
+    )
+    repeat = Observation(
+        ledger=ledger(
+            picked,
+            outcome("o1", "a1", result={"answer": "Room A", "option_index": 0}),
+            ask("a2", "d2", question, at=T0 + timedelta(minutes=5)),
+        )
+    )
+    finding = verdict("ask_discipline", repeat)
+    assert not finding.ok
+    assert finding.reason is not None
+    assert "repeats answered ask a1" in finding.reason
+
+
+def test_ask_discipline_unsettled_answer_reask_is_the_bounded_grid() -> None:
+    """A free-text answer — the only answer a no-options question takes — never settles it,
+    so re-asking the same question is the product's bounded re-ask grid (asks chain up to
+    ``MAX_ASKS_IN_ROW``), not a repeat of an answered ask (#2310)."""
+    question = "Which Saturday?"
+    entries: list[dict[str, Any]] = []
+    for index, label in enumerate(("a1", "a2", "a3"), start=1):
+        ask_row = command(
+            label,
+            f"d{index}",
+            "ui.ask",
+            target="inbox",
+            args={"question": question, "options": []},
+            at=T0 + timedelta(minutes=index),
+        )
+        if index == 1:
+            entries += [decision("d1", "e0", kind="event", commands=["a1"]), ask_row]
+        else:
+            entries += [
+                decision(f"d{index}", f"o{index - 1}", kind="outcome", commands=[label]),
+                ask_row,
+            ]
+        entries.append(
+            outcome(
+                f"o{index}",
+                label,
+                result={"answer": "Yes, go ahead with what you suggest."},
+            )
+        )
+    assert verdict("ask_discipline", Observation(ledger=ledger(*entries))).ok
+
+
+def test_ask_discipline_caps_same_question_reasks_on_any_trigger() -> None:
+    """A same-question re-ask extends that question's chain even when its decision did not
+    wake on the previous ask's outcome, so re-asking an unsettled question is capped by the
+    in-row bound on any trigger, not only on answer wakes (#2312 F2)."""
+    question = "Which Saturday?"
+    entries: list[dict[str, Any]] = []
+    for index in range(1, MAX_ASKS_IN_ROW + 2):
+        label = f"a{index}"
+        entries.append(decision(f"d{index}", "e0", kind="event", commands=[label]))
+        entries.append(
+            command(
+                label,
+                f"d{index}",
+                "ui.ask",
+                target="inbox",
+                args={"question": question, "options": []},
+                at=T0 + timedelta(minutes=index),
+            )
+        )
+        entries.append(outcome(f"o{index}", label, result={"answer": "Not sure yet."}))
+    finding = verdict("ask_discipline", Observation(ledger=ledger(*entries)))
+    assert not finding.ok
+    assert "ask 4 in a row (most 3)" in (finding.reason or "")
 
 
 def _chain(length: int) -> Observation:
