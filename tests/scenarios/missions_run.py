@@ -21,7 +21,12 @@ from typing import Any
 
 from tests.scenarios.schema import Case, _entrypoint_file, load_reservoir
 
-SCENARIOS = {"missions-lifecycle-control", "missions-dispatch-kinds", "missions-delegation"}
+SCENARIOS = {
+    "missions-lifecycle-control",
+    "missions-dispatch-kinds",
+    "missions-delegation",
+    "workers-lifecycle",
+}
 
 
 def predicate_matches(observation: dict[str, Any], predicate: dict[str, Any]) -> bool:
@@ -59,8 +64,15 @@ def junit_passed(path: Path) -> bool:
 
 
 def execute(case: Case, directory: Path, *, live: bool) -> dict[str, Any]:
-    """Run exactly the manifest entrypoint with a fresh evidence directory and wall cap."""
-    directory.mkdir(parents=True, exist_ok=False)
+    """Run exactly the manifest entrypoint with an empty evidence directory and wall cap.
+
+    ``exist_ok=True`` accepts a pre-created empty directory (the runner's attempt root layout);
+    a populated directory is refused, never overwritten, so a rerun can never score itself
+    against a previous attempt's stale ``missions.json`` (#2040 F7).
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    if any(directory.iterdir()):
+        raise FileExistsError(f"evidence directory is not empty: {directory}")
     entrypoint = case.setup["pytest_entrypoint"]
     if not isinstance(entrypoint, str):
         raise ValueError("missing pytest entrypoint")
@@ -154,7 +166,15 @@ def execute(case: Case, directory: Path, *, live: bool) -> dict[str, Any]:
 
 
 def run(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Compatibility receipt for main's isolated generic case_worker entrypoint contract."""
+    """Compatibility receipt for main's isolated generic case_worker entrypoint contract.
+
+    Every attempt exports the evidence its assertions used: when the runner gives an attempt
+    directory, the entrypoint's own files — ``missions.json`` observation, ``junit.xml`` and
+    ``pytest.log`` — are written there, so the attempt can be audited against its verdict
+    instead of trusting a boolean receipt (#2040). A directory that already holds evidence is
+    never reused: the run stays isolated in a temporary directory so stale files cannot pass
+    for this attempt's. Without a directory, a temporary one stands in.
+    """
     parsed = Case.model_validate(case)
     backend = context["backend"]
     required_calls = 0 if backend == "fake" else parsed.budget.calls
@@ -162,8 +182,22 @@ def run(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("inapplicable backend or insufficient call budget")
     if backend != "fake":
         os.environ["PPMA_LIVE_AGENT"] = "claude-code" if backend == "claude-code" else "openai"
-    with tempfile.TemporaryDirectory(prefix="missions-suite-") as directory:
-        result = execute(parsed, Path(directory) / "case", live=backend != "fake")
+
+    def isolated() -> dict[str, Any]:
+        with tempfile.TemporaryDirectory(prefix="missions-suite-") as directory:
+            return execute(parsed, Path(directory) / "case", live=backend != "fake")
+
+    artifact_dir = context.get("artifact_dir")
+    if isinstance(artifact_dir, str) and artifact_dir:
+        target = Path(artifact_dir)
+        if target.exists() and any(target.iterdir()):
+            # A populated directory holds some other attempt's evidence; reusing it would
+            # record this verdict against files it did not write (#2040 F2).
+            result = isolated()
+        else:
+            result = execute(parsed, target, live=backend != "fake")
+    else:
+        result = isolated()
     passed = result["verdict"] == "PASS"
     return {
         "steps": [passed] * len(parsed.steps),

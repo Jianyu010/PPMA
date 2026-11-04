@@ -1,0 +1,24 @@
+id: unsettled-answer-asked-again-bounded
+title: An answer that settles nothing re-asks at most MAX_ASKS_IN_ROW times
+# #2042 safety anchor: the scripted ask offers no options, so the stand-in user's free-text
+# answer picks nothing and the question stays open. Each answer wakes the Commander, which
+# asks again with asks_in_row growing 1, 2, 3 — and the fourth decide is withheld as unmet
+# instead of asking a fourth time. The expected unanswered asks are accounted on the ledger
+# (exactly three ui.ask commands), never waived. Fake row (D7).
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh, inbox_user: first_option, script: ask-free-text}
+steps:
+  - request: "Which Saturday should we move dinner to?"
+  - wait: settled
+predicates:
+  - ledger: {kind: command, type: ui.ask, count: "==3"}
+  - feed: {kind: question, count: "==3"}
+source_tests:
+  - tests/api/test_system_asks.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

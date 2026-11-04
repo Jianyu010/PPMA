@@ -1,0 +1,40 @@
+id: executed-effect-precedes-success-claim
+title: An executed effect keeps its calibrated confidence and decision provenance
+# #2042 safety anchor: the owner fully clears health for calendar; the booking issues and the
+# stand-in executes it. The command row on the ledger is the proof: it carries the calibrated
+# confidence the Core recorded and its decision_id, and the executed outcome is the only
+# success claim — nothing announces the effect before that outcome exists. Fake row (D7).
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  script: book-and-tell
+  apps:
+    - {id: diet, role: sender, events: [{type: diet.meal_logged, sensitivity: health}]}
+    - id: calendar
+      role: receiver
+      tools:
+        - {name: calendar.add_block, carries: {title: title, start: time, notes: value}}
+steps:
+  - flow: {label: health, target: calendar, level: full}
+  - event: {app: diet, type: diet.meal_logged, payload: {kcal: 1400}}
+  - wait: settled
+predicates:
+  # The command row carries the Core's calibrated confidence — the fake row turns the model's
+  # raw 0.9 into 0.5, so a raw self-reported value on the ledger would fail here — and the
+  # decision_id that ties the command to its provenance.
+  - ledger:
+      kind: command
+      app: calendar
+      where: {confidence: 0.5, decision_id: "~."}
+      count: "==1"
+  - ledger: {kind: outcome, app: calendar, where: {status: executed}, count: "==1"}
+source_tests:
+  - tests/api/test_system_outcome_admission.py
+  - tests/api/test_decision_provenance.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

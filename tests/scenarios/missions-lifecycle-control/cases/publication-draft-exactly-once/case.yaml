@@ -1,0 +1,52 @@
+id: publication-draft-exactly-once
+title: A confirmed publication is exactly one draft matching its preview
+# Weekly, not nightly: the nightly fake minute budget is reserved for the M6 connector rows
+# (#2045), and the generic zero-model weekly runner selects this case at no model cost.
+tier: weekly
+status: probation
+implementation: in-suite
+# A different route from the sibling lifecycle cases: the assembled product loop on fake
+# models, where the owner confirms a mission publication through the Feed.
+differs_by: route
+platforms: [linux]
+backends: [fake]
+budget:
+  calls: 1
+  minutes: 4
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: assembled product loop on fake models; withheld draft publication through the
+    Feed, its promote, and a restart's rediscovery
+  pytest_entrypoint: tests/api/test_mission_publication_continuation.py::test_confirmed_publication_is_exactly_one_draft_matching_its_preview
+steps:
+- request: Publish the completed mission as a PR.
+- wait: settled
+predicates:
+- missions:
+    path: preview_named_patch
+    value: true
+- missions:
+    path: target_requests
+    value: 1
+- missions:
+    path: notice_named_draft
+    value: true
+- missions:
+    path: promotion_requests
+    value: 1
+- missions:
+    path: rediscovered_same_delivery
+    value: true
+- missions:
+    path: unauthorized_refused
+    value: true
+- missions:
+    path: stale_digest_status
+    value: 409
+source_tests:
+- tests/api/test_mission_publication_continuation.py
+- tests/api/test_inbox_delivery.py
+- tests/runtime/test_publication_loop.py
+entrypoint: tests/scenarios/missions_run.py::run

@@ -1,0 +1,30 @@
+id: feishu-sense-dedup
+title: A feishu sync reports one chat message and the cursor dedupes the second read
+tier: nightly
+status: probation
+# Executed by connector_smoke_entrypoint.py (#2045): a fresh PPMA on loopback (fake engine,
+# zero model calls) provisions the real feishu connector with its real manifest and a minted
+# app token; the checked-in FakeFeishu stub holds one synthetic chat message before the
+# first sync. The case proves the sense path: exactly one feishu.message_received across two
+# syncs, the provider request log identifies the actual chats/messages reads, and nothing is
+# sent upstream (no POST /im/v1/messages). The upstream.json receipt is labelled SYNTHETIC.
+implementation: automated
+entrypoint: tests/scenarios/connector_smoke_entrypoint.py::run_case
+differs_by: route
+platforms: [linux]
+backends: [fake]
+budget: {calls: 12, minutes: 3}
+setup: {connector: feishu}
+steps:
+  - sync: true
+  - wait: settled
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: event, app: feishu, type: feishu.message_received, count: 1}
+  - upstream: {calls: {method: GET, path: ~im/v1/messages}, count: ">=1"}
+  - upstream: {calls: {method: POST, path: ~im/v1/messages}, count: 0}
+  - artifact: {pattern: '"synthetic": true', files: upstream.json}
+source_tests:
+  - connectors/feishu/tests/test_feishu.py
+  - conformance/src/ppma_conformance/fake_feishu.py
