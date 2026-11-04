@@ -313,7 +313,9 @@ def _request_scripts(case: Case, clock: _ControlledClock) -> list[dict[str, Any]
             continue
         if not isinstance(value, Mapping) or set(value) - REQUEST_KEYS:
             raise Unsupported("request keys")
-        text = value["text"]
+        # A mapping request without text (or a non-string one) is refused here, before any
+        # build, never a KeyError mid-run (OpenCode F8 on #2306).
+        text = value.get("text")
         if not isinstance(text, str) or not text.strip():
             raise Unsupported("request text")
         plans = value.get("plans", [])
@@ -880,7 +882,10 @@ class _Attempt:
                 # on #2306). The final generation is folded into the evidence in finish.
                 break
             try:
-                await self._restart(index)
+                # The deadline bounds the stop and the new build/start like every other
+                # step: a stalled shutdown or startup fails the case inside its budget,
+                # never past it (OpenCode F7 on #2306).
+                await asyncio.wait_for(self._restart(index), timeout=self._left())
             except Exception as exc:
                 self.steps[index] = False
                 self.log.append(f"step {index + 1} failed: {type(exc).__name__}")
