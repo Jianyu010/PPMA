@@ -121,13 +121,30 @@ def check_gui_evidence(needs: dict[str, Any], jobs: list[dict[str, Any]]) -> tup
     return True, ""
 
 
-def check_scenario_coverage(scenario_receipt: dict[str, Any] | None) -> tuple[bool, str]:
-    """Ensure scenario required coverage verdict is not FAIL or BLOCKED (#2039, F8)."""
-    if scenario_receipt is not None:
-        cov_verdict = scenario_receipt.get("required_coverage_verdict")
-        if cov_verdict in ("FAIL", "BLOCKED"):
-            reason = scenario_receipt.get("required_coverage_reason") or cov_verdict
-            return False, f"required coverage is {cov_verdict}: {reason}"
+def check_scenario_coverage(
+    scenario_receipt: Any, sha: str, *, receipt_required: bool
+) -> tuple[bool, str]:
+    """Ensure the lane's required-coverage receipt is present, SHA-bound and PASS (#2039).
+
+    F17: exactly ``PASS`` verifies; a FAIL/BLOCKED verdict, a missing or null verdict
+    (an older runner, an omitted field) and a missing/unreadable receipt (F25) all
+    refuse. F18: the receipt must name the commit being tagged, or another night's
+    PASS evidence could tag a commit whose own coverage failed.
+    """
+    if not isinstance(scenario_receipt, dict):
+        if receipt_required:
+            return False, "the scenario receipt is missing or unreadable"
+        return True, ""
+    receipt_sha = scenario_receipt.get("candidate_sha")
+    if receipt_sha != sha:
+        return False, (
+            "the scenario receipt is not for this commit: "
+            f"candidate {str(receipt_sha)[:7]}, tagging {sha[:7]}"
+        )
+    cov_verdict = scenario_receipt.get("required_coverage_verdict")
+    if cov_verdict != "PASS":
+        reason = scenario_receipt.get("required_coverage_reason") or cov_verdict or "missing"
+        return False, f"required coverage is {cov_verdict or 'missing'}: {reason}"
     return True, ""
 
 
@@ -140,6 +157,7 @@ def decide(
     tags: dict[str, str],
     compare: Callable[[str], str],
     scenario_receipt: dict[str, Any] | None = None,
+    receipt_required: bool = False,
 ) -> Decision:
     """Whether this nightly run tags ``sha``; ``tags`` maps every ``ppma-v*`` tag to its commit
     and ``compare(tag)`` is the compare API's status of ``tag...sha``."""
@@ -148,7 +166,9 @@ def decide(
     gui_ok, gui_reason = check_gui_evidence(needs, jobs)
     if not gui_ok:
         return Decision(None, gui_reason)
-    cov_ok, cov_reason = check_scenario_coverage(scenario_receipt)
+    cov_ok, cov_reason = check_scenario_coverage(
+        scenario_receipt, sha, receipt_required=receipt_required
+    )
     if not cov_ok:
         return Decision(None, cov_reason)
     failed = sorted(name for name, job in needs.items() if job.get("result") != "success")
@@ -270,6 +290,7 @@ def run(
     needs: dict[str, Any],
     dry: bool,
     scenario_receipt: dict[str, Any] | None = None,
+    receipt_required: bool = False,
 ) -> str:
     """Decide and, unless ``dry``, tag and publish; the line for the log and the run summary."""
     tagger = Tagger(gh)
@@ -283,6 +304,7 @@ def run(
         tags=tags,
         compare=lambda tag: tagger.compare(tag, sha),
         scenario_receipt=scenario_receipt,
+        receipt_required=receipt_required,
     )
     if decision.tag is None:
         return f"nightly tag: none ({decision.reason})"
@@ -311,10 +333,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
-    receipt_data = None
-    if args.scenario_receipt and os.path.isfile(args.scenario_receipt):
-        with open(args.scenario_receipt, encoding="utf-8") as f:
-            receipt_data = json.load(f)
+    # F25: parse inside the job and fail closed. A malformed, unreadable or non-object
+    # receipt must refuse the tag with a reason, not crash with a traceback or pass as
+    # an empty dict.
+    receipt_required = bool(args.scenario_receipt)
+    receipt_data: Any = None
+    if args.scenario_receipt:
+        try:
+            with open(args.scenario_receipt, encoding="utf-8") as f:
+                receipt_data = json.load(f)
+        except (OSError, ValueError) as exc:
+            print(f"::warning::scenario receipt unreadable: {exc}", file=sys.stderr)
     try:
         line = run(
             gh,
@@ -324,6 +353,7 @@ def main(argv: list[str] | None = None) -> int:
             needs=json.loads(args.needs),
             dry=args.dry_run,
             scenario_receipt=receipt_data,
+            receipt_required=receipt_required,
         )
     except (ValueError, KeyError, urllib.error.URLError) as exc:
         print(f"::error::nightly tag: {exc}", file=sys.stderr)

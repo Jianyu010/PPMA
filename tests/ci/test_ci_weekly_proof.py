@@ -123,6 +123,7 @@ def fake_data() -> tuple[
         ],
         "observed_calls_used": 0,
         "observed_calls_complete": True,
+        "required_coverage_verdict": "PASS",
     }
     live_scenario = {
         **scenario,
@@ -320,7 +321,47 @@ class WeeklyProofTests(unittest.TestCase):
             self.mutate(gh, "weekly", set_coverage)
             report = self.assess(gh)
             assert report["state"] == verdict
-            assert f"required coverage not verified ({verdict})" in report["reason"]
+            assert f"required coverage not verified (weekly: {verdict})" in report["reason"]
+
+    def test_required_coverage_refused_on_either_lane(self) -> None:
+        """F16/F17: the manifest spans lanes; a FAIL on the fake lane refuses too."""
+        for job, path in (
+            ("weekly", "weekly-scenarios/scenario-execution.json"),
+            ("weekly_fake", "weekly-fake/scenario-execution.json"),
+        ):
+            for verdict in ("FAIL", "BLOCKED"):
+
+                def set_coverage(
+                    payload: dict[str, Any], p: str = path, v: str = verdict
+                ) -> dict[str, Any]:
+                    return {**payload, p: {**payload[p], "required_coverage_verdict": v}}
+
+                gh = MockGH()
+                self.mutate(gh, job, set_coverage)
+                report = self.assess(gh)
+                assert report["state"] == verdict, (job, verdict, report["reason"])
+                assert f"required coverage not verified ({job}: {verdict})" in report["reason"]
+
+    def test_missing_required_coverage_evidence_refuses_observed_pass(self) -> None:
+        """F17: an absent or null verdict is missing evidence, never OBSERVED_PASS."""
+        for missing in (None,):
+            for job, path in (
+                ("weekly", "weekly-scenarios/scenario-execution.json"),
+                ("weekly_fake", "weekly-fake/scenario-execution.json"),
+            ):
+
+                def drop(
+                    payload: dict[str, Any], p: str = path, m: Any = missing
+                ) -> dict[str, Any]:
+                    item = {**payload[p]}
+                    item["required_coverage_verdict"] = m
+                    return {**payload, p: item}
+
+                gh = MockGH()
+                self.mutate(gh, job, drop)
+                report = self.assess(gh)
+                assert report["state"] == "BLOCKED"
+                assert f"required coverage not verified ({job}: missing)" in report["reason"]
 
     def test_recovery_and_performance_on_different_commits_blocks_full_contract(self) -> None:
         """F3: full_cadence_contract requires recovery and performance on the same commit."""

@@ -262,7 +262,9 @@ def test_probation_with_valid_reviewed_replacement_accepted(tmp_path: Path) -> N
                         "cases": [
                             {
                                 "case": "dummy-scenario/prob-case",
+                                "hash": "a" * 64,
                                 "replacement": "dummy-scenario/active-case",
+                                "replacement_hash": "b" * 64,
                             }
                         ],
                     }
@@ -998,3 +1000,320 @@ def test_validate_performance_pack_rejects_probation_or_quarantined_case() -> No
     valid, pack_cases = validate_performance_pack(manifest, entries)
     assert valid is False
     assert pack_cases == set()
+
+
+def test_evaluate_coverage_filters_capabilities_by_lane() -> None:
+    """F16: a lane's receipt only evaluates the capabilities its own row can prove."""
+    manifest = CoverageManifest(
+        version=1,
+        capabilities=[
+            Capability(
+                id="live-cap",
+                title="Live Capability",
+                description="Proven only on the live backend",
+                cadence="nightly",
+                proof_kind=["L"],
+                rows=[RequiredRow(platform="linux", backend="openai-compat")],
+                cases=[CaseBinding(case="sc/case-live")],
+            ),
+            Capability(
+                id="fake-cap",
+                title="Fake Capability",
+                description="Proven only on the fake backend",
+                cadence="nightly",
+                proof_kind=["F"],
+                rows=[RequiredRow(platform="linux", backend="fake")],
+                cases=[CaseBinding(case="sc/case-fake")],
+            ),
+            Capability(
+                id="any-cap",
+                title="Any Capability",
+                description="Proven on any backend row",
+                cadence="weekly",
+                proof_kind=["F"],
+                rows=[RequiredRow(platform="linux", backend="any")],
+                cases=[CaseBinding(case="sc/case-any")],
+            ),
+        ],
+    )
+    case_verdicts = {
+        "sc/case-live": {
+            "scenario_id": "sc",
+            "case_id": "case-live",
+            "state": "PASS",
+            "counts": True,
+            "status": "active",
+        },
+        "sc/case-any": {
+            "scenario_id": "sc",
+            "case_id": "case-any",
+            "state": "PASS",
+            "counts": True,
+            "status": "active",
+        },
+    }
+    attempts = [
+        {
+            "scenario_id": "sc",
+            "case_id": case_id,
+            "state": "OBSERVED_PASS",
+            "sha": "a" * 40,
+        }
+        for case_id in ("case-live", "case-any")
+    ]
+    # The live lane sees no fake-cap evidence: without lane filtering this is BLOCKED.
+    live = evaluate_coverage(
+        manifest,
+        tier="weekly",
+        case_verdicts=case_verdicts,
+        attempts=attempts,
+        candidate_sha="a" * 40,
+        platform="linux",
+        backend="openai-compat",
+    )
+    assert live.state == "PASS"
+    assert set(live.capabilities) == {"live-cap", "any-cap"}
+
+    # The fake lane evaluates fake-cap and any-cap; the missing live-cap is not its obligation.
+    fake_case_verdicts = {
+        **case_verdicts,
+        "sc/case-fake": {
+            "scenario_id": "sc",
+            "case_id": "case-fake",
+            "state": "PASS",
+            "counts": True,
+            "status": "active",
+        },
+    }
+    fake_attempts = [
+        *attempts,
+        {"scenario_id": "sc", "case_id": "case-fake", "state": "OBSERVED_PASS", "sha": "a" * 40},
+    ]
+    fake = evaluate_coverage(
+        manifest,
+        tier="weekly",
+        case_verdicts=fake_case_verdicts,
+        attempts=fake_attempts,
+        candidate_sha="a" * 40,
+        platform="linux",
+        backend="fake",
+    )
+    assert fake.state == "PASS"
+    assert set(fake.capabilities) == {"fake-cap", "any-cap"}
+
+    # Without a lane, every capability is this receipt's obligation (legacy behavior).
+    everything = evaluate_coverage(
+        manifest,
+        tier="weekly",
+        case_verdicts=fake_case_verdicts,
+        attempts=fake_attempts,
+        candidate_sha="a" * 40,
+    )
+    assert everything.state == "PASS"
+    assert set(everything.capabilities) == {"live-cap", "fake-cap", "any-cap"}
+
+
+def test_evaluate_coverage_prefers_active_replacement_over_inactive_original() -> None:
+    """F19: a reviewed active replacement supplies the evidence when the original ran uncounted."""
+    manifest = CoverageManifest(
+        version=1,
+        capabilities=[
+            Capability(
+                id="repl-cap",
+                title="Replacement Capability",
+                description="Original on probation, replacement active",
+                cadence="nightly",
+                proof_kind=["F"],
+                rows=[RequiredRow(platform="linux", backend="fake")],
+                cases=[
+                    CaseBinding(
+                        case="sc/case-old",
+                        hash="1" * 64,
+                        replacement="sc/case-new",
+                        replacement_hash="2" * 64,
+                    )
+                ],
+            )
+        ],
+    )
+    case_verdicts = {
+        # The probation original was selected and executed, but does not count.
+        "sc/case-old": {
+            "scenario_id": "sc",
+            "case_id": "case-old",
+            "state": "PASS",
+            "counts": False,
+            "status": "probation",
+        },
+        "sc/case-new": {
+            "scenario_id": "sc",
+            "case_id": "case-new",
+            "state": "PASS",
+            "counts": True,
+            "status": "active",
+        },
+    }
+    attempts = [
+        {
+            "scenario_id": "sc",
+            "case_id": "case-old",
+            "state": "OBSERVED_PASS",
+            "case_sha256": "1" * 64,
+            "sha": "a" * 40,
+        },
+        {
+            "scenario_id": "sc",
+            "case_id": "case-new",
+            "state": "OBSERVED_PASS",
+            "case_sha256": "2" * 64,
+            "sha": "a" * 40,
+        },
+    ]
+    result = evaluate_coverage(
+        manifest,
+        tier="nightly",
+        case_verdicts=case_verdicts,
+        attempts=attempts,
+        candidate_sha="a" * 40,
+    )
+    assert result.state == "PASS"
+
+
+def test_evaluate_coverage_honors_expected_outcome() -> None:
+    """F22: a capability declaring a non-PASS expected outcome is held to it."""
+    manifest = CoverageManifest(
+        version=1,
+        capabilities=[
+            Capability(
+                id="refusal-cap",
+                title="Refusal Capability",
+                description="The case must refuse the request",
+                cadence="nightly",
+                proof_kind=["F"],
+                rows=[RequiredRow(platform="linux", backend="fake")],
+                cases=[CaseBinding(case="sc/case-refuse")],
+                expected_outcome="REFUSED",
+            )
+        ],
+    )
+    case_verdicts = {
+        "sc/case-refuse": {
+            "scenario_id": "sc",
+            "case_id": "case-refuse",
+            "state": "PASS",
+            "counts": True,
+            "status": "active",
+        }
+    }
+    attempts = [
+        {
+            "scenario_id": "sc",
+            "case_id": "case-refuse",
+            "state": "OBSERVED_PASS",
+            "sha": "a" * 40,
+        }
+    ]
+    result = evaluate_coverage(
+        manifest,
+        tier="nightly",
+        case_verdicts=case_verdicts,
+        attempts=attempts,
+        candidate_sha="a" * 40,
+    )
+    assert result.state == "BLOCKED"
+    assert result.reason is not None
+    assert "REFUSED" in result.reason
+
+
+def test_load_coverage_rejects_missing_case_hash(tmp_path: Path) -> None:
+    """F24: a required binding without a pinned hash is refused offline."""
+    scenario = _make_dummy_scenario()
+    case = _make_dummy_case(case_id="hashless-case")
+    entries = [(scenario, [(case, "a" * 64)])]
+    (tmp_path / "coverage.yaml").write_text(
+        yaml.dump(
+            {
+                "version": 1,
+                "capabilities": [
+                    {
+                        "id": "hashless-cap",
+                        "title": "Hashless",
+                        "description": "Binding without a pinned case hash",
+                        "cadence": "nightly",
+                        "proof_kind": ["F"],
+                        "rows": [{"platform": "linux", "backend": "openai-compat"}],
+                        "cases": ["dummy-scenario/hashless-case"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationProblem, match="must pin the case hash"):
+        load_coverage(tmp_path, entries=entries)
+
+
+def test_load_coverage_rejects_unpinned_replacement_hash(tmp_path: Path) -> None:
+    """F24: a reviewed replacement without a pinned replacement hash is refused offline."""
+    scenario = _make_dummy_scenario()
+    prob_case = _make_dummy_case(case_id="prob-case", status="probation")
+    active_case = _make_dummy_case(case_id="active-case")
+    entries = [(scenario, [(prob_case, "a" * 64), (active_case, "b" * 64)])]
+    (tmp_path / "coverage.yaml").write_text(
+        yaml.dump(
+            {
+                "version": 1,
+                "capabilities": [
+                    {
+                        "id": "unpinned-repl-cap",
+                        "title": "Unpinned replacement",
+                        "description": "Replacement without a pinned hash",
+                        "cadence": "nightly",
+                        "proof_kind": ["F"],
+                        "rows": [{"platform": "linux", "backend": "openai-compat"}],
+                        "cases": [
+                            {
+                                "case": "dummy-scenario/prob-case",
+                                "hash": "a" * 64,
+                                "replacement": "dummy-scenario/active-case",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationProblem, match="must pin the replacement hash"):
+        load_coverage(tmp_path, entries=entries)
+
+
+def test_load_coverage_rejects_invalid_performance_pack_declaration(tmp_path: Path) -> None:
+    """F23: a populated performance pack that violates the pack rules is refused offline."""
+    scenario = _make_dummy_scenario(scenario_id="scenario-perf", floor="nightly")
+    # repeats=1 violates the pack's three-repeat rule.
+    bad_case = _make_dummy_case(
+        case_id="case-perf", tier="nightly", repeats=1, metrics=["wall_seconds"]
+    )
+    entries = [(scenario, [(bad_case, "0" * 64)])]
+    (tmp_path / "coverage.yaml").write_text(
+        yaml.dump(
+            {
+                "version": 1,
+                "capabilities": [
+                    {
+                        "id": "short-task-performance-pack",
+                        "title": "Short Task Performance Pack",
+                        "description": "Pack binding with an invalid case",
+                        "cadence": "nightly",
+                        "proof_kind": ["F"],
+                        "rows": [{"platform": "linux", "backend": "openai-compat"}],
+                        "cases": ["scenario-perf/case-perf"],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationProblem, match="invalid performance pack declaration"):
+        load_coverage(tmp_path, entries=entries)

@@ -252,7 +252,10 @@ def advance(
         "required_coverage_verdict": None,
         "recovery_verdict": None,
         "performance_verdict": None,
-        "legacy_rollout_state": None,
+        # F20: a SKIPPED or early-FAIL receipt never reaches inspect(), yet must keep a
+        # rollout state the weekly-checkpoint.yml fallback shape accepts, or the fallback
+        # would rewrite a legitimate SKIPPED as its generic BLOCKED template.
+        "legacy_rollout_state": "NOT_PERMITTED",
         "full_cadence_contract": "NOT_AUTHORIZED",
     }
     try:
@@ -329,9 +332,13 @@ def advance(
             f"Weekly proof not authenticated ({_flat(report.get('state'))}: "
             f"{_flat(report.get('reason'))})"
         )
-    if result.get("required_coverage_verdict") in ("FAIL", "BLOCKED"):
+    if result.get("required_coverage_verdict") != "PASS":
+        # F17: exactly PASS verifies; FAIL/BLOCKED carry their state and a missing or
+        # null verdict (no coverage evidence at all) fails closed as BLOCKED.
+        coverage_state = result.get("required_coverage_verdict")
         return block(
-            f"required coverage not verified ({_flat(result.get('required_coverage_verdict'))})"
+            "required coverage not verified "
+            f"({_flat(coverage_state) if coverage_state in ('FAIL', 'BLOCKED') else 'missing'})"
         )
     candidate = report.get("proven_nightly_sha")
     nightly_run_id = report.get("proven_nightly_run_id")

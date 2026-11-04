@@ -1344,6 +1344,8 @@ def run(
                 case_verdicts={f"{v['scenario_id']}/{v['case_id']}": v for v in verdicts},
                 attempts=decisions,
                 candidate_sha=sha,
+                platform=platform,
+                backend=backend,
             )
             report["required_coverage_verdict"] = cov_result.state
             report["required_coverage_reason"] = cov_result.reason

@@ -162,30 +162,82 @@ def test_gui_job_unsuccessful_conclusion_refuses_tag() -> None:
 
 
 def test_scenario_receipt_blocked_or_failed_coverage_refuses_tag() -> None:
-    """F8: Nightly tag refuses if scenario required coverage verdict is FAIL or BLOCKED."""
-    decision_fail = decide(
-        ref=MAIN,
-        sha=SHA,
-        needs=GREEN,
-        jobs=FULL,
-        tags={"ppma-v0.1.0": "s" * 40},
-        compare=lambda _: "ahead",
-        scenario_receipt={"required_coverage_verdict": "FAIL"},
-    )
-    assert decision_fail.tag is None
-    assert "required coverage is FAIL" in decision_fail.reason
+    """F8/F17/F18: a SHA-bound PASS receipt is required when the lane ran."""
+    for verdict in ("FAIL", "BLOCKED", None):
+        receipt: dict[str, Any] | None = {
+            "candidate_sha": SHA,
+            "required_coverage_verdict": verdict,
+        }
+        decision = decide(
+            ref=MAIN,
+            sha=SHA,
+            needs=GREEN,
+            jobs=FULL,
+            tags={"ppma-v0.1.0": "s" * 40},
+            compare=lambda _: "ahead",
+            scenario_receipt=receipt,
+            receipt_required=True,
+        )
+        assert decision.tag is None
+        assert "required coverage" in decision.reason
 
-    decision_blocked = decide(
+    # A PASS receipt for this commit tags.
+    decision_pass = decide(
         ref=MAIN,
         sha=SHA,
         needs=GREEN,
         jobs=FULL,
         tags={"ppma-v0.1.0": "s" * 40},
         compare=lambda _: "ahead",
-        scenario_receipt={"required_coverage_verdict": "BLOCKED"},
+        scenario_receipt={"candidate_sha": SHA, "required_coverage_verdict": "PASS"},
+        receipt_required=True,
     )
-    assert decision_blocked.tag is None
-    assert "required coverage is BLOCKED" in decision_blocked.reason
+    assert decision_pass.tag == "ppma-v0.1.1"
+
+    # F18: a PASS receipt naming another commit is not evidence for this one.
+    decision_other = decide(
+        ref=MAIN,
+        sha=SHA,
+        needs=GREEN,
+        jobs=FULL,
+        tags={"ppma-v0.1.0": "s" * 40},
+        compare=lambda _: "ahead",
+        scenario_receipt={"candidate_sha": "b" * 40, "required_coverage_verdict": "PASS"},
+        receipt_required=True,
+    )
+    assert decision_other.tag is None
+    assert "not for this commit" in decision_other.reason
+
+
+def test_scenario_receipt_absent_or_malformed_refuses_when_required() -> None:
+    """F17/F25: a required-but-missing or non-object receipt fails closed, never passes."""
+    malformed: tuple[Any, ...] = (None, [], "not-a-dict", {})
+    for receipt in malformed:
+        decision = decide(
+            ref=MAIN,
+            sha=SHA,
+            needs=GREEN,
+            jobs=FULL,
+            tags={"ppma-v0.1.0": "s" * 40},
+            compare=lambda _: "ahead",
+            scenario_receipt=receipt,
+            receipt_required=True,
+        )
+        assert decision.tag is None
+
+    # Without --scenario-receipt the gate stays off (a night whose scenario lane did
+    # not run has no receipt to judge).
+    decision_off = decide(
+        ref=MAIN,
+        sha=SHA,
+        needs=GREEN,
+        jobs=FULL,
+        tags={"ppma-v0.1.0": "s" * 40},
+        compare=lambda _: "ahead",
+        scenario_receipt=None,
+        receipt_required=False,
+    )
+    assert decision_off.tag == "ppma-v0.1.1"
 
 
 def test_a_commit_already_tagged_is_left_alone() -> None:
@@ -414,7 +466,12 @@ def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     fetch = tag["steps"][0]["run"]
     listed = set(re.search(r"for f in ([^;]+);", fetch).group(1).replace("\\", " ").split())  # type: ignore[union-attr]
     assert {f"{name}.py" for name in script_closure("ci_nightly_tag")} <= listed
-    assert "scripts.ci_nightly_tag" in tag["steps"][1]["run"]
+    # #2039 F8: the tag job downloads the scenarios-live receipt (when the lane ran)
+    # and hands it to the tag gate.
+    assert "actions/runs/$GITHUB_RUN_ID/artifacts" in tag["steps"][1]["run"]
+    assert "scenario-execution.json" in tag["steps"][1]["run"]
+    assert "--scenario-receipt" in tag["steps"][2]["run"]
+    assert "scripts.ci_nightly_tag" in tag["steps"][2]["run"]
 
 
 def test_the_closure_reads_every_name_of_a_multi_name_import() -> None:

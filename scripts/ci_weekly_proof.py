@@ -313,6 +313,10 @@ def inspect(
         verdict_attempts = 0
         verdict_counted = 0
         weekly_scenario: Mapping[str, Any] = {}
+        # F16/F17: the manifest spans lanes (live rows and fake rows), so the Weekly
+        # gate requires a PASS receipt from every scenario lane; a lane receipt with the
+        # field absent or null is missing evidence, never a pass.
+        fake_coverage_verdict: Any = None
         for job_name, required_steps in JOBS.items():
             matches = [j for j in jobs if isinstance(j, Mapping) and j.get("name") == job_name]
             if len(matches) != 1:
@@ -418,6 +422,8 @@ def inspect(
                     else "weekly-fake/scenario-execution.json"
                 )
                 scenario = _zip_json(blob, scenario_path)
+                if job_name == "weekly_fake":
+                    fake_coverage_verdict = scenario.get("required_coverage_verdict")
                 repeats = scenario.get("repeats_per_case")
                 if (
                     scenario.get("candidate_sha") != nightly_sha
@@ -576,11 +582,18 @@ def inspect(
             result["full_cadence_contract"] = "PASS"
         else:
             result["full_cadence_contract"] = "NOT_AUTHORIZED"
-        if result.get("required_coverage_verdict") in ("FAIL", "BLOCKED"):
-            return block(
-                f"required coverage not verified ({result['required_coverage_verdict']})",
-                state=result["required_coverage_verdict"],
-            )
+        # F17: every scenario lane's required-coverage verdict must be exactly PASS. A
+        # FAIL or BLOCKED refuses with that state; a missing or null verdict (an older
+        # runner, an omitted field) is missing evidence and fails closed as BLOCKED.
+        for lane_name, lane_verdict in (
+            ("weekly", result.get("required_coverage_verdict")),
+            ("weekly_fake", fake_coverage_verdict),
+        ):
+            if lane_verdict != "PASS":
+                return block(
+                    f"required coverage not verified ({lane_name}: {lane_verdict or 'missing'})",
+                    state=lane_verdict if lane_verdict in ("FAIL", "BLOCKED") else "BLOCKED",
+                )
         return block(
             "all source artifacts and required steps verified; "
             "Weekly full-suite release authorization not yet established",

@@ -165,6 +165,7 @@ class FakeGH:
             ],
             "observed_calls_used": 0,
             "observed_calls_complete": True,
+            "required_coverage_verdict": "PASS",
         }
         live = {
             **fake,
@@ -646,6 +647,42 @@ class WeeklyCheckpointTests(unittest.TestCase):
                 assert result["checkpoint"]["state"] == "BLOCKED"
                 assert "required coverage not verified" in result["checkpoint"]["reason"]
                 assert self.gh.posts == []
+
+    def test_missing_required_coverage_evidence_blocks_checkpoint(self) -> None:
+        """F17: no required-coverage evidence at all is a fail-closed BLOCKED."""
+
+        def drop_cov(payload: dict[str, Any]) -> None:
+            for val in payload.values():
+                if isinstance(val, dict):
+                    val["required_coverage_verdict"] = None
+
+        for job in ("weekly", "weekly_fake"):
+            with self.subTest(job=job):
+                self.setUp()
+                self.gh.replace(job, drop_cov)
+                result = self.assess()
+                assert result["checkpoint"]["state"] == "BLOCKED"
+                assert "required coverage not verified" in result["checkpoint"]["reason"]
+                assert self.gh.posts == []
+
+    def test_a_skipped_receipt_keeps_its_shape_through_the_fallback(self) -> None:
+        """F20: a real biweekly SKIPPED receipt must survive the workflow fallback as SKIPPED."""
+        from tests.ci.test_ci_cadence_observer_fallback import fallback
+
+        self.gh.run["created_at"] = "2026-11-03T15:00:00Z"
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "SKIPPED"
+        kept = fallback(
+            "weekly-checkpoint.yml",
+            result,
+            outcome="success",
+            run_id=RUN_ID,
+            attempt=ATTEMPT,
+            sha=A,
+        )
+        assert kept == result
+        assert kept["checkpoint"]["state"] == "SKIPPED"
+        assert kept["checkpoint"]["reason"] == NO_WEEKLY_CHECKPOINT
 
     def test_source_without_a_utc_creation_day_is_blocked(self) -> None:
         for value in (None, "2026-10-27T23:00:00+08:00", "yesterday", "2026-10-27"):

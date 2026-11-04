@@ -20,7 +20,15 @@ A, B = "a" * 40, "b" * 40
 DIGEST = "f" * 64
 
 
-def fallback(lane: str, report: dict[str, Any], *, outcome: str) -> dict[str, Any]:
+def fallback(
+    lane: str,
+    report: dict[str, Any],
+    *,
+    outcome: str,
+    run_id: int = 91,
+    attempt: int = 1,
+    sha: str = A,
+) -> dict[str, Any]:
     workflow = (ROOT / ".github" / "workflows" / lane).read_text(encoding="utf-8")
     script = textwrap.dedent(
         workflow.split("python3 -I - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
@@ -41,9 +49,9 @@ def fallback(lane: str, report: dict[str, Any], *, outcome: str) -> dict[str, An
         env = {
             **os.environ,
             "RUNNER_TEMP": tmp,
-            "SOURCE_RUN_ID": "91",
-            "SOURCE_ATTEMPT": "1",
-            "SOURCE_SHA": A,
+            "SOURCE_RUN_ID": str(run_id),
+            "SOURCE_ATTEMPT": str(attempt),
+            "SOURCE_SHA": sha,
             "VERIFY_OUTCOME": outcome,
         }
         subprocess.run(

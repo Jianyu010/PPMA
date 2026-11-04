@@ -1750,10 +1750,57 @@ jobs:
               "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$f?ref=$REF"
           done
 
+      - name: Fetch the scenario lane's coverage receipt, when the lane ran
+        # #2039 F8/F16-F18: the tag gate reads the scenarios-live receipt the lane
+        # uploaded. The lane runs only with the soak (SOAK_NIGHTLY); on nights it did
+        # not run there is no artifact and the coverage gate stays off. A listed artifact
+        # that fails to download or parse fails closed: this step is strict, so the tag
+        # step below never runs without its receipt.
+        id: scenario-receipt
+        if: ${{ always() }}
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/scenario-receipt"
+          name="scenarios-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          id=$(curl -fsSL --connect-timeout 10 --max-time 20 --retry 3 --retry-delay 2 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+            | python3 -I -c 'import json,sys; items=json.load(sys.stdin).get("artifacts", []); print(next((str(a["id"]) for a in items if a.get("name") == "'"$name"'"), ""))')
+          if [ -z "$id" ]; then
+            echo "The scenario lane did not upload a receipt; the coverage gate stays off."
+            exit 0
+          fi
+          curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-delay 2 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -o "$RUNNER_TEMP/scenario-receipt/artifact.zip" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+          python3 -I - "$RUNNER_TEMP/scenario-receipt/artifact.zip" \
+            "$RUNNER_TEMP/scenario-receipt/scenario-execution.json" <<'PY'
+          import sys
+          import zipfile
+
+          archive, out = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(archive) as zf:
+              data = zf.read("run/scenario-execution.json")
+          with open(out, "wb") as handle:
+              handle.write(data)
+          PY
+          echo "path=$RUNNER_TEMP/scenario-receipt/scenario-execution.json" >> "$GITHUB_OUTPUT"
+
       - name: Tag a green full night and publish its prerelease
         timeout-minutes: 2
         working-directory: ${{ runner.temp }}/tag
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 -m scripts.ci_nightly_tag --needs "$NEEDS"
+          SCENARIO_RECEIPT: ${{ steps.scenario-receipt.outputs.path }}
+        run: |
+          set -euo pipefail
+          args=(--needs "$NEEDS")
+          if [ -n "${SCENARIO_RECEIPT:-}" ]; then
+            args+=(--scenario-receipt "$SCENARIO_RECEIPT")
+          fi
+          python3 -m scripts.ci_nightly_tag "${args[@]}"

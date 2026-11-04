@@ -571,6 +571,10 @@ def load_coverage(
                     f"{cap.id}: stale hash for case {target_id!r} "
                     f"(expected {binding.hash[:16]}, got {actual_hash[:16]})"
                 )
+            elif binding.hash is None:
+                # F24: without a pinned hash, changed case content could satisfy required
+                # coverage with no manifest change; the exact-content pin is mandatory.
+                problems.append(f"{cap.id}: case {target_id!r} must pin the case hash")
 
             effective_case = case
             if case.status in ("quarantined", "retired") or scenario.status == "retired":
@@ -603,10 +607,13 @@ def load_coverage(
                             f"{cap.id}: replacement case {repl_id!r} is documented/unexecutable"
                         )
                     else:
-                        if (
-                            binding.replacement_hash is not None
-                            and binding.replacement_hash != repl_hash
-                        ):
+                        if binding.replacement_hash is None:
+                            # F24: the reviewed replacement must pin its content too.
+                            problems.append(
+                                f"{cap.id}: replacement case {repl_id!r} "
+                                "must pin the replacement hash"
+                            )
+                        elif binding.replacement_hash != repl_hash:
                             problems.append(
                                 f"{cap.id}: stale replacement_hash for case {repl_id!r} "
                                 f"(expected {binding.replacement_hash[:16]}, got {repl_hash[:16]})"
@@ -634,6 +641,14 @@ def load_coverage(
 
         if cap.critical and not has_nightly_anchor:
             problems.append(f"critical capability {cap.id!r} lacks a nightly anchor")
+
+    # F23: an empty pack stays a stub (awaiting #2061 content), but a populated pack
+    # binding must satisfy the pack rules offline, not fail at runtime as BLOCKED.
+    pack = next((c for c in manifest.capabilities if c.id == "short-task-performance-pack"), None)
+    if pack is not None and pack.cases:
+        pack_valid, _ = validate_performance_pack(manifest, entries)
+        if not pack_valid:
+            problems.append("short-task-performance-pack: invalid performance pack declaration")
 
     if problems:
         raise ValidationProblem(f"{cov_path}: " + "; ".join(problems))

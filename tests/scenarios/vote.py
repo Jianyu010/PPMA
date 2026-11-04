@@ -707,6 +707,31 @@ class CoverageResult:
     details: Mapping[str, Any] = field(default_factory=dict)
 
 
+def _verdict_field(item: Any, name: str, default: Any = None) -> Any:
+    """Read one field from a verdict row given as a mapping or an object."""
+    if isinstance(item, Mapping):
+        return item.get(name, default)
+    return getattr(item, name, default)
+
+
+def _lane_applies(capability: Capability, platform: str | None, backend: str | None) -> bool:
+    """Whether any of the capability's required rows can be proven on this lane (#2039 F16).
+
+    A lane (one platform/backend run) can only supply evidence for capabilities that
+    declare a row it executes: the row's platform must match and a row backend of ``any``
+    matches every lane backend.
+    """
+    if platform is None and backend is None:
+        return True
+    for row in capability.rows:
+        if platform is not None and row.platform != platform:
+            continue
+        if backend is not None and row.backend not in ("any", backend):
+            continue
+        return True
+    return False
+
+
 def evaluate_capability_coverage(
     capability: Capability,
     case_verdicts: Mapping[str, Any],
@@ -754,12 +779,15 @@ def evaluate_capability_coverage(
     for binding in capability.cases:
         target_id = binding.case
         using_replacement = False
-        # Use replacement if original was not in verdicts and replacement exists
-        if (
-            target_id not in case_verdicts
-            and binding.replacement
-            and binding.replacement in case_verdicts
-        ):
+        # Choose the effective case before the activity check (F19): a probation or
+        # quarantined original still runs (uncounted), and its reviewed active
+        # replacement then supplies the evidence.
+        original = case_verdicts.get(target_id)
+        original_active = original is not None and (
+            _verdict_field(original, "counts", True)
+            and _verdict_field(original, "status") not in ("probation", "quarantined", "retired")
+        )
+        if not original_active and binding.replacement and binding.replacement in case_verdicts:
             target_id = binding.replacement
             using_replacement = True
 
@@ -774,17 +802,9 @@ def evaluate_capability_coverage(
         verdict_item = case_verdicts[target_id]
         scenario_id, _, case_id = target_id.partition("/")
 
-        # Ensure the case counts and is active (unless a reviewed replacement supplied the evidence)
-        counts = (
-            verdict_item.get("counts", True)
-            if isinstance(verdict_item, Mapping)
-            else getattr(verdict_item, "counts", True)
-        )
-        status = (
-            verdict_item.get("status")
-            if isinstance(verdict_item, Mapping)
-            else getattr(verdict_item, "status", None)
-        )
+        # Ensure the effective case counts and is active.
+        counts = _verdict_field(verdict_item, "counts", True)
+        status = _verdict_field(verdict_item, "status")
         not_active = not counts or status in ("probation", "quarantined", "retired")
         if not_active and not using_replacement:
             stat_name = status or "uncounted"
@@ -877,24 +897,21 @@ def evaluate_capability_coverage(
                         deterministic=True,
                     )
 
-        # Check verdict: deterministic vs stochastic
+        # Check verdict against the capability's declared expected outcome (F22).
         case_state = (
             verdict_item.get("state")
             if isinstance(verdict_item, Mapping)
             else getattr(verdict_item, "verdict", None)
         )
-        if case_state == "FAIL":
+        expected = capability.expected_outcome
+        if case_state != expected:
             return CapabilityResult(
                 capability_id=capability.id,
-                state="FAIL",
-                reason="case execution failed",
-                deterministic=len(case_attempts) <= 1,
-            )
-        elif case_state != "PASS":
-            return CapabilityResult(
-                capability_id=capability.id,
-                state="BLOCKED",
-                reason=f"case execution {case_state or 'missing'}",
+                state="FAIL" if case_state == "FAIL" else "BLOCKED",
+                reason=(
+                    f"case execution {case_state or 'missing'} for {target_id}"
+                    f" (expected {expected})"
+                ),
                 deterministic=len(case_attempts) <= 1,
             )
 
@@ -940,11 +957,25 @@ def evaluate_coverage(
     case_verdicts: Mapping[str, Any],
     attempts: Sequence[Mapping[str, Any]],
     candidate_sha: str,
+    *,
+    platform: str | None = None,
+    backend: str | None = None,
 ) -> CoverageResult:
-    """Evaluate all required capability obligations for the specified tier (#2039)."""
+    """Evaluate all required capability obligations for the specified tier (#2039).
+
+    ``platform``/``backend`` name the lane this receipt proves (F16): only capabilities
+    declaring a row this lane executes are this receipt's obligations, so a live lane is
+    not BLOCKED by fake-row capabilities it can never run (and vice versa). The observer
+    combines the per-lane receipts. With no lane, every capability is this receipt's
+    obligation (legacy whole-manifest behavior).
+    """
     tier_order = {"nightly": 0, "weekly": 1, "biweekly": 2}
     max_tier_idx = tier_order.get(tier, 0)
-    applicable = [c for c in coverage.capabilities if tier_order.get(c.cadence, 0) <= max_tier_idx]
+    applicable = [
+        c
+        for c in coverage.capabilities
+        if tier_order.get(c.cadence, 0) <= max_tier_idx and _lane_applies(c, platform, backend)
+    ]
 
     results: dict[str, CapabilityResult] = {}
     failed_cap: CapabilityResult | None = None
