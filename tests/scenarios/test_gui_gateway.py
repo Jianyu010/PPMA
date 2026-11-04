@@ -283,7 +283,25 @@ def test_routing_write_consumes_its_body_and_keeps_the_connection_in_sync() -> N
 
 
 def test_models_probe_refuses_redirects_off_loopback() -> None:
-    """F11: a loopback 302 must fail the probe, never be followed to a non-loopback host."""
+    """F11/F13: a loopback 302 must fail the probe and must never reach the redirect target."""
+    hits: list[str] = []
+
+    class _TargetStub(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            return None
+
+        def do_GET(self) -> None:
+            hits.append(self.path)
+            data = json.dumps({"data": [{"id": "ppma-journey"}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    target = _Server(("127.0.0.1", 0), _TargetStub)
+    target_thread = threading.Thread(target=target.serve_forever, kwargs={"poll_interval": 0.05})
+    target_thread.start()
 
     class _RedirectStub(BaseHTTPRequestHandler):
         def log_message(self, *_args: Any) -> None:
@@ -291,7 +309,7 @@ def test_models_probe_refuses_redirects_off_loopback() -> None:
 
         def do_GET(self) -> None:
             self.send_response(302)
-            self.send_header("Location", "http://203.0.113.10/v1/models")
+            self.send_header("Location", f"http://127.0.0.1:{target.server_address[1]}/v1/models")
             self.send_header("Content-Length", "0")
             self.end_headers()
 
@@ -303,10 +321,16 @@ def test_models_probe_refuses_redirects_off_loopback() -> None:
         valid, detail = _models_contain(origin, "ppma-journey")
         assert valid is False
         assert "did not answer" in (detail or "")
+        # The redirect target serves a valid model list: reaching it would have PASSED the
+        # probe, so an empty hit log proves the redirect was refused, not merely unlucky.
+        assert hits == []
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+        target.shutdown()
+        target.server_close()
+        target_thread.join(timeout=5)
 
 
 def test_stop_child_terminates_by_pid_without_a_group_signal() -> None:

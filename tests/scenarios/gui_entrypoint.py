@@ -93,11 +93,14 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("GUI scenario execution requires the isolated Linux fake row")
     checked = Case.model_validate(case)
     setup = dict(checked.setup)
+    allowed_setup = {"profile", "ui", "languages", "seed", "gateway", "strict_console"}
+    unknown_setup = sorted(set(setup) - allowed_setup)
     if (
         checked.backends != ["fake"]
         or setup.get("profile") != "fake"
         or setup.get("ui") != "web"
         or setup.get("languages") != ["en", "zh"]
+        or unknown_setup
         or any(not _allowed_step(step) for step in checked.steps)
         or any(
             set(predicate) not in ({"ledger"}, {"local"}, {"feed"})

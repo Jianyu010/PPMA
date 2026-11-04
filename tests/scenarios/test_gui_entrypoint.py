@@ -383,3 +383,13 @@ def test_journey_setup_flags_are_validated(
     case["setup"] = {**case["setup"], **flag}
     with pytest.raises(ValueError, match="GUI case"):
         gui_entrypoint.run_case(case, _context(tmp_path))
+
+
+def test_unknown_setup_keys_are_refused_instead_of_silently_weakening_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """F14: a misspelled flag must fail the run, not drop the intent it tried to declare."""
+    case = _journey_case()
+    case["setup"] = {**case["setup"], "strict_consol": True}
+    with pytest.raises(ValueError, match="unsupported GUI case contract"):
+        gui_entrypoint.run_case(case, _context(tmp_path))
