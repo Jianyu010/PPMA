@@ -37,7 +37,9 @@ def test_dependency_gates_refuse_authorization_until_every_reference_is_satisfie
         evidence = _Evidence(
             {
                 "ledger:1": dependencies.RefEvidence(found=True, failed=True),
-                "ledger:9": dependencies.RefEvidence(found=True, held=True),
+                # Held but otherwise complete: every satisfaction signal is present, so only
+                # the hold can keep it unsatisfied (I03).
+                "ledger:9": dependencies.RefEvidence(found=True, resolved=True, held=True),
                 "entry:e1": dependencies.RefEvidence(
                     found=True, resolved=True, ingested=True, review_visible=True, same_space=False
                 ),
