@@ -71,6 +71,8 @@ STEP_KINDS = frozenset(
         "backup",
         "restore",
         "money",
+        "outcome",
+        "burst",
     }
 )
 NIGHTLY_CALL_BUDGET = 300

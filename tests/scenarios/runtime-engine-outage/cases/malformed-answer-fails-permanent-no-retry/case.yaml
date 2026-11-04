@@ -1,0 +1,41 @@
+id: malformed-answer-fails-permanent-no-retry
+title: A malformed engine answer is permanent, retried zero times, and the replaced engine decides
+# #2048 weekly rollback safety: the stub answers every gate ask with a response that breaks
+# the task's shape. The Core classifies the shape failure as permanent (AnswerShapeError):
+# the call policy does not retry it (one physical call on the gate), the failed intake is
+# recorded as a trigger failure, and the accepted event is neither dropped nor half-decided.
+# Switching the main slot to the healthy second scripted engine then decides the next event —
+# the malformed engine looped nowhere and no accepted work was lost. Fake row (D7): the shape
+# classification, tally, EngineManager switch and Committer run for real over SQLite; only
+# the engines are scripted offline stubs — never live.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 2}
+setup:
+  profile: fresh
+  engine_faults: {malformed_on: ingest.gate}
+steps:
+  - engine: {set: fake}
+  - event: {app: notes, type: fake.note, payload: {text: "into the malformed engine"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GC}
+  - wait: {until: {ledger: {kind: failure, count: ">=1"}}, seconds: 30}
+  - engine: {set: second}
+  - event: {app: notes, type: fake.note, payload: {text: "after replacing the malformed engine"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GD}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: "==2"}
+  - ledger: {kind: failure, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GC}, count: "==1"}
+  - ledger: {kind: memory, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GD}, count: "==1"}
+  - status: {path: engine_faults.scripted_calls.ingest.gate, value: 1}
+  - status: {path: engine_faults.second_calls.ingest.gate, value: 1}
+  - status: {path: inference.failures.permanent, value: 1}
+  - status: {path: inference.failures.transient, value: 0}
+source_tests:
+  - tests/api/test_engine_outage_recovery.py
+  - tests/hyper_agent/adapters/agents/test_routing.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case

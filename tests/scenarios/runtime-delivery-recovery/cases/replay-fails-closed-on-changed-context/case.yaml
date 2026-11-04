@@ -1,0 +1,39 @@
+id: replay-fails-closed-on-changed-context
+title: A replay restart spends zero physical calls and fails closed on changed context
+# #2048 weekly rollback safety: the first generation records its cassette (inference
+# ``record``); a graceful restart reruns the generation in ``replay`` over that cassette. The
+# recorded work is not re-decided — the first event keeps exactly one decision — and the new
+# event's ask, whose context legitimately changed (the first event's memory now exists),
+# misses the cassette and fails closed as a permanent replay miss: recorded as a trigger
+# failure, never silently answered, and never reaching the engine — the stub's physical call
+# count stays exactly what the recording generation spent. Replay reruns with zero spend and
+# erases nothing. Fake row (D7): the cassette, the replay layer and the Committer run for
+# real over SQLite; only the engine is a scripted offline stub — never live.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  record: true
+steps:
+  - engine: {set: fake}
+  - event: {app: notes, type: fake.note, payload: {text: "the recorded question"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GN}
+  - wait: settled
+  - restart: {signal: term, replay: true}
+  - event: {app: notes, type: fake.note, payload: {text: "a question the recording never saw"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GP}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: "==2"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GN}, count: "==1"}
+  - ledger: {kind: failure, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GP}, count: "==1"}
+  - status: {path: inference.misses, value: 1}
+  - status: {path: engine_faults.scripted_calls.ingest.gate, value: 1}
+source_tests:
+  - tests/hyper_agent/adapters/agents/test_replay.py
+  - tests/api/test_restart.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case
