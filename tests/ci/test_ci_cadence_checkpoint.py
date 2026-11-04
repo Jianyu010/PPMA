@@ -410,6 +410,27 @@ class WeeklyCheckpointTests(unittest.TestCase):
         assert self.gh.posts == []
         assert self.gh.tags == {NAME: A}
 
+    def test_a_refused_tag_never_carries_the_full_cadence_contract(self) -> None:
+        """F40 (writer path): a competing ref refuses the tag; the contract resets too."""
+
+        def complete_live(payload: dict[str, Any]) -> None:
+            payload["weekly-scenarios/scenario-execution.json"].update(
+                {
+                    "recovery_verdict": "PASS",
+                    "performance_verdict": "PASS",
+                    "recovery_sha": B,
+                    "performance_sha": B,
+                }
+            )
+
+        self.gh.replace("weekly", complete_live)
+        self.gh.tags[NAME] = A
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "BLOCKED"
+        assert "another SHA" in result["checkpoint"]["reason"]
+        assert result["full_cadence_contract"] == "NOT_AUTHORIZED"
+        assert self.gh.posts == []
+
     def test_lost_create_response_is_resolved_by_a_reread_not_a_retry(self) -> None:
         self.gh.post_fault = "lost-response"
         result = self.assess()

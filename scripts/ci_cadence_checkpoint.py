@@ -479,6 +479,10 @@ def advance(
         "reason": _flat(checkpoint.reason),
         "ref": proof.planned_ref,
     }
+    if checkpoint.state != "PASS":
+        # F40: a refused tag never carries the proof's full-cadence contract, on this
+        # path either -- the writer's refusal bypasses block().
+        result["full_cadence_contract"] = "NOT_AUTHORIZED"
     if checkpoint.state == "PASS":
         # #2100: what a durable manifest is built from, fixed at the moment the tag was proven.
         # They come from the digest-authenticated Weekly receipt (version, model), the
