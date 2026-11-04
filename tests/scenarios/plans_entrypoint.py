@@ -876,10 +876,14 @@ class _Attempt:
                         return
 
             await generation.night.session(segment)
-            index = segment_end
-            if not all(self.steps[index:segment_end]) or index >= len(self.case.steps):
+            if not all(self.steps[index:segment_end]):
                 # A failed step ends the case: no restart, no later segments (OpenCode F6
-                # on #2306). The final generation is folded into the evidence in finish.
+                # on #2306). The check must read the segment that just ran, before index
+                # moves — the round-3 review caught the first fix reading an empty slice.
+                # The final generation is folded into the evidence in finish.
+                break
+            index = segment_end
+            if index >= len(self.case.steps):
                 break
             try:
                 # The deadline bounds the stop and the new build/start like every other
