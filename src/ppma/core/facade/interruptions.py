@@ -7,6 +7,7 @@ from typing import Any
 
 from ppma.core import interruptions as policy
 from ppma.core import proactivity
+from ppma.core.asking import Cost
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.zones import Zones
@@ -52,7 +53,7 @@ class Interruptions:
             return decision(
                 self._ids(),
                 rationale="the owner pinned the interruption budget",
-                basis=(BasisRef("owner", "interruptions"),),
+                basis=(BasisRef("owner", "interruptions"), Cost().basis()),
                 deltas=(Delta(key=policy.SETTING, value=value),),
                 expected_version=version,
             )

@@ -9,6 +9,7 @@ commits nothing. Detection never touches the pinned zone (invariant 11's rule).
 import asyncio
 from collections.abc import Awaitable, Callable
 
+from ppma.core.asking import Cost
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.user_zone import (
@@ -88,7 +89,7 @@ class Zones:
             return decision(
                 decision_id,
                 rationale=rationale,
-                basis=(BasisRef("owner", f"timezone:{ref}"),),
+                basis=(BasisRef("owner", f"timezone:{ref}"), Cost().basis()),
                 deltas=found,
                 expected_version=version,
             )

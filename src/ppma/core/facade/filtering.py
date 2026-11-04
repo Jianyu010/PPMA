@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ppma.core import filters
+from ppma.core.asking import Cost
 from ppma.core.commander.filter_ops import FilterOp, FilterResult
 from ppma.core.commander.filter_ops import apply as apply_filters
 from ppma.core.commander.wakes import WAKE_PREFIX
@@ -262,7 +263,11 @@ class Filtering:
                     f"the owner stopped intake filter {filter_id} ({found.match}) in Configure app"
                     + (f", reading {again} held event(s) again" if again else "")
                 ),
-                basis=(BasisRef("owner", f"filter:{filter_id}"), BasisRef("filter", filter_id)),
+                basis=(
+                    BasisRef("owner", f"filter:{filter_id}"),
+                    BasisRef("filter", filter_id),
+                    Cost().basis(),
+                ),
                 deltas=lifted.deltas,
                 expected_version=version,
             )
