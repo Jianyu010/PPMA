@@ -1,0 +1,48 @@
+id: money-liability-kept-across-switch-and-restart
+title: Unmeasured dispatch spend keeps its liability across an engine switch and a restart
+# #2048 weekly rollback safety with the Stage-A money ceilings on (#157): every scripted
+# decision proposes one bounded dispatch, and the mission harness attaches its money terms,
+# so every dispatch attempt reserves 2 micro-dollars (one admitted attempt may make one
+# shape re-ask, #2122) before it is sent. The first dispatch's mission ask burns two
+# task-scoped transient failures — egressed, unmeasured, their reservations kept — and the
+# day's ceiling then refuses every later dispatch before egress: the running mission is
+# contained as a budget_exceeded result, and every later attempt is refused with zero
+# physical calls and no mission started, on the same engine, on the other scripted
+# backend, and after a restart. The kept reservations are the space's liability, not one
+# engine's: nothing erases them. Fake row (D7): the money admission, mission roster, call
+# policy and Committer run for real over SQLite; only the engines are scripted offline
+# stubs — never live.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 4}
+setup:
+  profile: fresh
+  dispatch: true
+  money: {daily: "0.000005", attempt: "0.000001"}
+  engine_faults: {transient_on: {mission.run: 2}}
+steps:
+  - engine: {set: fake}
+  - event: {app: notes, type: fake.note, payload: {text: "first dispatch spends the day"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GJ}
+  - wait: {until: {status: {path: inference.failures.permanent, op: ">=", value: 1}}, seconds: 90}
+  - engine: {set: second}
+  - event: {app: notes, type: fake.note, payload: {text: "still refused on the other backend"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GK}
+  - wait: {seconds: 5}
+  - restart: {signal: term}
+  - event: {app: notes, type: fake.note, payload: {text: "still refused after the restart"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GM}
+  - wait: {seconds: 5}
+predicates:
+  - ledger: {kind: event, type: fake.note, count: "==3"}
+  - ledger: {kind: dispatch, where: {status: failed}, count: ">=1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GJ}, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GK}, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GM}, count: "==1"}
+  - status: {path: engine_faults.scripted_calls.mission.run, value: 2}
+  - status: {path: engine_faults.mission_calls_total, value: 2}
+source_tests:
+  - tests/hyper_agent/adapters/agents/test_money.py
+  - tests/api/test_engine_outage_recovery.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case

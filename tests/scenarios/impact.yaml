@@ -55,13 +55,25 @@ entries:
   # backup continuation (bootstrap).
   - paths: [src/ppma/runtime/*, src/ppma/bootstrap/*]
     scenarios:
+      - backends-switching
       - commands-and-outcomes
       - core-asking-discipline
       - core-confidence
       - history-import-then-operate
       - install-clean
+      - runtime-delivery-recovery
+      - runtime-engine-outage
       - runtime-restart
       - data-backup-restore
+
+  # The runtime's lanes, delivery and engine runtime are the recovery rows' own seams:
+  # an outage or a switch moves through them, not only through the engine package.
+  - paths: [src/ppma/runtime/*]
+    scenarios:
+      - backends-switching
+      - runtime-delivery-recovery
+      - runtime-engine-outage
+      - runtime-restart
 
   # Shared plumbing is used by nearly every scenario, so it selects all of them.
   - paths: [src/ppma/common/*]
@@ -76,10 +88,16 @@ entries:
       - missions-lifecycle-control
       - runtime-restart
 
-  # Which backend answers, the wording that differs between engines, and the cassette
-  # replay anchor (its machinery lives under hyper_agent).
+  # Which backend answers, the wording that differs between engines, switching between
+  # them mid-run, and the cassette replay anchor (its machinery lives under hyper_agent).
   - paths: [src/ppma/hyper_agent/*]
-    scenarios: [backends-same-answer, missions-delegation, runtime-restart]
+    scenarios:
+      - backends-same-answer
+      - backends-switching
+      - missions-delegation
+      - runtime-delivery-recovery
+      - runtime-engine-outage
+      - runtime-restart
 
   # Safety anchors at the command/confirmation boundary (#2042): the ask discipline, the
   # label/target flow checks, the ownership holds, and the confirmation/outcome honesty.
@@ -110,7 +128,7 @@ entries:
 
   # The contracts and conformance fixtures are what the core rules are stated against.
   - paths: [contracts/*, conformance/*]
-    scenarios: [core-confidence, core-event-integrity, backends-same-answer]
+    scenarios: [core-confidence, core-event-integrity, backends-same-answer, backends-switching]
 
   # A change inside one scenario's own directory primarily moves that scenario, on top of
   # the protected core the blanket reservoir entry below always selects.
@@ -124,6 +142,7 @@ entries:
     scenarios:
       - apps-sender-receiver-roundtrip
       - backends-same-answer
+      - backends-switching
       - commands-and-outcomes
       - connector-calendar
       - connector-smoke

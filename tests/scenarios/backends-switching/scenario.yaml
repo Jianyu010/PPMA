@@ -1,0 +1,22 @@
+id: backends-switching
+title: Switching the main engine mid-run keeps settings, keys, trust and answers
+goal: >
+  The weekly checkpoint's engine-switch edges hold on the assembled runtime seam (#2048):
+  switching the main slot to another backend and back through the real
+  ``PUT /_local/engines/main`` route remembers each backend's saved settings and keychain
+  binding, keeps the slot's trust with nothing to review, and the runtime keeps answering —
+  every event decided exactly once with zero permanent failures. The cases run the real
+  EngineManager (hot swap, no restart), the real trust/keychain model and the real Committer
+  over SQLite, with both backends scripted offline at the checked-in _build seam; they are
+  rehearsal-grade evidence on the fake row (D7), never a live-row observation.
+family: backends
+feature_issue: 2048
+owner: "@Jianyu010"
+status: active
+floor: weekly
+floor_reason: >-
+  Delivery order 2 weekly rollback safety (#2048, owner plan 2026-10-29): engine switching
+  is a weekly edge beneath the nightly anchors. The cases are deterministic (D7 fake row,
+  zero calls) and offline; the live-backend variant of the same edges stays with the
+  backends-same-answer live rows (#807).
+hard_invariants: default
