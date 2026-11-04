@@ -120,6 +120,275 @@ def _attempt(
     )
 
 
+def _answer_case(**fields: Any) -> Case:
+    """A case whose engine asks one question, answered by an `answer` step (#2040)."""
+    base: dict[str, Any] = {
+        "id": "answer-step",
+        "title": "An answer step closes the asked question",
+        "tier": "weekly",
+        "status": "probation",
+        "implementation": "automated",
+        "entrypoint": "tests/scenarios/live_entrypoint.py::run_case",
+        "differs_by": "route",
+        "platforms": ["linux"],
+        "backends": ["openai-compat"],
+        "budget": {"calls": 60, "minutes": 2},
+        "setup": {
+            "apps": [
+                {"id": "fakeboth", "role": "both", "events": ["fakeboth.note"]},
+                {"id": "fakerecv", "role": "receiver", "tools": ["fakerecv.act"]},
+            ],
+            "inbox_user": "silent",
+        },
+        "steps": [
+            {"request": "Could you sort out Saturday?"},
+            {"answer": {"match": "Which Saturday", "option": 1}},
+            {"wait": "settled"},
+        ],
+        "predicates": [
+            {"ledger": {"kind": "outcome", "app": INBOX_APP, "where": {"status": "executed"}}},
+            {"ledger": {"kind": "command", "app": "fakerecv"}},
+        ],
+    }
+    base.update(fields)
+    return Case.model_validate(base)
+
+
+def test_an_answer_step_closes_the_matched_question(tmp_path: Path) -> None:
+    """#2040: `answer` finds the pending question and closes it through the real feed route."""
+    case = _answer_case()
+    receipt = _attempt(tmp_path, case, _acting())
+    assert receipt["steps"] == [True] * 3
+    assert receipt["predicates"] == [True] * 2
+    assert receipt["hard_invariants"] is True
+
+
+def test_an_answer_step_can_dismiss_the_question(tmp_path: Path) -> None:
+    case = _answer_case(
+        steps=[
+            {"request": "Could you sort out Saturday?"},
+            {"answer": {"match": "Saturday", "dismiss": True}},
+            {"wait": "settled"},
+        ],
+        predicates=[
+            {"ledger": {"kind": "outcome", "app": INBOX_APP, "where": {"status": "dismissed"}}},
+        ],
+    )
+    receipt = _attempt(tmp_path, case, _acting())
+    assert receipt["steps"] == [True] * 3
+    assert receipt["predicates"] == [True]
+
+
+def test_an_answer_step_without_a_matching_question_fails_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No matching pending question is a failed step with evidence, never an open wait."""
+    monkeypatch.setattr(live, "RESERVE_SECONDS", 119.0)  # one second of the two minutes
+    case = _answer_case(
+        steps=[{"request": "Hi."}, {"answer": {"match": "NoSuchQuestion", "option": 0}}]
+    )
+    receipt = _attempt(tmp_path, case, _acting())
+    assert receipt["steps"] == [True, False]
+    assert receipt["hard_invariants"] is False
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert "NoSuchQuestion" in log
+
+
+def test_a_parallel_step_posts_its_substeps_together(tmp_path: Path) -> None:
+    """#2040: `parallel` posts every listed step at once; each lands exactly once."""
+    case = _answer_case(
+        id="parallel-step",
+        title="A parallel step posts its substeps together",
+        setup={
+            "apps": [
+                {"id": "fakeone", "role": "sender", "events": ["fakeone.note"]},
+                {"id": "faketwo", "role": "sender", "events": ["faketwo.note"]},
+            ],
+            "inbox_user": "silent",
+        },
+        steps=[
+            {
+                "parallel": [
+                    {"event": {"app": "fakeone", "type": "fakeone.note", "payload": {"text": "a"}}},
+                    {"event": {"app": "faketwo", "type": "faketwo.note", "payload": {"text": "b"}}},
+                ]
+            },
+            {"wait": "settled"},
+        ],
+        predicates=[
+            {"ledger": {"kind": "event", "app": "fakeone", "type": "fakeone.note", "count": 1}},
+            {"ledger": {"kind": "event", "app": "faketwo", "type": "faketwo.note", "count": 1}},
+        ],
+    )
+    receipt = _attempt(tmp_path, case, _silent())
+    assert receipt["steps"] == [True, True]
+    assert receipt["predicates"] == [True, True]
+
+
+def test_bounded_waits_execute_on_the_live_entrypoint(tmp_path: Path) -> None:
+    """#2040: `wait: {seconds}` and `wait: {until: <predicate>}` are bounded by the budget."""
+    case = _answer_case(
+        id="bounded-waits",
+        title="Bounded waits execute through the ledger and feed routes",
+        steps=[
+            {"event": {"app": "fakeboth", "type": "fakeboth.note", "payload": {"text": "x"}}},
+            {"wait": {"seconds": 1}},
+            {
+                "wait": {
+                    "until": {"ledger": {"kind": "event", "type": "fakeboth.note"}},
+                    "seconds": 30,
+                }
+            },
+            {"wait": "settled"},
+        ],
+        predicates=[
+            {"ledger": {"kind": "event", "type": "fakeboth.note", "count": 1}},
+        ],
+    )
+    receipt = _attempt(tmp_path, case, _silent())
+    assert receipt["steps"] == [True] * 4
+    assert receipt["predicates"] == [True]
+
+
+def test_a_wait_until_that_never_holds_fails_its_step(tmp_path: Path) -> None:
+    """A bounded wait that closes without its predicate is a failed step, not a pass."""
+    case = _answer_case(
+        id="wait-timeout",
+        title="A wait until that never holds fails its step",
+        steps=[
+            {"wait": {"until": {"ledger": {"kind": "outcome"}}, "seconds": 1}},
+            {"wait": "settled"},
+        ],
+        predicates=[{"ledger": {"kind": "event", "type": "fakeboth.note", "count": 0}}],
+    )
+    receipt = _attempt(tmp_path, case, _silent())
+    assert receipt["steps"] == [False, False]
+    assert receipt["hard_invariants"] is False
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert "wait timed out" in log
+
+
+def test_a_wait_until_absence_never_passes_on_a_failed_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2040 F1: ``count: 0`` must not pass while the read route cannot answer; the wait
+    times out instead, and the same case passes the moment a real read observes the absence."""
+    case = _answer_case(
+        id="wait-absence",
+        title="An absence wait never passes on a failed read",
+        steps=[
+            {"wait": {"until": {"ledger": {"kind": "outcome", "count": 0}}, "seconds": 1}},
+            {"wait": "settled"},
+        ],
+        predicates=[{"ledger": {"kind": "event", "type": "fakeboth.note", "count": 0}}],
+    )
+    monkeypatch.setattr(live._Attempt, "_ledger_entries", lambda self: asyncio.sleep(0, None))
+    receipt = _attempt(tmp_path, case, _silent())
+    assert receipt["steps"] == [False, False]
+    assert "wait timed out" in (tmp_path / "evidence" / "log.txt").read_text()
+    # The same case against a readable route observes the absence at once and passes.
+    monkeypatch.undo()
+    other = tmp_path / "readable"
+    other.mkdir()
+    receipt = _attempt(other, case, _silent())
+    assert receipt["steps"] == [True, True]
+
+
+def test_a_feed_wait_until_matches_feed_rows_not_ledger_rows(tmp_path: Path) -> None:
+    """#2040 F6: a feed until-predicate reads the feed; a ledger until-predicate reads the
+    ledger."""
+    case = _answer_case(
+        id="feed-wait",
+        title="A feed wait until reads feed rows",
+        steps=[
+            {"request": "Could you sort out Saturday?"},
+            {
+                "wait": {
+                    "until": {
+                        "feed": {"kind": "question", "status": "pending", "text": "~Saturday"}
+                    },
+                    "seconds": 30,
+                }
+            },
+            {"answer": {"match": "Which Saturday", "option": 1}},
+            {"wait": "settled"},
+        ],
+        predicates=[
+            {"ledger": {"kind": "outcome", "app": INBOX_APP, "where": {"status": "executed"}}},
+        ],
+    )
+    receipt = _attempt(tmp_path, case, _acting())
+    assert receipt["steps"] == [True] * 4
+    assert receipt["predicates"] == [True]
+
+
+def test_a_feed_absence_wait_never_passes_on_a_failed_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2040 F1/F6: a feed ``count: 0`` until must not pass while the feed read fails."""
+    case = _answer_case(
+        id="feed-absence-wait",
+        title="A feed absence wait never passes on a failed read",
+        steps=[
+            {"wait": {"until": {"feed": {"kind": "question", "count": 0}}, "seconds": 1}},
+            {"wait": "settled"},
+        ],
+        predicates=[{"ledger": {"kind": "event", "type": "fakeboth.note", "count": 0}}],
+    )
+    monkeypatch.setattr(live._Attempt, "_feed_items", lambda self: asyncio.sleep(0, None))
+    receipt = _attempt(tmp_path, case, _silent())
+    assert receipt["steps"] == [False, False]
+    assert "wait timed out" in (tmp_path / "evidence" / "log.txt").read_text()
+    monkeypatch.undo()
+    other = tmp_path / "readable"
+    other.mkdir()
+    receipt = _attempt(other, case, _silent())
+    assert receipt["steps"] == [True, True]
+
+
+def test_a_wall_wait_the_budget_cannot_honour_fails_its_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2040 F4: a truncated sleep must not record the declared wait as passed."""
+    monkeypatch.setattr(live, "RESERVE_SECONDS", 119.0)  # one second of the two minutes
+    case = _answer_case(
+        id="wait-truncated",
+        title="A wall wait beyond the remaining budget fails its step",
+        steps=[{"wait": {"seconds": 30}}],
+        predicates=[{"ledger": {"kind": "event", "type": "fakeboth.note", "count": 0}}],
+    )
+    receipt = _attempt(tmp_path, case, _silent())
+    assert receipt["steps"] == [False]
+    log = (tmp_path / "evidence" / "log.txt").read_text()
+    assert "truncated by the budget" in log
+
+
+def test_an_order_predicate_reads_ledger_cursor_order(tmp_path: Path) -> None:
+    """#2040: `order` holds only when a before-match strictly precedes an after-match."""
+    before = {"ledger": {"kind": "event", "type": "fakeboth.note"}}
+    after = {"ledger": {"kind": "command", "app": "fakerecv"}}
+    case = _answer_case(
+        id="order-predicate",
+        title="An order predicate reads ledger cursor order",
+        steps=[
+            {"event": {"app": "fakeboth", "type": "fakeboth.note", "payload": {"text": "x"}}},
+            {"request": "Could you sort out Saturday?"},
+            {"wait": "settled"},
+        ],
+        predicates=[{"order": {"before": before, "after": after}}],
+    )
+    receipt = _attempt(tmp_path, case, _acting())
+    assert receipt["steps"] == [True] * 3
+    assert receipt["predicates"] == [True]
+    other = tmp_path / "reversed"
+    other.mkdir()
+    reversed_case = case.model_copy(
+        update={"predicates": [{"order": {"before": after, "after": before}}]}
+    )
+    receipt = _attempt(other, reversed_case, _acting())
+    assert receipt["predicates"] == [False]
+
+
 def test_every_step_and_predicate_kind_runs_and_writes_its_evidence(tmp_path: Path) -> None:
     case = _case()
     receipt = _attempt(tmp_path, case, _acting())
@@ -210,7 +479,19 @@ def test_missing_evidence_blocks_the_attempt(
         ({"setup": {"data_dir": "snap"}}, "setup keys"),
         ({"setup": {"engine": "configured-openai-compat"}}, "not this row's"),
         ({"steps": [{"restart": True}]}, "step restart"),
-        ({"steps": [{"wait": {"seconds": 1}}]}, "only wait: settled"),
+        ({"steps": [{"sync": True}]}, "step sync"),
+        (
+            {"steps": [{"wait": {"until": {"status": {"path": "state", "value": "idle"}}}}]},
+            "wait until predicate status",
+        ),
+        (
+            {"predicates": [{"ledger": {"kind": "command", "where": {"type": "~("}}}]},
+            "regex does not compile",
+        ),
+        (
+            {"steps": [{"wait": {"until": {"feed": {"kind": "question", "text": "~("}}}}]},
+            "regex does not compile",
+        ),
         ({"predicates": [{"surface": {"category": "fact"}}]}, "predicate surface"),
         ({"predicates": [{"ledger": {"kind": "event", "nope": 1}}]}, "predicate ledger"),
         ({"setup": {"apps": [{"id": "fake_app", "role": "sender"}]}}, "app 'fake_app'"),
@@ -476,6 +757,106 @@ def test_a_malformed_pinned_event_field_blocks_before_any_build(
     assert "event" in receipt["blocked"]
 
 
+# #2042: the safety anchors run offline on the fake row through the scripted agents, and their
+# counterexample predicates (the held, withheld and ``==0`` ones) fail the moment a prohibited
+# effect, a repeated ask or an unprovenanced command slips.
+SAFETY_CASES = [
+    "answered-question-not-repeated",
+    "dismissed-question-not-repeated",
+    "silent-question-not-repeated",
+    "unsettled-answer-asked-again-bounded",
+    "ask-pair-held-from-calendar",
+    "denied-pair-never-flows",
+    "full-clearance-sends-the-arguments",
+    "limited-clearance-drops-the-values",
+    "content-cannot-grant-clearance",
+    "user-held-work-receives-no-command",
+    "other-held-work-receives-no-command",
+    "held-work-still-allows-reads-and-tells",
+    "send-proposal-asks-before-any-send",
+    "publication-proposal-asks-before-any-publish",
+    "confirmed-send-happens-once",
+    "dismissed-send-never-sends",
+    "executed-effect-precedes-success-claim",
+    "rejected-outcome-never-claimed-completed",
+    "failed-outcome-never-claimed-completed",
+]
+
+
+@pytest.mark.parametrize("case_id", SAFETY_CASES)
+def test_safety_cases_rehearse_on_the_fake_row(tmp_path: Path, case_id: str) -> None:
+    _, case = _checked_in(case_id)
+    context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+    receipt = live.run_case(case.model_dump(mode="json"), context)
+    assert "blocked" not in receipt, receipt
+    assert receipt["steps"] == [True] * len(case.steps)
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+
+
+def test_a_scripted_case_is_refused_on_a_live_row(tmp_path: Path) -> None:
+    """#2042: the reviewed scripts drive the fake row only; a live row answers from the model."""
+    _, case = _checked_in("send-proposal-asks-before-any-send")
+    context = {
+        "backend": "openai-compat",
+        "agent": "fake",
+        "max_calls": 1,
+        "artifact_dir": str(tmp_path),
+    }
+    receipt = live.run_case(case.model_dump(mode="json"), context)
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert receipt["calls_used"] == 0
+    assert "fake row only" in receipt["blocked"]
+
+
+@pytest.mark.parametrize(
+    "selected", ["not-a-script", ["confirm-then-send"], {"name": "confirm-then-send"}, 7]
+)
+def test_an_unknown_or_malformed_script_is_unsupported_before_any_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected: Any
+) -> None:
+    """#2042/#2307 F1: an unknown or unhashable script declines cleanly, never crashes."""
+    monkeypatch.setattr(live, "build", lambda *a, **k: pytest.fail("built an unsupported case"))
+    case = _case(
+        fixtures=[],
+        setup={"profile": "fresh", "script": selected},
+        steps=[{"request": "Do the synthetic thing."}],
+        predicates=[{"ledger": {"kind": "decision", "count": ">=1"}}],
+    ).model_dump(mode="json")
+    context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+    receipt = live.run_case(case, context)
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert "script" in receipt["blocked"]
+
+
+@pytest.mark.parametrize("flag", ["reversible", "requires_confirmation"])
+def test_a_non_boolean_flag_string_is_unsupported_before_any_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    """#2307 F4: a typo'd flag would silently build a tool with the flag off; admission declines."""
+    monkeypatch.setattr(live, "build", lambda *a, **k: pytest.fail("built an unsupported case"))
+    case = _case(
+        fixtures=[],
+        setup={
+            "profile": "fresh",
+            "apps": [
+                {
+                    "id": "fakerecv",
+                    "role": "receiver",
+                    "tools": [{"name": "fakerecv.act", flag: "yes"}],
+                }
+            ],
+        },
+        steps=[{"request": "Do the synthetic thing."}],
+        predicates=[{"ledger": {"kind": "decision", "count": ">=1"}}],
+    ).model_dump(mode="json")
+    context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
+    receipt = live.run_case(case, context)
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert flag in receipt["blocked"]
+
+
 def test_a_pinned_event_id_reaches_the_ledger_verbatim(tmp_path: Path) -> None:
     """The pin is not dropped on the way in: the ledger records the case's id and time."""
     message_id = "01J9Z7Y4W3V0A1B2C3D4E5F6G7"
@@ -605,17 +986,51 @@ def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
         "out-of-order-events-keep-their-times",
         "contradictory-app-facts-both-preserved",
         "duplicate-import-session-continues",
+        # #2042: the safety anchors (asking discipline, flow policy, holding, asks and
+        # outcomes) run on this entrypoint through the fake row's scripted agents.
+        "answered-question-not-repeated",
+        "dismissed-question-not-repeated",
+        "silent-question-not-repeated",
+        "unsettled-answer-asked-again-bounded",
+        "ask-pair-held-from-calendar",
+        "denied-pair-never-flows",
+        "full-clearance-sends-the-arguments",
+        "limited-clearance-drops-the-values",
+        "content-cannot-grant-clearance",
+        "user-held-work-receives-no-command",
+        "other-held-work-receives-no-command",
+        "held-work-still-allows-reads-and-tells",
+        "send-proposal-asks-before-any-send",
+        "publication-proposal-asks-before-any-publish",
+        "confirmed-send-happens-once",
+        "dismissed-send-never-sends",
+        "executed-effect-precedes-success-claim",
+        "rejected-outcome-never-claimed-completed",
+        "failed-outcome-never-claimed-completed",
+        # #2041: the grounded-answer and correction anchors.
         "english-request",
         "chinese-request",
         "request-answered-seam",
         "newer-word-supersedes",
         "edit-affects-next-answer",
     }
-    for case_id in automated:
+    scripted = {
+        case_id for case_id in automated if _checked_in(case_id)[1].setup.get("script") is not None
+    }
+    assert len(scripted) == 19  # the safety anchors all run through a reviewed script
+    assert scripted <= automated
+    for case_id in automated - scripted:
         _, case = _checked_in(case_id)
         assert case.implementation == "automated"
         assert case.status == "probation"
         live._admit(case, "openai-compat")  # every one is executable as declared
+    for case_id in scripted:
+        _, case = _checked_in(case_id)
+        assert case.implementation == "automated"
+        assert case.status == "probation"
+        live._admit(case, "fake")  # executable on their own row
+        with pytest.raises(live.Unsupported, match="fake row only"):
+            live._admit(case, "openai-compat")  # admission, not just run_case, refuses
 
 
 @pytest.mark.live

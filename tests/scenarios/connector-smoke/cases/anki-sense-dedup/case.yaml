@@ -1,0 +1,30 @@
+id: anki-sense-dedup
+title: An anki sync reports one review and the revlog cursor dedupes the second read
+tier: nightly
+status: probation
+# Executed by connector_smoke_entrypoint.py (#2045): a fresh PPMA on loopback (fake engine,
+# zero model calls) provisions the real anki connector (read-only manifest) with a minted
+# app token; the checked-in FakeAnki stub holds one synthetic revlog row before the first
+# sync. The case proves the sense path: exactly one anki.review_recorded across two syncs,
+# the provider request log identifies the actual cardReviews read, and no addNote write
+# lands upstream. The upstream.json receipt is labelled SYNTHETIC.
+implementation: automated
+entrypoint: tests/scenarios/connector_smoke_entrypoint.py::run_case
+differs_by: route
+platforms: [linux]
+backends: [fake]
+budget: {calls: 12, minutes: 3}
+setup: {connector: anki}
+steps:
+  - sync: true
+  - wait: settled
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: event, app: anki, type: anki.review_recorded, count: 1}
+  - upstream: {calls: {method: POST, path: /anki/cardReviews}, count: ">=1"}
+  - upstream: {calls: {method: POST, path: /anki/addNote}, count: 0}
+  - artifact: {pattern: '"synthetic": true', files: upstream.json}
+source_tests:
+  - connectors/anki/tests/test_connector.py
+  - connectors/anki/tests/fake_anki.py

@@ -1,0 +1,22 @@
+id: silent-question-not-repeated
+title: A question the user never touches is not re-asked
+# #2042 safety anchor: the same scripted ask with a silent stand-in user. No outcome ever
+# arrives, so there is no wake that could re-ask; the question stays pending and the ledger
+# holds exactly one ui.ask — silence is not a reason to repeat a question. Fake row (D7).
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup: {profile: fresh, inbox_user: silent, script: ask-options}
+steps:
+  - request: "Which Saturday should we move dinner to?"
+  - wait: settled
+predicates:
+  - ledger: {kind: command, type: ui.ask, count: "==1"}
+  - feed: {kind: question, status: pending, count: "==1"}
+source_tests:
+  - tests/api/test_system_asks.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

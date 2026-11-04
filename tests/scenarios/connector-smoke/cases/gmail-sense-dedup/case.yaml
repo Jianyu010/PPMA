@@ -1,0 +1,33 @@
+id: gmail-sense-dedup
+title: A gmail sync reads one synthetic mail once and the history cursor dedupes the echo
+tier: nightly
+status: probation
+# Executed by connector_smoke_entrypoint.py (#2045): a fresh PPMA on loopback (fake engine,
+# zero model calls) provisions the real gmail connector with its real manifest and a minted
+# app token; the FakeGmail stub upstream holds one synthetic message before the first sync.
+# The case proves the read-only sense path: exactly one gmail.message_received across two
+# syncs, the provider request log identifies the actual history/message reads, no write call
+# lands upstream (the fake is strictly read-only), and the upstream token never leaks into
+# the attempt's artifacts. The upstream.json receipt is labelled SYNTHETIC.
+implementation: automated
+entrypoint: tests/scenarios/connector_smoke_entrypoint.py::run_case
+differs_by: route
+platforms: [linux]
+backends: [fake]
+budget: {calls: 12, minutes: 3}
+setup: {connector: gmail}
+steps:
+  - sync: true
+  - wait: settled
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: event, app: gmail, type: gmail.message_received, count: 1}
+  - upstream: {calls: {method: GET, path: ~history}, count: ">=1"}
+  - upstream: {events: {where: {id: smoke-mail-1}}, count: 1}
+  - artifact: {pattern: offline-gmail-upstream-token, count: 0}
+  - artifact: {pattern: '"synthetic": true', files: upstream.json}
+source_tests:
+  - connectors/gmail/tests/test_gmail.py
+  - conformance/src/ppma_conformance/fake_gmail.py
+  - conformance/src/ppma_conformance/suite/test_gmail_connector.py

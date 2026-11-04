@@ -55,7 +55,9 @@ def test_invalid_missions_predicate_is_rejected_offline(tmp_path: Path) -> None:
         load_reservoir(tmp_path)
 
 
-def test_generic_worker_accepts_missions_receipt_without_granting_weekly_pass() -> None:
+def test_generic_worker_accepts_missions_receipt_without_granting_weekly_pass(
+    tmp_path: Path,
+) -> None:
     from tests.scenarios.runner import _case_result
 
     root = Path(__file__).resolve().parents[2]
@@ -66,10 +68,24 @@ def test_generic_worker_accepts_missions_receipt_without_granting_weekly_pass() 
     )
     case, digest = next(row for row in cases if row[0].id == "app-forged-control-result")
     result = _case_result(
-        root, scenario, case, digest, agent="fake", model="fake", backend="fake", platform="linux"
+        root,
+        scenario,
+        case,
+        digest,
+        agent="fake",
+        model="fake",
+        backend="fake",
+        platform="linux",
+        evidence_dir=tmp_path,
     )
     assert result["state"] == "OBSERVED_PASS", result
     assert result["calls_used"] == 0
+    # #2040: the attempt exports the evidence its assertions used, inside the attempt root.
+    attempt = tmp_path / "missions-lifecycle-control" / "app-forged-control-result"
+    assert (attempt / "junit.xml").is_file()
+    assert (attempt / "pytest.log").is_file()
+    observation = json.loads((attempt / "missions.json").read_text(encoding="utf-8"))
+    assert observation["mission_state_unchanged"] is True
 
 
 def test_fake_entrypoint_accepts_zero_call_ceiling() -> None:
@@ -156,6 +172,106 @@ def test_other_provider_failure_stays_fail(tmp_path: Path, monkeypatch: pytest.M
     case, out = _fake_case(tmp_path, _RATE_LIMITED.replace("{code}", "500"), monkeypatch)
     result = missions_run.execute(case, out, live=False)
     assert result == {"verdict": "FAIL", "reason": "entrypoint_failed_or_skipped"}
+
+
+def test_run_persists_attempt_evidence_into_the_artifact_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2040: an attempt exports the evidence its assertions used, never only a verdict."""
+    from tests.scenarios import missions_run
+
+    body = """
+import json
+import os
+
+def test_it():
+    with open(os.environ["PPMA_MISSIONS_OBSERVATION"], "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "mission_state_unchanged": True,
+                "internal_receipt_absent": True,
+                "real_mission_calls": 0,
+            },
+            handle,
+        )
+"""
+    case, out = _fake_case(tmp_path, body, monkeypatch)
+    receipt = missions_run.run(
+        case.model_dump(mode="json"),
+        {"backend": "fake", "max_calls": 0, "artifact_dir": str(out)},
+    )
+    assert all(receipt["steps"])
+    assert all(receipt["predicates"])
+    assert receipt["calls_used"] == 0
+    assert (out / "junit.xml").is_file()
+    assert (out / "pytest.log").is_file()
+    observation = json.loads((out / "missions.json").read_text(encoding="utf-8"))
+    assert observation["mission_state_unchanged"] is True
+
+
+def test_run_accepts_a_pre_created_empty_attempt_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2040 F2: the runner's contract allows a pre-created empty attempt directory."""
+    from tests.scenarios import missions_run
+
+    body = """
+import json
+import os
+
+def test_it():
+    with open(os.environ["PPMA_MISSIONS_OBSERVATION"], "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "mission_state_unchanged": True,
+                "internal_receipt_absent": True,
+                "real_mission_calls": 0,
+            },
+            handle,
+        )
+"""
+    case, out = _fake_case(tmp_path, body, monkeypatch)
+    out.mkdir()  # the directory exists and is empty, as a pre-created attempt root may be
+    receipt = missions_run.run(
+        case.model_dump(mode="json"),
+        {"backend": "fake", "max_calls": 0, "artifact_dir": str(out)},
+    )
+    assert all(receipt["predicates"])
+    assert (out / "missions.json").is_file()
+
+
+def test_run_never_reuses_a_populated_attempt_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#2040 F2: a populated directory holds another attempt's evidence; the verdict is kept
+    but this attempt's evidence is not written over it."""
+    from tests.scenarios import missions_run
+
+    body = """
+import json
+import os
+
+def test_it():
+    with open(os.environ["PPMA_MISSIONS_OBSERVATION"], "w", encoding="utf-8") as handle:
+        json.dump(
+            {
+                "mission_state_unchanged": True,
+                "internal_receipt_absent": True,
+                "real_mission_calls": 0,
+            },
+            handle,
+        )
+"""
+    case, out = _fake_case(tmp_path, body, monkeypatch)
+    out.mkdir()
+    (out / "stale.txt").write_text("another attempt's evidence", encoding="utf-8")
+    receipt = missions_run.run(
+        case.model_dump(mode="json"),
+        {"backend": "fake", "max_calls": 0, "artifact_dir": str(out)},
+    )
+    assert all(receipt["predicates"])
+    assert not (out / "missions.json").exists()
+    assert (out / "stale.txt").read_text(encoding="utf-8") == "another attempt's evidence"
 
 
 def test_rate_limit_then_other_failure_is_fail(

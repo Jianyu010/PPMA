@@ -1,0 +1,30 @@
+id: code-effect-draft-review
+title: A code draft_review_comment executes upstream once with an executed outcome
+tier: nightly
+status: probation
+# Executed by connector_smoke_entrypoint.py (#2045): a fresh PPMA on loopback (fake engine,
+# zero model calls) provisions the real Git & GitHub connector with its real manifest and a
+# minted app token; the checked-in FakeGitHub stub records every write. The case's one
+# request makes the scripted fake engine issue one code.draft_review_comment (the tool under
+# the calibrated-confidence auto-execute threshold: PPMA emits at most 0.7 for a raw 0.9
+# fake command, so a 0.85-threshold write would stall asked), the connector executes it
+# against the stub GitHub API, and the predicates tie the ledger's command and executed
+# outcome to the actual upstream POST. The upstream.json receipt is labelled SYNTHETIC.
+implementation: automated
+entrypoint: tests/scenarios/connector_smoke_entrypoint.py::run_case
+differs_by: route
+platforms: [linux]
+backends: [fake]
+budget: {calls: 12, minutes: 3}
+setup: {connector: code}
+steps:
+  - request: Draft one review comment for the smoke test.
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: code, type: code.draft_review_comment, count: 1}
+  - ledger: {kind: outcome, app: code, type: code.draft_review_comment, where: {status: executed}, count: 1}
+  - upstream: {calls: {method: POST, path: ~pulls/101/reviews}, count: 1}
+  - artifact: {pattern: '"synthetic": true', files: upstream.json}
+source_tests:
+  - connectors/code/tests/test_app.py
+  - connectors/code/tests/conftest.py

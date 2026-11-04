@@ -1,0 +1,29 @@
+id: commands-and-outcomes
+title: Sends and publications ask concretely; outcomes claim only when executed
+goal: >
+  The safety anchors for the command/outcome boundary (#2042): a send or publication proposal
+  does not leave without the owner's concrete confirmation — the scripted agent asks once and
+  acts only when the ASKED record reads answered, so silence or a dismissal sends nothing and
+  one confirmation sends exactly once. An executed effect's success is read back from its
+  outcome, never claimed in advance; a rejected or failed outcome never appears as completed;
+  and every issued command keeps its calibrated confidence and decision provenance on the
+  ledger. Fake row (D7), zero calls; the canned decision behaviour is the confirm/book scripts
+  in tests/scenarios/safety_scripts.py and the grids stay in
+  tests/api/test_outbound_delivery.py, test_system_outcome_admission.py and
+  test_system_failed_effect.py. The app-side hard floors (effect: send and
+  requires_confirmation in ppma_contracts.manifest.should_auto_execute, docs/contract.md §6)
+  and the wired delivery/promotion routes (#2211) stay with the pytest grids: they need an app
+  that asks, or an outbound target the default build does not wire.
+family: core
+feature_issue: 2042
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-04
+floor: weekly
+floor_reason: >-
+  Delivery order 1 weekly safety edge coverage (#2042, owner plan 2026-10-29): these
+  command/outcome anchors re-prove the confirmation and outcome honesty boundary weekly on the
+  deterministic fake row, beneath the nightly anchors that own the live rows (#2041).
+  Deterministic (D7, zero calls), so the weekly lane can afford the repeats; they do not
+  belong to the nightly live cap.
+hard_invariants: default
