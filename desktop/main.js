@@ -758,10 +758,11 @@ async function restartSidecar() {
     return { ok: false, reason: t("PPMA is already restarting.") };
   }
   restartingSidecar = true;
-  // The disabled CLI item must say "starting…" for the seconds the backend is down, not keep the
-  // pre-restart action label until an unrelated refresh replaces it (#2293 F5).
-  refreshTray();
   try {
+    // The disabled CLI item must say "starting…" for the seconds the backend is down, not keep
+    // the pre-restart action label until an unrelated refresh replaces it (#2293 F5). Inside the
+    // protected block, so a rebuild that throws cannot bypass the release below (#2293 F7).
+    refreshTray();
     const old = sidecar;
     if (old) {
       await stopSidecar(old);
@@ -931,10 +932,19 @@ async function forgetAttachedBackendIfGone() {
   refreshTray();
 }
 
-/** The feed read the inbox watcher uses: a failed one also checks that an attached backend lives. */
+/** The feed read the inbox watcher uses: it also keeps the attached-backend flag honest (#2293). */
 async function readFeedWatchingBackend(space) {
   const feed = await readFeed(space);
-  if (feed === null) await forgetAttachedBackendIfGone();
+  if (feed === null) {
+    await forgetAttachedBackendIfGone();
+  } else if (!backendAttached && !sidecar) {
+    // Forgetting is reversible: a backend answering this shell's reads while it owns no sidecar
+    // is an attached one again, and only quitting the app would otherwise put the labels back
+    // (#2293 F6). `ensurePpma` is the only other writer and runs only at startup or a restart.
+    attachedMisses = 0;
+    backendAttached = true;
+    refreshTray();
+  }
   return feed;
 }
 
