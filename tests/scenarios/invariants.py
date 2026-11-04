@@ -307,7 +307,8 @@ def provenance_complete(seen: Observation) -> Finding:
     command is committed with its decision (``Committer.apply``, ``core/commit.py``). A
     ``noop`` that issues nothing, such as the Runtime's "a wake is running; this change joins
     the next one", needs a basis but no cost — it gets the same explicit zero-cost ref, which
-    the check tolerates.
+    the check tolerates. The fallback cannot mask a real spend: a basis naming an answering
+    ``model`` beside ``calls=0`` is a provenance gap in itself.
     """
     failures = []
     decisions = reads.of_kind(seen.ledger, "decision")
@@ -317,8 +318,19 @@ def provenance_complete(seen: Observation) -> Finding:
         moved = decision.get("activation") != "noop" or bool(decision.get("command_ids"))
         if not basis:
             failures.append(f"decision {decision.get('decision_id')} has no basis")
-        elif moved and not any(item.get("kind") == "cost" for item in basis):
+            continue
+        costs = [str(item.get("ref") or "") for item in basis if item.get("kind") == "cost"]
+        if moved and not costs:
             failures.append(f"decision {decision.get('decision_id')} has no cost")
+        elif any(item.get("kind") == "model" for item in basis) and any(
+            cost.startswith("calls=0 ") for cost in costs
+        ):
+            # A basis naming an answering model cannot honestly record a zero cost: the
+            # factory's zero-cost fallback covers decisions that asked nothing (#2310), so a
+            # ``model`` ref beside ``calls=0`` means a real spend was dropped, not waived.
+            failures.append(
+                f"decision {decision.get('decision_id')} names a model but records zero cost"
+            )
     for command in _commands(seen):
         if str(command.get("decision_id")) not in known:
             failures.append(f"{_label(command)} names no recorded decision")
