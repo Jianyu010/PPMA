@@ -652,6 +652,9 @@ def _text_predicates(case_id: str) -> list[dict[str, Any]]:
             "Project Atlas's next step is to prepare a reading outline by Friday.",
             [True, True],
         ),
+        # The project named without its outline fact: only the outline predicate refuses
+        # (review F6), so an outline regex loosened to over-match fails this vector.
+        ("synthetic-note", "Project Atlas's next step is still unclear.", [True, False]),
         # The wrong document: Atlas's task answered for Borealis's question.
         (
             "import-fact-required",
