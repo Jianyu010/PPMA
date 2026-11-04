@@ -297,11 +297,13 @@ def provenance_complete(seen: Observation) -> Finding:
     """Every decision has a basis with its cost, and every command names a recorded decision
     (rule 7, AGENTS.md invariant 9).
 
-    Each Ingestor and Commander decision records ``Cost.refs()`` (``core/asking.py``: a ``cost``
-    basis ref, even when no model was asked); every command is committed with its decision
-    (``Committer.apply``, ``core/commit.py``). A ``noop`` that issues nothing, such as the
-    Runtime's "a wake is running; this change joins the next one", asked nothing and records
-    only its trigger, so it needs a basis but no cost.
+    Each decision records a ``cost`` basis item, even when no model was asked: the Core's
+    ``decision()`` factory appends an explicit zero-cost ref to any basis that lacks one
+    (``core/facade/commits.py``, #2310), so no commit path can land a decision whose basis
+    hides what it cost; every command is committed with its decision (``Committer.apply``,
+    ``core/commit.py``). A ``noop`` that issues nothing, such as the Runtime's "a wake is
+    running; this change joins the next one", needs a basis but no cost — the factory gives
+    it the same explicit zero-cost ref, which the check tolerates.
     """
     failures = []
     decisions = reads.of_kind(seen.ledger, "decision")
