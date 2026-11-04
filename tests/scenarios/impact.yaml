@@ -9,7 +9,8 @@
 # when the map is missing, invalid, or a changed path matches no entry.
 version: 1
 entries:
-  # Core rules, event stores and the HTTP surface they are exercised through.
+  # Core rules, event stores and the HTTP surface they are exercised through; a storage
+  # change also moves the nightly backup continuation.
   - paths: [src/ppma/core/*, src/ppma/storage/*, src/ppma/api/*, src/ppma/cli.py]
     scenarios:
       - commands-and-outcomes
@@ -20,6 +21,7 @@ entries:
       - core-flow-policy
       - core-holding
       - core-request-answered
+      - data-backup-restore
 
   # Grounded request answers ride the request box, the converse reply and the ingest that
   # seeds what the answer must use.
@@ -48,8 +50,9 @@ entries:
   - paths: [src/ppma/runtime/outbound.py]
     scenarios: [missions-lifecycle-control]
 
-  # Runtime, bootstrap and install: the first note, the history import and a clean install;
-  # command delivery and the feed questions it surfaces carry the ask/outcome anchors.
+  # Runtime, bootstrap and install: the first note, the history import, a clean install,
+  # the command-delivery anchors; the nightly restart/replay anchors (runtime) plus
+  # backup continuation (bootstrap).
   - paths: [src/ppma/runtime/*, src/ppma/bootstrap/*]
     scenarios:
       - backends-switching
@@ -60,11 +63,17 @@ entries:
       - install-clean
       - runtime-delivery-recovery
       - runtime-engine-outage
+      - runtime-restart
+      - data-backup-restore
 
   # The runtime's lanes, delivery and engine runtime are the recovery rows' own seams:
   # an outage or a switch moves through them, not only through the engine package.
   - paths: [src/ppma/runtime/*]
-    scenarios: [backends-switching, runtime-delivery-recovery, runtime-engine-outage]
+    scenarios:
+      - backends-switching
+      - runtime-delivery-recovery
+      - runtime-engine-outage
+      - runtime-restart
 
   # Shared plumbing is used by nearly every scenario, so it selects all of them.
   - paths: [src/ppma/common/*]
@@ -72,13 +81,15 @@ entries:
       - apps-sender-receiver-roundtrip
       - core-confidence
       - core-event-integrity
+      - data-backup-restore
       - history-import-then-operate
       - missions-delegation
       - missions-dispatch-kinds
       - missions-lifecycle-control
+      - runtime-restart
 
-  # Which backend answers, the wording that differs between engines, and switching between
-  # them mid-run.
+  # Which backend answers, the wording that differs between engines, switching between
+  # them mid-run, and the cassette replay anchor (its machinery lives under hyper_agent).
   - paths: [src/ppma/hyper_agent/*]
     scenarios:
       - backends-same-answer
@@ -86,6 +97,7 @@ entries:
       - missions-delegation
       - runtime-delivery-recovery
       - runtime-engine-outage
+      - runtime-restart
 
   # Safety anchors at the command/confirmation boundary (#2042): the ask discipline, the
   # label/target flow checks, the ownership holds, and the confirmation/outcome honesty.
@@ -118,6 +130,13 @@ entries:
   - paths: [contracts/*, conformance/*]
     scenarios: [core-confidence, core-event-integrity, backends-same-answer, backends-switching]
 
+  # A change inside one scenario's own directory primarily moves that scenario, on top of
+  # the protected core the blanket reservoir entry below always selects.
+  - paths: [tests/scenarios/runtime-restart/*]
+    scenarios: [runtime-restart]
+  - paths: [tests/scenarios/data-backup-restore/*]
+    scenarios: [data-backup-restore]
+
   # A change to the reservoir itself can affect every scenario; run them all.
   - paths: [tests/scenarios/*]
     scenarios:
@@ -134,6 +153,7 @@ entries:
       - core-flow-policy
       - core-holding
       - core-request-answered
+      - data-backup-restore
       - gui-controls
       - history-import-then-operate
       - install-clean
@@ -143,6 +163,7 @@ entries:
       - missions-lifecycle-control
       - runtime-delivery-recovery
       - runtime-engine-outage
+      - runtime-restart
       - workers-lifecycle
 
   # The connector-smoke entrypoint is reservoir plumbing plus per-connector wiring; a change

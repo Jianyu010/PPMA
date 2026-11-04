@@ -60,6 +60,11 @@ STEP_KINDS = frozenset(
         "engine",
         "sync",
         "flow",
+        # #2044 nightly data-safety row (``backup_entrypoint``): a copy step, a restore
+        # step that may target another root or expect a refusal, and a budget-ledger op.
+        "backup",
+        "restore",
+        "money",
         "outcome",
         "burst",
     }
