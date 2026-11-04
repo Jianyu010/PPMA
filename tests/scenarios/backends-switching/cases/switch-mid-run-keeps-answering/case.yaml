@@ -1,0 +1,41 @@
+id: switch-mid-run-keeps-answering
+title: The runtime keeps deciding exactly once across two backend switches
+# #2048 weekly rollback safety: three events are decided across openai/runtime-a ->
+# jiuwenswarm-a2a/runtime-b -> openai/runtime-a, without a restart. Every event is recorded
+# and decided exactly once on whichever backend the slot names, both backends answer through
+# the patched seam, and the engine ends with zero permanent failures — a hot swap changes
+# the answerer, never the accounting. Fake row (D7): the EngineManager, the lane routing and
+# the Committer run for real over SQLite; both backends are scripted offline stubs — never
+# live.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: route
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+steps:
+  - engine: {set: fake, model: runtime-a}
+  - event: {app: notes, type: fake.note, payload: {text: "answered by the first backend"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GR}
+  - wait: settled
+  - engine: {set: second, model: runtime-b}
+  - event: {app: notes, type: fake.note, payload: {text: "answered by the second backend"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GS}
+  - wait: settled
+  - engine: {set: fake, model: runtime-a}
+  - event: {app: notes, type: fake.note, payload: {text: "answered by the first backend again"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GT}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: "==3"}
+  - ledger: {kind: memory, count: "==3"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GR}, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GS}, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GT}, count: "==1"}
+  - status: {path: engine_faults.scripted_calls.ingest.gate, op: ">=", value: 2}
+  - status: {path: engine_faults.second_calls.ingest.gate, op: ">=", value: 1}
+  - status: {path: inference.failures.permanent, value: 0}
+source_tests:
+  - tests/hyper_agent/test_engine_runtime.py
+  - tests/hyper_agent/adapters/agents/test_routing.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case

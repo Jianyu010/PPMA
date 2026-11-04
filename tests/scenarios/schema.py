@@ -59,6 +59,8 @@ STEP_KINDS = frozenset(
         "engine",
         "sync",
         "flow",
+        "outcome",
+        "burst",
     }
 )
 NIGHTLY_CALL_BUDGET = 300

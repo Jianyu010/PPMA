@@ -45,9 +45,10 @@ entries:
       - missions-dispatch-kinds
       - missions-lifecycle-control
 
-  # Which backend answers, and the wording that differs between engines.
+  # Which backend answers, the wording that differs between engines, and switching between
+  # them mid-run.
   - paths: [src/ppma/hyper_agent/*]
-    scenarios: [backends-same-answer, missions-delegation]
+    scenarios: [backends-same-answer, backends-switching, missions-delegation]
 
   # Safety anchors at the command/confirmation boundary (#2042): the ask discipline, the
   # label/target flow checks, the ownership holds, and the confirmation/outcome honesty.
@@ -78,13 +79,14 @@ entries:
 
   # The contracts and conformance fixtures are what the core rules are stated against.
   - paths: [contracts/*, conformance/*]
-    scenarios: [core-confidence, core-event-integrity, backends-same-answer]
+    scenarios: [core-confidence, core-event-integrity, backends-same-answer, backends-switching]
 
   # A change to the reservoir itself can affect every scenario; run them all.
   - paths: [tests/scenarios/*]
     scenarios:
       - apps-sender-receiver-roundtrip
       - backends-same-answer
+      - backends-switching
       - commands-and-outcomes
       - connector-calendar
       - connector-smoke

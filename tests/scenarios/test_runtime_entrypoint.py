@@ -207,6 +207,43 @@ def test_a_missing_artifact_directory_raises(tmp_path: Path) -> None:
             {"predicates": [{"surface": {"category": "fact"}}]},
             "predicate surface",
         ),
+        (
+            "outcome-settles-command-after-restart",
+            {"setup": {"profile": "fresh"}},
+            "outcome step needs setup.command",
+        ),
+        (
+            "outcome-settles-command-after-restart",
+            {"steps": [{"outcome": {"status": "bogus"}}]},
+            "not a command outcome",
+        ),
+        (
+            "burst-does-not-starve-direct-requests",
+            {"steps": [{"burst": {"count": 1}}]},
+            "between 2",
+        ),
+        (
+            "switch-mid-run-remembers-settings-key-and-trust",
+            {"steps": [{"engine": {"set": "restore", "model": "runtime-a"}}]},
+            "restore takes no model",
+        ),
+        (
+            "money-liability-kept-across-switch-and-restart",
+            {"setup": {"profile": "fresh", "money": {"daily": "0.01"}}},
+            "money must be {daily, attempt}",
+        ),
+        (
+            "replay-fails-closed-on-changed-context",
+            {
+                "setup": {"profile": "fresh"},
+                "steps": [
+                    {"engine": {"set": "fake"}},
+                    {"event": {"app": "notes", "type": "fake.note", "payload": {}}},
+                    {"restart": {"signal": "term", "replay": True}},
+                ],
+            },
+            "replay restart needs setup.record",
+        ),
     ],
 )
 def test_an_unsupported_case_is_blocked_before_any_build(
@@ -283,9 +320,21 @@ def test_every_runtime_case_is_automated_and_admitted() -> None:
         if case.entrypoint == ENTRYPOINT
     }
     assert automated == {
+        "burst-does-not-starve-direct-requests",
+        "crash-mid-decide-loses-nothing",
         "crash-mid-ingest-loses-nothing",
+        "duplicate-outcome-settles-once",
         "gateway-429-retries-connected",
+        "malformed-answer-fails-permanent-no-retry",
+        "money-liability-kept-across-switch-and-restart",
+        "offline-stub-agree-on-the-answer",
         "outage-pending-then-restored",
+        "outcome-settles-command-after-restart",
+        "rejected-outcome-never-claims-completed",
+        "replay-fails-closed-on-changed-context",
+        "switch-mid-run-keeps-answering",
+        "switch-mid-run-remembers-settings-key-and-trust",
+        "timeout-retries-bounded-then-connected",
     }
     for case_id in automated:
         case = _checked_in(case_id)
@@ -310,8 +359,18 @@ def test_a_tampered_expectation_fails_instead_of_passing(tmp_path: Path) -> None
     "case_id",
     [
         "crash-mid-ingest-loses-nothing",
+        "duplicate-outcome-settles-once",
         "gateway-429-retries-connected",
+        "malformed-answer-fails-permanent-no-retry",
+        "money-liability-kept-across-switch-and-restart",
+        "offline-stub-agree-on-the-answer",
         "outage-pending-then-restored",
+        "outcome-settles-command-after-restart",
+        "rejected-outcome-never-claims-completed",
+        "replay-fails-closed-on-changed-context",
+        "switch-mid-run-keeps-answering",
+        "switch-mid-run-remembers-settings-key-and-trust",
+        "timeout-retries-bounded-then-connected",
     ],
 )
 def test_every_event_has_an_exact_linked_decision_predicate(case_id: str) -> None:
@@ -357,7 +416,9 @@ def test_error_records_reach_the_attempt_log(
 def _finalization_attempt(tmp_path: Path) -> runtime._Attempt:
     case = _checked_in("crash-mid-ingest-loses-nothing")
     box = runtime._EngineBox(runtime._ScriptedEngine(0, None))
-    attempt = runtime._Attempt(case, tmp_path, tmp_path / "data", tmp_path / "cfg", box, 0.01)
+    attempt = runtime._Attempt(
+        case, tmp_path, tmp_path / "data", tmp_path / "cfg", box, 0.01, runtime._Plan()
+    )
     generation = SimpleNamespace(
         night=SimpleNamespace(seen=SimpleNamespace(problems=[], stalls=[], unsettled=0))
     )
@@ -474,3 +535,25 @@ def test_a_failed_feed_read_is_not_empty_evidence(
     with pytest.raises(runtime._EvidenceReadError):
         attempt.loops[0].run_until_complete(attempt._read_evidence())
     attempt.loops[0].close()
+
+
+def test_a_bounded_status_predicate_needs_a_number() -> None:
+    case = _checked_in("burst-does-not-starve-direct-requests")
+    body = case.model_dump(mode="json")
+    body["predicates"] = [{"status": {"path": "burst.accepted", "op": "<=", "value": "many"}}]
+    with pytest.raises(ValueError, match="numeric value"):
+        Case.model_validate(body)
+
+
+def test_the_money_case_declares_both_ceilings() -> None:
+    case = _checked_in("money-liability-kept-across-switch-and-restart")
+    plan = runtime._admit(case)
+    assert plan.money == ("0.000005", "0.000001")
+    assert plan.dispatch is True
+    assert plan.transient_on == {"mission.run": 2}
+
+
+def test_the_switching_case_admits_per_backend_payloads() -> None:
+    case = _checked_in("switch-mid-run-remembers-settings-key-and-trust")
+    plan = runtime._admit(case)
+    assert plan.money is None

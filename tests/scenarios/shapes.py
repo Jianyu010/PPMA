@@ -15,7 +15,9 @@ from typing import Any
 # Engine kinds a case may switch the main engine to (bootstrap/wiring.py, engine_runtime.py),
 # plus the two outage moves: point it at a dead URL, and put the saved engine back.
 ENGINE_KINDS = frozenset({"openai", "claude-code", "codex", "opencode", "jiuwenswarm", "fake"})
-ENGINE_MOVES = ENGINE_KINDS | {"dead_url", "restore"}
+# ``second`` is the runtime row's second scripted backend (runtime_entrypoint), another
+# ``kind`` at another stub URL so a switching case exercises the slot's remembered map.
+ENGINE_MOVES = ENGINE_KINDS | {"dead_url", "restore", "second"}
 RESTART_SIGNALS = frozenset({"term", "kill"})
 # Owner flow clearances a case may set (``live_entrypoint``), per ADR-0033 decision 9.
 FLOW_LEVELS = frozenset({"full", "limited", "deny", "ask"})
@@ -52,7 +54,7 @@ LOCAL_ROUTES = {
     "proactivity": "/_local/proactivity",
     "interruptions": "/_local/interruptions",
 }
-DOTTED_PATH_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$")
+DOTTED_PATH_RE = re.compile(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$")
 COUNT_RE = re.compile(r"^(?:>=|<=|>|<|==)?\d+$")
 
 
@@ -112,11 +114,18 @@ def validate_step(kind: str, value: Any) -> None:
         # ``restart: true`` is a graceful stop; ``{signal: kill}`` simulates a crash.
         if value is True:
             return
-        step = _mapping("restart", value, set(), {"signal"})
+        step = _mapping("restart", value, set(), {"signal", "replay"})
         _choice("restart", "signal", step.get("signal", "term"), RESTART_SIGNALS)
+        if "replay" in step and step["replay"] is not True:
+            raise ShapeError("restart replay must be true")
     elif kind == "engine":
-        step = _mapping("engine", value, {"set"}, set())
+        # ``model``/``api_key`` pin a scripted backend's saved payload (runtime row); the
+        # entrypoints that cannot use them refuse them at admission, like any unknown key.
+        step = _mapping("engine", value, {"set"}, {"model", "api_key"})
         _choice("engine", "set", step["set"], ENGINE_MOVES)
+        for extra in ("model", "api_key"):
+            if extra in step and (not isinstance(step[extra], str) or not step[extra]):
+                raise ShapeError(f"engine {extra} must be a nonempty string")
     elif kind == "sync":
         # A connector sync step names no arguments: ``sync: true`` pokes one upstream sync,
         # the webhook notification's offline equivalent (#2050).
@@ -208,7 +217,16 @@ def validate_predicate(kind: str, value: Any) -> None:
         elif expected is not None and not isinstance(expected, (str, int, float, bool)):
             raise ShapeError("local value must be a scalar, null or a ~regex")
     elif kind in {"status", "missions"}:
-        predicate = _mapping("status", value, {"path", "value"}, set())
+        # ``op`` bounds a recorded number (queue delay, call counts) instead of pinning it;
+        # the runtime row's entrypoint is its executor today.
+        predicate = _mapping("status", value, {"path", "value"}, {"op"})
+        if predicate.get("op", "==") not in {"==", "<=", ">="}:
+            raise ShapeError("status op must be ==, <= or >=")
+        if predicate.get("op", "==") != "==" and (
+            type(predicate.get("value")) not in (int, float)
+            or isinstance(predicate.get("value"), bool)
+        ):
+            raise ShapeError("a bounded status predicate needs a numeric value")
         if not isinstance(predicate["path"], str) or not DOTTED_PATH_RE.match(predicate["path"]):
             raise ShapeError("status path must be a dotted path into /_local/status")
         expected = predicate["value"]

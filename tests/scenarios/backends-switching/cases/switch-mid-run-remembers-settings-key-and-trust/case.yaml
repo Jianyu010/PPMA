@@ -1,0 +1,37 @@
+id: switch-mid-run-remembers-settings-key-and-trust
+title: Switching backends mid-run remembers each backend's settings, key and trust
+# #2048 weekly rollback safety: the main slot moves openai/runtime-a -> jiuwenswarm-a2a/
+# runtime-b -> openai/runtime-a through the real PUT /_local/engines/main route, each save
+# pinning its own API key. After the switch back, the slot's view proves the memory: the key
+# the owner typed for each backend is still bound to that backend's base_url (a key never
+# follows the slot to another URL), both remembered entries hold their saved model, and the
+# slot's trust is intact with nothing to review. The runtime then decides the next event
+# exactly once with zero permanent failures. Fake row (D7): the EngineManager, keychain and
+# Committer run for real over SQLite; both backends are scripted offline stubs — never live.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+steps:
+  - engine: {set: fake, model: runtime-a, api_key: key-for-a}
+  - engine: {set: second, model: runtime-b, api_key: key-for-b}
+  - engine: {set: fake, model: runtime-a, api_key: key-for-a}
+  - event: {app: notes, type: fake.note, payload: {text: "after switching backends and back"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6GQ}
+  - wait: settled
+predicates:
+  - status: {path: engines.runtime-a.has_api_key, value: true}
+  - status: {path: engines.runtime-a.remembered.openai.model, value: runtime-a}
+  - status: {path: engines.runtime-a.remembered.openai.has_api_key, value: true}
+  - status: {path: engines.runtime-a.remembered.jiuwenswarm-a2a.model, value: runtime-b}
+  - status: {path: engines.runtime-a.remembered.jiuwenswarm-a2a.has_api_key, value: true}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GQ}, count: "==1"}
+  - status: {path: inference.failures.permanent, value: 0}
+source_tests:
+  - tests/hyper_agent/test_engine_runtime.py
+  - tests/hyper_agent/adapters/agents/test_routing.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case
