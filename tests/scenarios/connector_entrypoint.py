@@ -307,7 +307,14 @@ async def _settle(
         stable = stable + 1 if head == previous else 0
         previous = head
         if stable >= STABLE_POLLS and quiet >= STABLE_POLLS and status.get("state") == "idle":
-            return True, stalls
+            # The freshest observation wins: the probe runs first (an empty-outbox
+            # observation precedes the idle snapshot) and again as the last act of the
+            # returning poll, with no await after it — the connector shares this event
+            # loop, so an outcome enqueued during the awaited reads must reset the window
+            # rather than slip under the barrier (#2320 reviews F1/F6).
+            if quiescent is None or quiescent():
+                return True, stalls
+            quiet = 0
         marks = (head, status.get("head"), status.get("state"))
         now = time.monotonic()
         if marks != last_marks:
@@ -329,25 +336,30 @@ async def _settle(
                 }
             )
         await asyncio.sleep(POLL_SECONDS)
+    if quiescent is not None and not quiescent():
+        # Deadlines reached with an answer still queued name the outbox, not just "unsettled".
+        stalls.append({"phase": "settle", "state": "outbox_not_quiescent"})
     return False, stalls
 
 
 def _outbox_quiescence(connector: CalendarConnector) -> Callable[[], bool]:
     """A quiescence probe: True only while the connector's SDK outbox holds nothing to flush.
 
-    A transient read failure (a locked connector DB) reads as not-quiescent — the settle
-    deadline bounds the wait — and never raises into the barrier (#2319 review F2). Only
-    ``sqlite3.Error`` is swallowed: a programming error (a renamed attribute, a wrong store)
-    stays loud and escapes the worker as the declined receipt instead of masquerading as an
-    always-busy outbox (review F4).
+    A transient read failure (a locked or busy connector DB) reads as not-quiescent — the
+    settle deadline bounds the wait — and never raises into the barrier (#2319 review F2).
+    Only lock/busy ``OperationalError``s are swallowed: a schema error (a renamed outbox
+    table, a wrong store) stays loud and surfaces as the declined receipt with its type
+    recorded, instead of masquerading as an always-busy outbox (review F7).
     """
 
     def probe() -> bool:
         try:
             with connector.runtime.transaction() as conn:
                 return conn.execute("SELECT 1 FROM outbox LIMIT 1").fetchone() is None
-        except sqlite3.Error:
-            return False
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc) or "busy" in str(exc):
+                return False
+            raise
 
     return probe
 
@@ -571,7 +583,7 @@ async def _attempt(checked: Case, root: Path, notes: list[str]) -> dict[str, Any
                     else:
                         raise RuntimeError("the connector never connected its stream")
                     await _play(checked, owner, connector, deadline, steps, settle, notes)
-                except (httpx.HTTPError, ValueError, RuntimeError) as error:
+                except (httpx.HTTPError, ValueError, RuntimeError, sqlite3.Error) as error:
                     # A step cut short is a failed step, not a crashed worker: the steps not
                     # reached stay False, and the evidence is still read and kept. Only the
                     # error's type is noted; its text may carry an address or a body.

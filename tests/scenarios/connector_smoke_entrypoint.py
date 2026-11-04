@@ -791,15 +791,18 @@ async def _play(
 def _outbox_quiescent(runtime: AppRuntime) -> Callable[[], bool]:
     """True only while the runtime's SDK outbox holds nothing to flush, for the settle barrier
     to check on every poll (#2319): a connector answer still queued must not let a barrier pass
-    before its lagging flush wakes PPMA. Only a transient ``sqlite3.Error`` reads as
-    not-quiescent; a programming error stays loud (review F4 on #2320)."""
+    before its lagging flush wakes PPMA. Only lock/busy ``OperationalError``s read as
+    not-quiescent; a schema error stays loud and declines the attempt with its type recorded
+    (review F7 on #2320)."""
 
     def probe() -> bool:
         try:
             with runtime.transaction() as conn:
                 return conn.execute("SELECT 1 FROM outbox LIMIT 1").fetchone() is None
-        except sqlite3.Error:
-            return False
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc) or "busy" in str(exc):
+                return False
+            raise
 
     return probe
 
