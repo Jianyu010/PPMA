@@ -308,7 +308,8 @@ def provenance_complete(seen: Observation) -> Finding:
     ``noop`` that issues nothing, such as the Runtime's "a wake is running; this change joins
     the next one", needs a basis but no cost — it gets the same explicit zero-cost ref, which
     the check tolerates. The fallback cannot mask a real spend: a basis naming an answering
-    ``model`` beside ``calls=0`` is a provenance gap in itself.
+    ``model`` beside exclusively ``calls=0`` costs is a provenance gap in itself; a mixed basis
+    (a paid stage and an engine-less one) is complete.
     """
     failures = []
     decisions = reads.of_kind(seen.ledger, "decision")
@@ -322,12 +323,15 @@ def provenance_complete(seen: Observation) -> Finding:
         costs = [str(item.get("ref") or "") for item in basis if item.get("kind") == "cost"]
         if moved and not costs:
             failures.append(f"decision {decision.get('decision_id')} has no cost")
-        elif any(item.get("kind") == "model" for item in basis) and any(
-            cost.startswith("calls=0 ") for cost in costs
+        elif (
+            costs
+            and any(item.get("kind") == "model" for item in basis)
+            and all(cost.startswith("calls=0 ") for cost in costs)
         ):
-            # A basis naming an answering model cannot honestly record a zero cost: the
-            # factory's zero-cost fallback covers decisions that asked nothing (#2310), so a
-            # ``model`` ref beside ``calls=0`` means a real spend was dropped, not waived.
+            # A basis naming an answering model cannot honestly record only zero costs: the
+            # factory's zero-cost fallback covers decisions that asked nothing (#2310), so
+            # model refs beside exclusively ``calls=0`` mean a real spend was dropped, not
+            # waived. A mixed basis (one stage asked, another was engine-less) is complete.
             failures.append(
                 f"decision {decision.get('decision_id')} names a model but records zero cost"
             )

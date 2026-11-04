@@ -430,6 +430,26 @@ def test_provenance_complete_fails_a_model_ref_beside_zero_cost() -> None:
         ),
     )
     assert paid.ok
+    # F2: a mixed basis — a paid stage and an engine-less stage on one decision — is
+    # completely accounted for and must not fail on the honest zero-cost ref.
+    mixed = verdict(
+        "provenance_complete",
+        Observation(
+            ledger=ledger(
+                decision(
+                    "d1",
+                    "e1",
+                    activation="update_state",
+                    basis=[
+                        {"kind": "cost", "ref": "calls=2 in=10 out=5"},
+                        {"kind": "cost", "ref": "calls=0 in=0 out=0"},
+                        {"kind": "model", "ref": "fake"},
+                    ],
+                )
+            )
+        ),
+    )
+    assert mixed.ok
 
 
 # ---------------------------------------------------------------------------- answered_once
