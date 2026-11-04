@@ -227,6 +227,7 @@ def test_ledger_predicate_never_accepts_preexisting_evidence(monkeypatch: Any) -
         return {"head": 7, "first": 1, "entries": []}
 
     monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     with pytest.raises(GuiCaseError, match="expected >=1, found 0"):
         _check_ledger(
             "http://127.0.0.1:8765",
@@ -260,6 +261,7 @@ def test_an_outcome_predicate_matches_the_answered_commands_type(monkeypatch: An
         }
 
     monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     _check_ledger(
         "http://127.0.0.1:8765",
         {"kind": "outcome", "type": "ui.ask", "count": ">=1"},
@@ -401,6 +403,9 @@ def _denied_run(monkeypatch: Any, tmp_path: Path, *, timeout: bool) -> dict[str,
         def __exit__(self, *_args: Any) -> None:
             return None
 
+        def on(self, *_args: Any) -> None:
+            return None
+
         @property
         def chromium(self) -> Any:
             return self
@@ -453,6 +458,7 @@ def _denied_run(monkeypatch: Any, tmp_path: Path, *, timeout: bool) -> dict[str,
     monkeypatch.setattr(
         gui_browser, "_read_json", lambda origin, path: {"head": 0, "first": 1, "entries": []}
     )
+    monkeypatch.setattr(gui_browser, "_read_document", lambda origin, path: [])
     case = {
         "steps": [{"gui": {"action": "expect", "role": "button", "name": "File it"}}],
         "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": ">=1"}}],
@@ -528,6 +534,7 @@ def test_stale_and_unordered_ledger_rows_fail_even_if_api_ignores_after(
             return response
 
         monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+        monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
         with pytest.raises(GuiCaseError):
             _check_ledger("http://127.0.0.1:8765", predicate, after=7)
 
@@ -883,6 +890,9 @@ def test_browser_cleanup_failure_never_preserves_pass_or_masks_original(
         def __exit__(self, *_args: Any) -> None:
             return None
 
+        def on(self, *_args: Any) -> None:
+            return None
+
         @property
         def chromium(self) -> Browser:
             return self
@@ -927,6 +937,7 @@ def test_browser_cleanup_failure_never_preserves_pass_or_masks_original(
         gui_browser, "import_module", lambda _: SimpleNamespace(sync_playwright=lambda: browser)
     )
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"head": 0})
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     monkeypatch.setattr(gui_browser, "_check_ledger", lambda *_args, **_kwargs: None)
     case = {
         "steps": [{"gui": {"action": "click", "role": "button", "name": "Ask"}}],
@@ -1513,6 +1524,7 @@ def test_a_saved_state_predicate_reads_the_owner_route_back(monkeypatch: Any) ->
         return _zone()
 
     monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     gui_browser._check_local(
         "http://127.0.0.1:8765", {"route": "timezone", "path": "source", "value": "pinned"}
     )
@@ -1535,6 +1547,7 @@ def test_the_interruption_pins_are_read_from_their_own_route(monkeypatch: Any) -
         }
 
     monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     for spec in (
         {"route": "interruptions", "path": "quiet_hours.start", "value": "21:30"},
         {"route": "interruptions", "path": "cap", "value": 7},
@@ -1548,6 +1561,7 @@ def test_a_saved_state_predicate_names_the_value_it_found(monkeypatch: Any) -> N
     from tests.scenarios import gui_browser
 
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: _zone(source="detected"))
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     spec = {"route": "timezone", "path": "source", "value": "pinned"}
     with pytest.raises(
         gui_browser.GuiLocalError, match="expected 'pinned', found 'detected'"
@@ -1563,6 +1577,7 @@ def test_a_saved_state_predicate_waits_for_the_put_it_follows(monkeypatch: Any) 
 
     documents = iter([_zone(source="detected"), _zone(source="detected"), _zone()])
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: next(documents))
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     monkeypatch.setattr(time, "sleep", lambda _seconds: None)
     gui_browser._check_local(
         "http://127.0.0.1:8765",
@@ -1586,6 +1601,7 @@ def test_a_boolean_saved_state_is_accepted_by_the_driver(monkeypatch: Any) -> No
     from tests.scenarios import gui_browser
 
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"value": True})
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     gui_browser._check_local(
         "http://127.0.0.1:8765", {"route": "proactivity", "path": "value", "value": True}
     )
@@ -1596,6 +1612,7 @@ def test_a_missing_saved_state_path_names_the_missing_value(monkeypatch: Any) ->
     from tests.scenarios import gui_browser
 
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: _zone())
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     with pytest.raises(gui_browser.GuiLocalError, match="found '<missing>'") as up:
         gui_browser._check_local(
             "http://127.0.0.1:8765", {"route": "timezone", "path": "absent", "value": "pinned"}
@@ -1628,6 +1645,9 @@ def _fake_browser(monkeypatch: Any) -> None:
             return self
 
         def __exit__(self, *_args: Any) -> None:
+            return None
+
+        def on(self, *_args: Any) -> None:
             return None
 
         @property
@@ -1681,6 +1701,8 @@ def test_a_case_records_and_meets_its_saved_state_predicates(
 
     _fake_browser(monkeypatch)
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"head": 0, **_zone()})
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     spec = {"route": "timezone", "path": "source", "value": "pinned"}
     case = {
         "steps": [{"gui": {"action": "click", "role": "button", "name": "Save timezone"}}],
@@ -1702,6 +1724,8 @@ def test_an_unmet_saved_state_predicate_is_its_own_failure(
     # A single read proves the failure; the real driver waits for a PUT that will never land.
     monkeypatch.setattr(gui_browser, "_LOCAL_WAIT", 0.0)
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"head": 0, **_zone("detected")})
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     spec = {"route": "timezone", "path": "source", "value": "pinned"}
     case = {
         "steps": [{"gui": {"action": "click", "role": "button", "name": "Save timezone"}}],
@@ -1711,3 +1735,265 @@ def test_an_unmet_saved_state_predicate_is_its_own_failure(
     assert result["status"] == "FAIL"
     assert result["failure"] == {"kind": "local", "predicate": spec, "found": "detected"}
     assert "local timezone/source" in result["error"]
+
+
+def test_expect_value_and_expect_focus_are_control_scoped() -> None:
+    for invalid in (
+        {"action": "expect_value", "role": "button", "name": "Save", "value": "x"},
+        {"action": "expect_value", "role": "combobox", "name": "Backend"},
+        {"action": "expect_value", "role": "textbox", "name": "Model", "value": {"en": "m"}},
+        {"action": "expect_focus", "role": "button", "name": "Save", "value": "x"},
+    ):
+        with pytest.raises(GuiCaseError):
+            validate_gui_step(invalid)
+
+    class Locator:
+        def __init__(self) -> None:
+            self.value = "openai"
+            self.focused = False
+
+        def input_value(self, *, timeout: int) -> str:
+            assert timeout == 10_000
+            return self.value
+
+        def evaluate(self, script: str) -> bool:
+            assert script == "(el) => el === el.ownerDocument.activeElement"
+            return self.focused
+
+    class Page:
+        def __init__(self) -> None:
+            self.locator = Locator()
+
+        def get_by_role(self, role: str, *, name: str, exact: bool) -> Locator:
+            assert (role, name, exact) == ("combobox", "Backend", True)
+            return self.locator
+
+    page = Page()
+    _perform(
+        page, {"action": "expect_value", "role": "combobox", "name": "Backend", "value": "openai"}
+    )
+    with pytest.raises(GuiCaseError, match="expected value 'codex'"):
+        _perform(
+            page,
+            {"action": "expect_value", "role": "combobox", "name": "Backend", "value": "codex"},
+        )
+    with pytest.raises(GuiCaseError, match="does not hold focus"):
+        _perform(page, {"action": "expect_focus", "role": "combobox", "name": "Backend"})
+    page.locator.focused = True
+    _perform(page, {"action": "expect_focus", "role": "combobox", "name": "Backend"})
+
+
+def test_the_gateway_token_resolves_only_when_a_gateway_is_served() -> None:
+    class Locator:
+        def fill(self, value: str, *, timeout: int) -> None:
+            assert (value, timeout) == ("http://127.0.0.1:9/v1", 10_000)
+
+    class Page:
+        def get_by_role(self, role: str, *, name: str, exact: bool) -> Locator:
+            assert (role, name, exact) == ("textbox", "Base URL", True)
+            return Locator()
+
+    step = {"action": "fill", "role": "textbox", "name": "Base URL", "value": "{gateway}"}
+    with pytest.raises(GuiCaseError, match="serves none"):
+        _perform(Page(), step)
+    _perform(Page(), step, gateway="http://127.0.0.1:9/v1")
+
+
+def test_ledger_counts_support_exact_and_outcome_status(monkeypatch: Any) -> None:
+    from tests.scenarios import gui_browser
+
+    rows = [
+        {"cursor": 1, "kind": "event", "type": "user.request"},
+        {"cursor": 2, "kind": "outcome", "command_type": "ui.ask", "status": "executed"},
+        {"cursor": 3, "kind": "outcome", "command_type": "ui.ask", "status": "dismissed"},
+    ]
+    monkeypatch.setattr(
+        gui_browser,
+        "_read_json",
+        lambda origin, path: {"head": 3, "first": 1, "entries": rows},
+    )
+    gui_browser._check_ledger(
+        "http://127.0.0.1:8765", {"kind": "event", "type": "user.request", "count": "==1"}
+    )
+    gui_browser._check_ledger(
+        "http://127.0.0.1:8765",
+        {"kind": "outcome", "type": "ui.ask", "status": "executed", "count": ">=1"},
+    )
+    gui_browser._check_ledger(
+        "http://127.0.0.1:8765",
+        {"kind": "outcome", "type": "ui.ask", "status": "dismissed", "count": ">=1"},
+    )
+    with pytest.raises(gui_browser.GuiLedgerError, match="expected ==1, found 2"):
+        gui_browser._check_ledger(
+            "http://127.0.0.1:8765", {"kind": "outcome", "type": "ui.ask", "count": "==1"}
+        )
+    # F5: a status-filtered failure names the status in its structured predicate.
+    status_spec = {"kind": "outcome", "type": "ui.ask", "status": "executed", "count": "==2"}
+    with pytest.raises(gui_browser.GuiLedgerError) as raised:
+        gui_browser._check_ledger("http://127.0.0.1:8765", status_spec)
+    assert raised.value.predicate == status_spec
+    with pytest.raises(GuiCaseError, match="only an outcome"):
+        gui_browser._validate_ledger_spec(
+            {"kind": "event", "type": "user.request", "count": "==1", "status": "executed"}
+        )
+
+
+def test_at_walks_lists_by_index_for_slot_views() -> None:
+    from tests.scenarios.gui_browser import _MISSING, _at
+
+    document = [{"kind": "openai", "base_url": "http://127.0.0.1:9/v1"}, {"kind": None}]
+    assert _at(document, "0.kind") == "openai"
+    assert _at(document, "1.kind") is None
+    assert _at(document, "9.kind") is _MISSING
+
+
+def test_feed_predicates_use_the_spec_matcher_fields(monkeypatch: Any) -> None:
+    from tests.scenarios import gui_browser
+
+    feed: list[dict[str, Any]] = [
+        {"kind": "answer", "body": "PPMA's scripted journey reply: done.", "status": "delivered"},
+        {"kind": "question", "status": "answered", "title": "File it?"},
+    ]
+    monkeypatch.setattr(gui_browser, "_read_document", lambda origin, path: feed)
+    # §8.2: ``text`` matches an answer's body, a question's title.
+    gui_browser._check_feed(
+        "http://127.0.0.1:8765",
+        {"kind": "answer", "text": "~^PPMA's scripted", "count": ">=1"},
+    )
+    gui_browser._check_feed(
+        "http://127.0.0.1:8765", {"kind": "question", "status": "pending", "count": 0}
+    )
+    with pytest.raises(GuiCaseError, match="matched 1"):
+        gui_browser._check_feed("http://127.0.0.1:8765", {"kind": "answer", "count": ">=2"})
+    feed.append({"kind": "question", "status": "pending", "title": "Still waiting?"})
+    with pytest.raises(GuiCaseError, match="matched 1"):
+        gui_browser._check_feed(
+            "http://127.0.0.1:8765", {"kind": "question", "status": "pending", "count": 0}
+        )
+    # F19: an item that predates the run (its id is in the baseline) cannot satisfy the case.
+    feed[0]["id"] = "preexisting-answer"
+    gui_browser._check_feed(
+        "http://127.0.0.1:8765",
+        {"kind": "answer", "count": 0},
+        before={"preexisting-answer"},
+    )
+    with pytest.raises(GuiCaseError, match="must be among"):
+        gui_browser._check_feed("http://127.0.0.1:8765", {"where": {"kind": "answer"}})
+
+
+class _JourneyBrowser:
+    """A fake browser that records reloads and can emit console/page errors on demand."""
+
+    def __init__(self, *, console_error: bool = True, ok: bool = True) -> None:
+        self.console_error = console_error
+        self.ok = ok
+        self.reload_ok: bool | None = None
+        self.reloads = 0
+
+    def __enter__(self) -> _JourneyBrowser:
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        return None
+
+    def on(self, event: str, handler: Any) -> None:
+        if event == "console" and self.console_error:
+            handler(SimpleNamespace(type="error"))
+        if event == "pageerror" and self.console_error:
+            handler(ValueError("boom"))
+
+    @property
+    def chromium(self) -> _JourneyBrowser:
+        return self
+
+    def launch(self, **_kwargs: Any) -> _JourneyBrowser:
+        return self
+
+    def new_context(self, **_kwargs: Any) -> _JourneyBrowser:
+        return self
+
+    def add_init_script(self, *_args: Any) -> None:
+        return None
+
+    def route(self, *_args: Any) -> None:
+        return None
+
+    def route_web_socket(self, *_args: Any) -> None:
+        return None
+
+    def new_page(self) -> _JourneyBrowser:
+        return self
+
+    def goto(self, *_args: Any, **_kwargs: Any) -> Any:
+        return type("Response", (), {"ok": self.ok})()
+
+    def reload(self, **_kwargs: Any) -> Any:
+        self.reloads += 1
+        return type("Response", (), {"ok": self.ok if self.reload_ok is None else self.reload_ok})()
+
+    def get_by_role(self, *_args: Any, **_kwargs: Any) -> _JourneyBrowser:
+        return self
+
+    def wait_for(self, **_kwargs: Any) -> None:
+        return None
+
+    def screenshot(self, *, path: str, full_page: bool) -> None:
+        Path(path).write_bytes(b"png")
+
+    def close(self) -> None:
+        return None
+
+
+def _patch_run_reads(monkeypatch: Any) -> None:
+    from tests.scenarios import gui_browser
+
+    monkeypatch.setattr(
+        gui_browser, "_read_json", lambda origin, path: {"head": 0, "first": 1, "entries": []}
+    )
+    monkeypatch.setattr(gui_browser, "_read_document", lambda origin, path: [])
+
+
+def test_console_errors_fail_only_the_strict_journey_run(monkeypatch: Any, tmp_path: Path) -> None:
+    from tests.scenarios import gui_browser
+
+    browser = _JourneyBrowser()
+    monkeypatch.setattr(
+        gui_browser, "import_module", lambda _: SimpleNamespace(sync_playwright=lambda: browser)
+    )
+    _patch_run_reads(monkeypatch)
+    case: dict[str, Any] = {
+        "steps": [{"reload": True}],
+        "predicates": [{"feed": {"kind": "question", "status": "pending", "count": 0}}],
+    }
+    relaxed = gui_browser.run("http://127.0.0.1:8765", case, tmp_path)
+    assert relaxed["status"] == "PASS"
+    assert relaxed["case_feed"] == [case["predicates"][0]["feed"]]
+    assert len(relaxed["console_errors"]) == 2
+    strict = gui_browser.run("http://127.0.0.1:8765", case, tmp_path, strict_console=True)
+    assert strict["status"] == "FAIL"
+    assert "2 page console error(s)" in strict["error"]
+
+
+def test_reload_reruns_the_boot_and_fails_closed_on_a_bad_status(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    from tests.scenarios import gui_browser
+
+    browser = _JourneyBrowser(console_error=False)
+    monkeypatch.setattr(
+        gui_browser, "import_module", lambda _: SimpleNamespace(sync_playwright=lambda: browser)
+    )
+    _patch_run_reads(monkeypatch)
+    case: dict[str, Any] = {
+        "steps": [
+            {"gui": {"action": "expect", "role": "button", "name": "Settings"}},
+            {"reload": True},
+        ],
+        "predicates": [{"feed": {"kind": "question", "status": "pending", "count": 0}}],
+    }
+    assert gui_browser.run("http://127.0.0.1:8765", case, tmp_path)["status"] == "PASS"
+    assert browser.reloads == 1
+    browser.reload_ok = False
+    result = gui_browser.run("http://127.0.0.1:8765", case, tmp_path)
+    assert result["status"] == "FAIL"
+    assert "reload did not return HTTP 2xx" in result["error"]

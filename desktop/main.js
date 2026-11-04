@@ -105,6 +105,7 @@ let tray = null;
 let refreshTray = () => {}; // rebuilds the tray menu once it exists
 const notifyState = notifyCheck(); // the owner's answer to "Did you see the test notification?" (#908)
 let sidecar = null; // the PPMA process we started, if any
+let backendAttached = false; // true when the running backend was not started by this shell
 let quitting = false;
 let stopping = null; // the sidecar's stop, once quitting started it
 let notices = null; // the loopback service connectors hand notifications and questions to
@@ -170,6 +171,7 @@ async function ensurePpma() {
         reason: t("PPMA is already running on port {port}, but it appears to be an older or incompatible version. Quit the existing PPMA process and reopen the PPMA desktop app to finish updating.", { port: PORT }),
       };
     }
+    backendAttached = true;
     return { ok: true };
   }
   const logDir = app.getPath("logs");
@@ -199,6 +201,7 @@ async function ensurePpma() {
     log.write(`\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
     const env = missionEnv(config, { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) });
     sidecar = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env, windowsHide: true });
+    backendAttached = false;
   } catch (error) {
     log?.close();
     return { ok: false, logPath, reason: String(error) };
@@ -433,24 +436,48 @@ function createTray() {
         notifyState.status() !== "ok" && { label: t("Check that PPMA can notify you…"), click: openNotifyCheck },
         { type: "separator" },
         {
-          label: sidecar
-            ? t("Running on 127.0.0.1:{port} ({auth} auth)", { port: PORT, auth: AUTH })
-            : t("Running on 127.0.0.1:{port} (attached)", { port: PORT }),
+          // Which backend answers is the flag's to say, not `sidecar`'s: that is null before the
+          // shell spawns one, after it crashes and while a restart replaces it, none of which is
+          // an attached backend (#2293 F3).
+          label: backendAttached
+            ? t("Running on 127.0.0.1:{port} (attached)", { port: PORT })
+            : sidecar
+              ? t("Running on 127.0.0.1:{port} ({auth} auth)", { port: PORT, auth: AUTH })
+              : ppmaReady
+                ? t("Not running on 127.0.0.1:{port}", { port: PORT })
+                : t("Starting on 127.0.0.1:{port}…", { port: PORT }),
           enabled: false,
         },
         { label: versionLabel(INSTALL), enabled: false },
         {
           // Only for the PPMA this shell started: quitting the app does not stop an attached one,
-          // which would keep running from the environment the installer replaces.
-          label: updating ? t("Updating PPMA…") : sidecar ? updateLabel(INSTALL) : t("Update (quit the attached PPMA first)"),
+          // which would keep running from the environment the installer replaces. A backend this
+          // shell started but no longer runs is not its to replace either (#2293 F3).
+          label: backendAttached
+            ? t("Update (quit the attached PPMA first)")
+            : !sidecar
+              ? t("Update (PPMA is not running)")
+              : updating ? t("Updating PPMA…") : updateLabel(INSTALL),
           enabled: !updating && !moving && !changingCliIsolation && sidecar !== null && fs.existsSync(INSTALLER),
           click: updatePpma,
         },
         process.platform === "win32" && {
-          label: process.env.PPMA_AGENT_SANDBOX === "off"
-            ? t("Disable unisolated CLI (restart PPMA)")
-            : t("Allow unisolated CLI for this session…"),
-          enabled: sidecar !== null && !changingCliIsolation && !updating && !moving,
+          // The shell can restart only a backend it started; an attached one outlives the app by
+          // design. Say why the item is disabled, as the Update item above does, instead of naming
+          // an action that cannot take effect (#2292). During startup or restart, show a neutral
+          // label: `attached` is maintained alongside `sidecar` to distinguish a backend the shell
+          // did not start from the moments before/during spawning, and a backend it started that
+          // is gone gets its own neutral label rather than one of the two actions (#2293 F1).
+          label: !ppmaReady || restartingSidecar
+            ? t("CLI isolation (starting…)")
+            : backendAttached
+              ? t("CLI isolation (quit the attached PPMA first)")
+              : !sidecar
+                ? t("CLI isolation (PPMA is not running)")
+                : process.env.PPMA_AGENT_SANDBOX === "off"
+                  ? t("Disable unisolated CLI (restart PPMA)")
+                  : t("Allow unisolated CLI for this session…"),
+          enabled: sidecar !== null && !restartingSidecar && !changingCliIsolation && !updating && !moving,
           click: toggleWindowsCliIsolation,
         },
         // Login items are a macOS/Windows API; Linux autostart (XDG) is not wired yet.
@@ -732,6 +759,10 @@ async function restartSidecar() {
   }
   restartingSidecar = true;
   try {
+    // The disabled CLI item must say "starting…" for the seconds the backend is down, not keep
+    // the pre-restart action label until an unrelated refresh replaces it (#2293 F5). Inside the
+    // protected block, so a rebuild that throws cannot bypass the release below (#2293 F7).
+    refreshTray();
     const old = sidecar;
     if (old) {
       await stopSidecar(old);
@@ -745,10 +776,17 @@ async function restartSidecar() {
       }
     }
     const started = await ensurePpma();
-    refreshTray();
     return started;
   } finally {
     restartingSidecar = false;
+    // The restart is over: show the state that is really there, not the "starting…" one (#2293 F5).
+    // A rebuild that throws here must not turn a restart that finished into a reported failure
+    // that makes the caller revert it (#2293 F9).
+    try {
+      refreshTray();
+    } catch (error) {
+      console.error(`The tray was not rebuilt: ${error?.message ?? error}`);
+    }
   }
 }
 
@@ -876,6 +914,47 @@ function openFeedItem(id) {
   const send = () => win?.webContents.send("ppma:open-item", id);
   if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
   else send();
+}
+
+let attachedMisses = 0; // consecutive polls that found the attached backend gone (#2293 F4)
+
+/**
+ * Forget an attached backend that exited. It is not this shell's child, so no exit handler runs;
+ * the labels would keep saying `(attached)` and advise quitting a PPMA that is already gone
+ * (#2293 F4). Only a failed feed read probes the port, and one miss is that server restarting,
+ * not evidence of its exit: two consecutive misses are.
+ */
+async function forgetAttachedBackendIfGone() {
+  if (!backendAttached || sidecar) return; // our own child has an exit handler of its own
+  if (await ppmaIsUp()) {
+    attachedMisses = 0;
+    return;
+  }
+  attachedMisses += 1;
+  if (attachedMisses < 2) return;
+  attachedMisses = 0;
+  backendAttached = false;
+  feedTrusted = false; // proving the owner again is cheap compared to acting on a dead one
+  refreshTray();
+}
+
+/** The feed read the inbox watcher uses: it also keeps the attached-backend flag honest (#2293). */
+async function readFeedWatchingBackend(space) {
+  const feed = await readFeed(space);
+  if (feed === null) {
+    await forgetAttachedBackendIfGone();
+    return feed;
+  }
+  // A good read breaks the streak: only consecutive misses are evidence (#2293 F8).
+  attachedMisses = 0;
+  if (!backendAttached && !sidecar) {
+    // Forgetting is reversible: a backend answering this shell's reads while it owns no sidecar
+    // is an attached one again, and only quitting the app would otherwise put the labels back
+    // (#2293 F6). `ensurePpma` is the only other writer and runs only at startup or a restart.
+    backendAttached = true;
+    refreshTray();
+  }
+  return feed;
 }
 
 let feedTrusted = false; // the server proved it knows the owner token; checked again after a failure
@@ -1176,6 +1255,9 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
     ppmaReady = true;
+    // The tray was built while the backend was still coming up, and a hidden start opens no
+    // window whose page would rebuild it: nothing else would replace the neutral label (#2293 F2).
+    refreshTray();
     try {
       notices = await startNotices({ notify: showNotice, ask: showAsk, claim: claimOnce, defer: (notice) => Boolean(notice.ref) && Notification.isSupported() });
     } catch (error) {
@@ -1185,7 +1267,7 @@ if (!app.requestSingleInstanceLock()) {
     // The feed (space `me`, the owner's) announced as PPMA notifications (#629, ADR-0038 point 4).
     // Its open questions also open the question window, answered through the feed (#738).
     inbox = watchInbox({
-      read: readFeed,
+      read: readFeedWatchingBackend,
       announce: (notice) => (Notification.isSupported() ? showNotice(notice, () => openFeedItem(notice.itemId)) : false),
       // where notifications cannot show, claim nothing: the connector's own path still shows
       claim: (id) => Notification.isSupported() && claimOnce(id),

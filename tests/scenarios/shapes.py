@@ -44,14 +44,19 @@ PREDICATE_KINDS = frozenset(
         "upstream",
     }
 )
+OUTCOME_STATUSES = frozenset({"executed", "rejected", "modified", "expired", "failed", "dismissed"})
+"""The ``status`` an ``outcome`` ledger row may be filtered on (``command.outcome``)."""
 # The only owner-local routes a GUI case may read back as saved state (#1293): the zone PPMA
-# writes times in, how readily it acts on its own, and the interruption pins (quiet hours and
-# the daily cap) that the Proactivity page's own form saves. A case names one of these keys,
-# never a path, so it cannot read any other owner route.
+# writes times in, how readily it acts on its own, the interruption pins (quiet hours and the
+# daily cap) that the Proactivity page's own form saves, and the engine settings document the
+# Configure-your-model journey persists through (readable only where a scenario serves it, the
+# gateway double of #2046). A case names one of these keys, never a path, so it cannot read any
+# other owner route.
 LOCAL_ROUTES = {
     "timezone": "/_local/timezone",
     "proactivity": "/_local/proactivity",
     "interruptions": "/_local/interruptions",
+    "engines": "/_local/engines",
 }
 DOTTED_PATH_RE = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$")
 SLUG_STEP_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -108,10 +113,11 @@ def _positive_seconds(kind: str, value: Any) -> None:
 
 
 def validate_step(kind: str, value: Any) -> None:
-    """Raise ``ShapeError`` when a step with a closed structure is malformed.
+    """Raise ``ShapeError`` when a closed-structure step is malformed.
 
-    Kinds without a branch here are checked for their name only (``schema.STEP_KINDS``);
-    the executable entrypoint re-validates what it will run.
+    ``restart``, ``reload``, ``engine``, ``wait``, ``sync``, ``answer`` and ``parallel``
+    carry a shape this module checks; the other step kinds (including ``backup``,
+    ``restore`` and ``money``) are checked for their name only.
     """
     if kind == "restart":
         # ``restart: true`` is a graceful stop; ``{signal: kill}`` simulates a crash.
@@ -119,6 +125,11 @@ def validate_step(kind: str, value: Any) -> None:
             return
         step = _mapping("restart", value, set(), {"signal"})
         _choice("restart", "signal", step.get("signal", "term"), RESTART_SIGNALS)
+    elif kind == "reload":
+        # ``reload: true`` reloads the browser page: what a control saved must survive the
+        # app's own boot again, not only the click that wrote it (#2046).
+        if value is not True:
+            raise ShapeError("reload must be true")
     elif kind == "engine":
         step = _mapping("engine", value, {"set"}, set())
         _choice("engine", "set", step["set"], ENGINE_MOVES)

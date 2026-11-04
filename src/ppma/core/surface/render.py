@@ -4,7 +4,8 @@ The split is a derived view, never stored. An entry renders as its id, category,
 confidence, tier, ``until``, links, ``challenged`` (#1143), ``unplaced`` (#262), ``holder``
 (ADR-0039), ``handles`` (ADR-0046), open work, evidence count and times: never the evidence
 list (spec §14 rule 6). The rendering is JSON text, one entry per line, in ascending creation
-order (then id).
+order (then id). A caller that carries each open record's answer once in its own block renders
+the entry's open work as a pointer instead (``work_answers=False``, #2296).
 """
 
 import json
@@ -116,7 +117,12 @@ def render_entry(
     work_answers: bool = True,
 ) -> dict[str, JsonValue]:
     """One entry as the model sees it: never the evidence, only its count. ``challenge`` is the
-    entry that prevails over it (``challenges`` over the entries shown with it)."""
+    entry that prevails over it (``challenges`` over the entries shown with it).
+
+    ``work_answers=False`` renders each open work item as a pointer (kind, id, title, status,
+    since) and leaves its answer to the ask's own open-work block (#2296): a record whose ``about``
+    names hundreds of entries would otherwise repeat one answer on every one of them.
+    """
     rendered: dict[str, JsonValue] = {
         "id": entry.entry_id,
         "category": entry.category,
@@ -229,7 +235,11 @@ def render_surface(
     *,
     work_answers: bool = True,
 ) -> str:
-    """JSON lines in creation order: an added entry does not reorder earlier entries."""
+    """JSON lines in creation order: an added entry does not reorder earlier entries.
+
+    ``work_answers=False`` renders each entry's open work as a pointer, for a caller that carries
+    the answers once in its own open-work block (#2296, ``render_entry``).
+    """
     ordered = sorted(entries, key=lambda entry: (entry.times.first_seen, entry.entry_id))
     marks = challenges(ordered)
     lines = [

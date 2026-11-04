@@ -308,7 +308,12 @@ def surface_block(
     *,
     work_answers: bool = True,
 ) -> ContextBlock:
-    """``SURFACE_EXTERNAL``: the external surface with each entry's open work."""
+    """``SURFACE_EXTERNAL``: the external surface with each entry's open work.
+
+    ``work_answers=False`` renders each entry's open work as a pointer and leaves the answers to
+    the ask's own ``OPEN_WORK`` block: a decide ask always carries that block, and a record about
+    hundreds of entries must not repeat its answer on every one of them (#2296).
+    """
     return ContextBlock(
         label=SURFACE_EXTERNAL,
         content=render_surface(external, open_work, work_answers=work_answers),
@@ -365,7 +370,9 @@ def details_block(
     """``SURFACE_DETAILS_EXTERNAL``: the entries the Core expanded, with open-work pointers.
 
     Reuses ``render_surface`` so a detail is exactly what the same entry looked like on a surface
-    ask, ``challenged`` marks and all (#1767, handoff §5.2).
+    ask, ``challenged`` marks and all (#1767, handoff §5.2). Its open work is a pointer like
+    ``SURFACE_EXTERNAL``'s: the same decide ask always carries ``OPEN_WORK``, answers and all
+    (#2296).
     """
     return ContextBlock(
         label=SURFACE_DETAILS_EXTERNAL,

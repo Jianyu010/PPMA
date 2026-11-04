@@ -297,14 +297,19 @@ def provenance_complete(seen: Observation) -> Finding:
     """Every decision has a basis with its cost, and every command names a recorded decision
     (rule 7, AGENTS.md invariant 9).
 
-    Each Ingestor and Commander decision records ``Cost.refs()`` (``core/asking.py``: a ``cost``
-    basis ref, even when no model was asked); an owner-route decision (a flow clearance, the
-    proactivity/zone/interruption pins, a filter lift, a write-scope grant) asks nothing and
-    records ``Cost().basis()`` — a zero cost — next to its owner ref (#2309). Every command
-    is committed with its decision (``Committer.apply``, ``core/commit.py``). A ``noop`` that
-    issues nothing, such as the
-    Runtime's "a wake is running; this change joins the next one", asked nothing and records
-    only its trigger, so it needs a basis but no cost.
+    Each decision records a ``cost`` basis item, even when no model was asked. The Core's
+    ``decision()`` factory appends an explicit zero-cost ref to any basis that lacks one
+    (``core/facade/commits.py``, #2310), so no commit path can land a decision whose basis
+    hides what it cost; the owner-route decisions (a flow clearance, the
+    proactivity/zone/interruption pins, a filter lift, a write-scope grant) and the import
+    bookkeeping decisions record the same zero cost explicitly at their sites (#2309), and
+    the Ingestor and Commander ask paths record ``Cost.refs()`` (``core/asking.py``). Every
+    command is committed with its decision (``Committer.apply``, ``core/commit.py``). A
+    ``noop`` that issues nothing, such as the Runtime's "a wake is running; this change joins
+    the next one", needs a basis but no cost — it gets the same explicit zero-cost ref, which
+    the check tolerates. The fallback cannot mask a real spend: a basis naming an answering
+    ``model`` beside exclusively ``calls=0`` costs is a provenance gap in itself; a mixed basis
+    (a paid stage and an engine-less one) is complete.
     """
     failures = []
     decisions = reads.of_kind(seen.ledger, "decision")
@@ -314,8 +319,22 @@ def provenance_complete(seen: Observation) -> Finding:
         moved = decision.get("activation") != "noop" or bool(decision.get("command_ids"))
         if not basis:
             failures.append(f"decision {decision.get('decision_id')} has no basis")
-        elif moved and not any(item.get("kind") == "cost" for item in basis):
+            continue
+        costs = [str(item.get("ref") or "") for item in basis if item.get("kind") == "cost"]
+        if moved and not costs:
             failures.append(f"decision {decision.get('decision_id')} has no cost")
+        elif (
+            costs
+            and any(item.get("kind") == "model" for item in basis)
+            and all(cost.startswith("calls=0 ") for cost in costs)
+        ):
+            # A basis naming an answering model cannot honestly record only zero costs: the
+            # factory's zero-cost fallback covers decisions that asked nothing (#2310), so
+            # model refs beside exclusively ``calls=0`` mean a real spend was dropped, not
+            # waived. A mixed basis (one stage asked, another was engine-less) is complete.
+            failures.append(
+                f"decision {decision.get('decision_id')} names a model but records zero cost"
+            )
     for command in _commands(seen):
         if str(command.get("decision_id")) not in known:
             failures.append(f"{_label(command)} names no recorded decision")
