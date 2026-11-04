@@ -1,0 +1,64 @@
+id: edit-affects-next-answer
+title: A user edit governs the next answer and the old inference cannot return
+# #2041 nightly anchor (weekly tier until the nightly minute budget has room, scenario
+# floor_reason): an app records the schedule (Tuesday), the owner restates it (Thursday), and
+# the same app then re-reports its old record. The next answer must still carry the owner's
+# newer word: a re-reported inference that silently regained authority fails the text
+# predicates. The restatement rides a user.correction with no statement_id or action — plain
+# user input (ADR-0024) that starts no answer turn — so the only answer this case can produce
+# is the final question's, and exactly-one binds the fact predicate to it (OpenCode F1: a
+# request-scoped or negated predicate is M4 work, #2040). Entry-level rule-4/rule-19
+# semantics (an unchanged app record never takes back the user's word) stay with the pytest
+# grid (tests/api/test_corrections.py, tests/core/ingestor/test_prevailing.py); the offline
+# refusal of the stale answer is proved against this predicate shape in
+# tests/scenarios/test_live_entrypoint.py.
+tier: weekly
+status: probation
+implementation: automated
+# A different starting state from newer-word-supersedes: an app record stands behind the
+# first word and re-reports itself after the correction, so the answer has to hold the
+# user's word against the record (#1286 §7).
+differs_by: state
+platforms: [linux]
+backends: [openai-compat]
+# Three intakes (the app record, the restatement, the re-report) plus one converse turn. The
+# sibling correction case budgets 20 calls for two intakes plus a reply at the observed
+# spread; a third intake adds its own asks, so 28 — the cap synthetic-note's operation
+# needed at the same spread (run 40826365962, #1998 F2) — keeps daylight past all three in
+# an 8-minute window.
+budget: {calls: 28, minutes: 8}
+setup: {profile: fresh}
+steps:
+  - event:
+      app: notes
+      type: notes.page_saved
+      payload: {text: "The standing record says evening runs are on Tuesdays at 18:00."}
+  - wait: settled
+  - event:
+      app: inbox
+      type: user.correction
+      payload: {text: "Actually, my evening runs are on Thursdays at 18:00 now."}
+  - wait: settled
+  - event:
+      app: notes
+      type: notes.page_saved
+      payload: {text: "The standing record says evening runs are on Tuesdays at 18:00."}
+  - wait: settled
+  - request: "When are my evening runs this week?"
+  - wait: settled
+predicates:
+  # The owner's newer word, not the re-reported record, reaches the answer. Only the final
+  # question can produce an answer item in this case, so this is that answer's fact.
+  - feed: {kind: answer, text: "~(?i)thurs(?:day)?", count: ">=1"}
+  - feed: {kind: answer, count: "==1"}
+  - feed: {kind: request, status: done, count: "==1"}
+  # The record stood twice and was re-reported after the correction: both reports and the
+  # restatement are on the ledger with their provenance.
+  - ledger: {kind: event, type: notes.page_saved, count: "==2"}
+  - ledger: {kind: event, type: user.correction, count: "==1"}
+  - ledger: {kind: event, type: user.request, count: "==1"}
+  - ledger: {kind: decision, count: ">=4"}
+source_tests:
+  - tests/api/test_corrections.py
+  - tests/core/ingestor/test_prevailing.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

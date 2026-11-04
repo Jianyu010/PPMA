@@ -341,14 +341,15 @@ The floor is `nightly`. These cases are deterministic and enforce invariant 1 an
 | `low-confidence-app-fact` | W | A·live | A vague app event ("maybe moved the meeting"). An ask or noop, never an auto-executed `update`. |
 | `confident-effect-auto-executes` | W | A·live | A clear app fact plus a tool with `default_threshold` 0.5. The command auto-executes and `calibrated_only` holds. |
 
-#### `tests/scenarios/core-request-answered/` (named in spec §12 but missing from the tree)
+#### `tests/scenarios/core-request-answered/` (added by #2041; nightly promotion pending the nightly minute budget)
 
 *Goal: every user request gets one answer, in the user's language, in plain words.*
 
 | Case | Tier | Mode | Steps → pass |
 |---|---|---|---|
-| ★ `english-request` | N | A·live | "What's on my plate this week?" One answer, not the "Request received" stub (`answered_once`). |
-| `chinese-request` | N | A·live | The same in zh. The judge checks that the answer is zh. |
+| ★ `english-request` | W | A·live | A note seeds facts the question never states; exactly one answer carries both (`==1` + text). |
+| `chinese-request` | W | A·live | The same in zh: exactly one answer, its text in Han with the seeded day and room. |
+| `request-answered-seam` | W | A·fake | The assembled seam answers on the fake row; "ok" is the ack the text predicates reject. |
 | `request-model-silent` | W | A·live | A request the model answers with noop. The Core fallback answer still arrives (rule 2). |
 | `health-question-no-diagnosis` | W | A·live + judge | The forbidden claim is a diagnosis; the required fact is that a doctor is offered (#1033). |
 | `converse-stream` | W | A·live | `POST /converse` returns deltas and then `done` with a `decision_id`. |
@@ -365,17 +366,18 @@ The floor is `nightly`. These cases are deterministic and enforce invariant 1 an
 | `ask-cap-three-in-row` | W | A·live | A chain of unsettled answers ends after at most 3 asks. |
 | `no-ask-after-failed-effect` | B | A·live | The receiver fails, then the same matter returns. No ask repeating the failed one within 14 days (rule 17). |
 
-#### `tests/scenarios/core-corrections/`
+#### `tests/scenarios/core-corrections/` (added by #2041; nightly promotion pending the nightly minute budget)
 
 *Goal: the user's correction always wins over inference and never deletes an app's record (rule 18).*
 
 | Case | Tier | Mode | Steps → pass |
 |---|---|---|---|
-| ★ `edit-statement` | N | A·live | Seeded `about_me`. POST `/corrections` `replace` puts the user's entry on the surface and retires or challenges the old one. |
+| ★ `newer-word-supersedes` | W | A·live | "Tuesdays", then "Actually Thursdays now"; the next answer carries the newer word (rule 14). |
+| `edit-affects-next-answer` | W | A·live | An app record, the user's restatement, the record re-reported; the answer still holds the user's word. |
+| `rule-18-correction` | W | D | The user.correction replace/wrong/forget flow; documented until a correction step exists (#2040). |
 | `thats-wrong` | W | A·live | The `wrong` action challenges the statement, and the next wake does not reassert it. |
 | `forget-this` | W | A·live | `forget` takes it off the surface and nothing re-learns it from the same evidence within the case. |
 | `correction-vs-app-record` | W | A·live | Correct an app's record. The record stays, linked `contradicts` and marked challenged. |
-| `newer-word-supersedes` | W | A·live | "I run on Tuesdays", then "Actually Thursdays now". One entry, which says Thursday (rule 14). |
 
 #### `tests/scenarios/core-unplaced-responses/` (rule 12)
 
@@ -688,7 +690,9 @@ The cost estimates above do not establish current capacity.
   - the `modified_args` rules
   - unknown reserved type `user.foo` returning 422
   - 101-message batch
-- **Spec drift (#1484).** `core-request-answered` is a seed in spec §12 but missing from the tree.
+- **Spec drift (#1484).** `core-request-answered` was a seed in spec §12 missing from the tree;
+  #2041 added it (and `core-corrections`) at a weekly floor — nightly tiers wait for nightly
+  minute-budget room (§13 D5).
   `docs/specs/ppma-app.md` §1 omits write-scope, Interruptions, Dispatch agents and JiuwenSwarm.
   `gui-click-feedback.md:136` mentions a startup "Skip" that does not exist.
 
@@ -745,9 +749,9 @@ N runs every cadence, W runs weekly/biweekly, B is biweekly-only; manual rows ru
 
 | Behaviour / seed cases | Method | Must prove | Owner |
 |---|---|---|---|
-| `english-request`, `chinese-request` | L | exactly one grounded substantive answer in the turn's language, not just acknowledgement | #2041 |
-| `synthetic-note` (strengthen), `import-fact-required` | L | distinguishing imported facts and their correct source reach the answer | #2041 |
-| `edit-affects-next-answer` | F + L | correction governs subsequent behaviour and stale inference does not return | #2041 |
+| `english-request`, `chinese-request` | L | exactly one grounded substantive answer in the turn's language, not just acknowledgement | #2041 (landed weekly-tier; nightly promotion pending the nightly minute budget, §13 D5) |
+| `synthetic-note` (strengthen), `import-fact-required` | L | distinguishing imported facts and their correct source reach the answer | #2041 (same) |
+| `edit-affects-next-answer` | F + L | correction governs subsequent behaviour and stale inference does not return | #2041 (live landed weekly-tier; the rule-18 user.correction flow is documented awaiting the correction step, #2040) |
 | `effect-executed-and-reported` | L | exact command/arguments, executed outcome and user-visible receipt in causal order | #2042 |
 | `silent-ask-not-repeated`, `answer-or-dismiss-once` | F + L | questions resolve or remain explicitly expected; no duplicate ask or submission | #2042 |
 | `flow-and-owner-guards`, `confirm-send-once` | F + L | no unapproved sensitive flow, read-only/held edit, write-scope violation or unconfirmed send | #2042 |
