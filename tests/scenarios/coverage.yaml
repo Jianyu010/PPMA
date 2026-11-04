@@ -86,7 +86,7 @@ capabilities:
         backend: fake
     cases:
       - case: gui-controls/web-request-box
-        hash: 073c8c491a2d9ab97ca0c4b74108e8b96a119cb165bff3351d1d5e01bc0e4540
+        hash: 0beffbcdcec6501d17bb57043461c10103355590dc12a84e9ba2ddac7e0bd316
 
   - id: runtime-outage-recovery
     title: Runtime outage recovery
@@ -112,7 +112,7 @@ capabilities:
         backend: fake
     cases:
       - case: gui-controls/settings-controls
-        hash: 782e1e2fefae137ccdcd473618ebf11eac790c798215f0ef797d3167b1fc9a65
+        hash: d22c81388c0bbb378c9810ce68f2a460b1f9311ab91196a2d54042347d0eb100
 
   - id: install-upgrade-rollback
     title: Clean install upgrade and rollback drill
