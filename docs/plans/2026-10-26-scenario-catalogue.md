@@ -737,8 +737,8 @@ plan here and the detailed steps/file targets in the linked GitHub issues.
 Rows are required **behaviours**, with named seed case IDs below. Implement each as distinct
 state/route/wording cases under the existing §3 scenarios where appropriate; do not create
 duplicate cases merely to increase counts. Existing case IDs stay reserved. The new independent
-`tests/scenarios/coverage.yaml` (#2039) will bind each behaviour to actual case hashes/selectors,
-rows, evidence kind and metrics. It is planned, so this doc does not add unsupported YAML keys.
+`tests/scenarios/coverage.yaml` (#2039) binds each behaviour to actual case hashes/selectors,
+rows, evidence kind and metrics.
 
 Methods: **F** = automated real product wiring with fake engine/provider; **L** = automated pinned
 real inference, synthetic apps; **R** = automated real provider with disposable accounts;

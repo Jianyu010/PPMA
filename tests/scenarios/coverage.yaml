@@ -1,0 +1,152 @@
+# Reviewed required-capability manifest (ADR-0021 Amendment 20, #2039).
+#
+# Each entry defines an independent capability obligation, minimum cadence,
+# evidence kind, required platform/backend rows, bound cases with exact hashes,
+# and invariants. Required obligations remain during probation/quarantine/retirement;
+# a missing replacement, deselected case, unsupported row, absent invariant or
+# stale hash blocks assurance.
+#
+# M4 implements the mechanism; M6 (#2041–#2051, #2055, #2061) populates comprehensive
+# real capability inventory and benchmark workloads.
+version: 1
+capabilities:
+  - id: core-confidence-nightly-anchor
+    title: Core ambiguous request resolution
+    description: Ambiguous request produces ask or resolution under nightly cadence
+    cadence: nightly
+    critical: true
+    proof_kind: [L]
+    rows:
+      - platform: linux
+        backend: openai-compat
+    cases:
+      - case: core-confidence/ambiguous-request
+        hash: 1154a55d43af203a4791ffd6dd8eab4eb2e03368b0069aaa7689896a540e761c
+
+  - id: core-command-authority
+    title: Core command authority
+    description: Deterministic clear-command execution and state transition
+    cadence: weekly
+    critical: false
+    proof_kind: [L]
+    rows:
+      - platform: linux
+        backend: openai-compat
+    cases:
+      - case: core-confidence/clear-command
+        hash: 4800c1018f0120e1fbf3f8bab11875999b4d03a26be1d60f4de66d8cf55c1590
+
+  - id: core-event-integrity
+    title: Core event integrity and deduplication
+    description: Duplicate event is recorded once and ordering preserved
+    cadence: weekly
+    critical: false
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: core-event-integrity/duplicate-event-recorded-once
+        hash: da39b6b0c0742b4ffff6a7955b28f8d34ebe855252201c45ad547f1d491166b0
+
+  - id: history-synthetic-note
+    title: Synthetic note import and operation
+    description: Imported synthetic notes reach state and subsequent operations
+    cadence: nightly
+    critical: true
+    proof_kind: [L]
+    rows:
+      - platform: linux
+        backend: openai-compat
+    cases:
+      - case: history-import-then-operate/synthetic-note
+        hash: 19b4c3c4b2723fb5c35efa359d408b649201f07a8ff38252f9e5674b5ad3b8fe
+
+  - id: missions-lifecycle-restart
+    title: Missions lifecycle restart mid-attempt
+    description: Mission restart preserves state and continues without duplication
+    cadence: nightly
+    critical: true
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: missions-lifecycle-control/restart-mid-attempt
+        hash: 3405fd80a42540eb9b7775fc85616e891df679e08d0864021153332413ad4900
+
+  - id: gui-web-request-box
+    title: GUI web request box interaction
+    description: Automated web request box accepts query and generates response
+    cadence: nightly
+    critical: true
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: gui-controls/web-request-box
+        hash: 0beffbcdcec6501d17bb57043461c10103355590dc12a84e9ba2ddac7e0bd316
+
+  - id: runtime-outage-recovery
+    title: Runtime outage recovery
+    description: Outage pending then restored recovers without lost work
+    cadence: weekly
+    critical: false
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: runtime-engine-outage/outage-pending-then-restored
+        hash: 72dbe1a8daa56dcc1f3ec98cb92f2f430a58e3b74440e90bae50f46fd2f6ce73
+
+  - id: gui-settings-controls
+    title: GUI Settings controls persistence
+    description: Persisted GUI Settings control operations across reload
+    cadence: weekly
+    critical: false
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: gui-controls/settings-controls
+        hash: d22c81388c0bbb378c9810ce68f2a460b1f9311ab91196a2d54042347d0eb100
+
+  - id: install-upgrade-rollback
+    title: Clean install upgrade and rollback drill
+    description: Install upgrade and rollback rehearsal on linux
+    cadence: weekly
+    critical: false
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: any
+    cases:
+      - case: install-clean/linux-upgrade
+        hash: 9778b69bff04c6e3d9a16aab1752b5872a2e5040691e978e5129c3aac4317615
+
+  - id: connector-calendar-sync
+    title: Calendar connector upstream sync
+    description: Google Calendar connector upstream write block verified
+    cadence: weekly
+    critical: false
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: connector-calendar/gcal-add-block-verified-upstream
+        hash: 3731d91e3561b36f0cf0e5defb515c957eb248956369d8b28665ac055b5ea6e8
+
+  - id: short-task-performance-pack
+    title: Short task performance pack
+    description: Nightly benchmark cases and sustained workload pack (#2061 content)
+    cadence: nightly
+    critical: false
+    proof_kind: [F, L]
+    rows:
+      - platform: linux
+        backend: openai-compat
+    cases: []

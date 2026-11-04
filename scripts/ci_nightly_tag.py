@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 from collections.abc import Callable
@@ -46,7 +47,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from scripts.ci_gate import GitHub
-from scripts.ci_release import TAG_PREFIX, _text, proved, released
+from scripts.ci_release import TAG_PREFIX, _newest_jobs, _text, proved, released
 
 BASE_REF = "refs/heads/main"
 
@@ -85,6 +86,75 @@ def next_tag(newest: tuple[int, int, int] | None) -> str:
     return f"{TAG_PREFIX}{major}.{minor}.{patch + 1}"
 
 
+def check_gui_evidence(needs: dict[str, Any], jobs: list[dict[str, Any]]) -> tuple[bool, str]:
+    """Ensure required GUI/product evidence ran, was not skipped, and did not fail (#2039)."""
+    gui_needs = {name: job for name, job in needs.items() if "gui" in name.lower()}
+    for name, job in sorted(gui_needs.items()):
+        if job.get("result") == "skipped":
+            return False, f"GUI evidence is skipped: {name} was skipped"
+        if job.get("result") != "success":
+            return False, f"the night is red: {name} did not succeed"
+
+    gui_prefixes = ("gui-fake", "gui controls", "gui-report", "gui /")
+    gui_jobs = [
+        job
+        for job in _newest_jobs(jobs)
+        if any(prefix in str(job.get("name")).lower() for prefix in gui_prefixes)
+    ]
+    if not gui_jobs and not gui_needs:
+        return False, "GUI evidence is absent: nightly requires GUI controls evidence"
+    for job in gui_jobs:
+        conclusion = job.get("conclusion")
+        if conclusion == "skipped":
+            return False, f"GUI evidence is skipped: {job.get('name')} was skipped"
+        if conclusion != "success":
+            return False, f"the night is red: {job.get('name')} did not succeed"
+        for step in job.get("steps") or []:
+            step_name = str(step.get("name", "")).lower()
+            step_conclusion = step.get("conclusion")
+            is_evidence = any(
+                k in step_name for k in ("test", "run", "gui", "evidence", "check", "playwright")
+            )
+            if is_evidence and step_conclusion == "skipped":
+                return False, f"GUI evidence is skipped: step {step.get('name')} was skipped"
+            if step_conclusion in ("failure", "cancelled"):
+                return False, f"the night is red: step {step.get('name')} did not succeed"
+    return True, ""
+
+
+def check_scenario_coverage(
+    scenario_receipt: Any, sha: str, *, receipt_required: bool
+) -> tuple[bool, str]:
+    """Ensure the lane's required-coverage receipt is present, SHA-bound and PASS (#2039).
+
+    F17: exactly ``PASS`` verifies; a FAIL/BLOCKED verdict, a missing or null verdict
+    (an older runner, an omitted field) and a missing/unreadable receipt (F25) all
+    refuse. F18: the receipt must name the commit being tagged, or another night's
+    PASS evidence could tag a commit whose own coverage failed.
+    """
+    if not isinstance(scenario_receipt, dict):
+        if receipt_required:
+            return False, "the scenario receipt is missing or unreadable"
+        return True, ""
+    receipt_sha = scenario_receipt.get("candidate_sha")
+    if receipt_sha != sha:
+        return False, (
+            "the scenario receipt is not for this commit: "
+            f"candidate {str(receipt_sha)[:7]}, tagging {sha[:7]}"
+        )
+    cov_verdict = scenario_receipt.get("required_coverage_verdict")
+    if cov_verdict != "PASS":
+        reason = scenario_receipt.get("required_coverage_reason") or cov_verdict or "missing"
+        return False, f"required coverage is {cov_verdict or 'missing'}: {reason}"
+    # F37: a PASS verdict must name the reviewed coverage manifest it was evaluated
+    # against; the receipt step additionally compares the digest with the coverage.yaml
+    # at the tagged SHA before this gate ever sees the receipt.
+    manifest_digest = scenario_receipt.get("coverage_manifest_sha256")
+    if re.fullmatch(r"[0-9a-f]{64}", str(manifest_digest or "")) is None:
+        return False, "required coverage manifest digest is missing or malformed"
+    return True, ""
+
+
 def decide(
     *,
     ref: str,
@@ -93,12 +163,30 @@ def decide(
     jobs: list[dict[str, Any]],
     tags: dict[str, str],
     compare: Callable[[str], str],
+    scenario_receipt: dict[str, Any] | None = None,
+    receipt_required: bool = False,
 ) -> Decision:
     """Whether this nightly run tags ``sha``; ``tags`` maps every ``ppma-v*`` tag to its commit
     and ``compare(tag)`` is the compare API's status of ``tag...sha``."""
     if ref != BASE_REF:
         return Decision(None, f"not main ({ref})")
-    failed = sorted(name for name, job in needs.items() if job.get("result") != "success")
+    gui_ok, gui_reason = check_gui_evidence(needs, jobs)
+    if not gui_ok:
+        return Decision(None, gui_reason)
+    cov_ok, cov_reason = check_scenario_coverage(
+        scenario_receipt, sha, receipt_required=receipt_required
+    )
+    if not cov_ok:
+        return Decision(None, cov_reason)
+    # F27: scenarios-live runs only with the soak (SOAK_NIGHTLY); a 'skipped' lane means
+    # the coverage gate stays off tonight, never a red night -- and a night without the
+    # lane has no soak either, so proved() refuses it as partial regardless.
+    failed = sorted(
+        name
+        for name, job in needs.items()
+        if job.get("result") != "success"
+        and not (name == "scenarios-live" and job.get("result") == "skipped")
+    )
     if failed:
         return Decision(None, f"the night is red: {', '.join(failed)} did not succeed")
     if not proved(jobs):
@@ -208,7 +296,17 @@ class Tagger:
         return f"published {tag} as a prerelease"
 
 
-def run(gh: GitHub, *, ref: str, sha: str, run_id: str, needs: dict[str, Any], dry: bool) -> str:
+def run(
+    gh: GitHub,
+    *,
+    ref: str,
+    sha: str,
+    run_id: str,
+    needs: dict[str, Any],
+    dry: bool,
+    scenario_receipt: dict[str, Any] | None = None,
+    receipt_required: bool = False,
+) -> str:
     """Decide and, unless ``dry``, tag and publish; the line for the log and the run summary."""
     tagger = Tagger(gh)
     jobs = tagger.jobs(run_id) if ref == BASE_REF and needs else []
@@ -220,6 +318,8 @@ def run(gh: GitHub, *, ref: str, sha: str, run_id: str, needs: dict[str, Any], d
         jobs=jobs,
         tags=tags,
         compare=lambda tag: tagger.compare(tag, sha),
+        scenario_receipt=scenario_receipt,
+        receipt_required=receipt_required,
     )
     if decision.tag is None:
         return f"nightly tag: none ({decision.reason})"
@@ -240,8 +340,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ci_nightly_tag", description=__doc__)
     parser.add_argument("--needs", required=True, help="toJSON(needs) of the tag job")
     parser.add_argument("--dry-run", action="store_true", help="read only, tag nothing")
+    parser.add_argument(
+        "--scenario-receipt",
+        type=str,
+        default=None,
+        help="path to scenario execution receipt JSON",
+    )
     args = parser.parse_args(argv)
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
+    # F25: parse inside the job and fail closed. A malformed, unreadable or non-object
+    # receipt must refuse the tag with a reason, not crash with a traceback or pass as
+    # an empty dict.
+    receipt_required = bool(args.scenario_receipt)
+    receipt_data: Any = None
+    if args.scenario_receipt:
+        try:
+            with open(args.scenario_receipt, encoding="utf-8") as f:
+                receipt_data = json.load(f)
+        except (OSError, ValueError) as exc:
+            print(f"::warning::scenario receipt unreadable: {exc}", file=sys.stderr)
     try:
         line = run(
             gh,
@@ -250,6 +367,8 @@ def main(argv: list[str] | None = None) -> int:
             run_id=os.environ["GITHUB_RUN_ID"],
             needs=json.loads(args.needs),
             dry=args.dry_run,
+            scenario_receipt=receipt_data,
+            receipt_required=receipt_required,
         )
     except (ValueError, KeyError, urllib.error.URLError) as exc:
         print(f"::error::nightly tag: {exc}", file=sys.stderr)

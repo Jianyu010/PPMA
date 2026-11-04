@@ -123,6 +123,8 @@ def fake_data() -> tuple[
         ],
         "observed_calls_used": 0,
         "observed_calls_complete": True,
+        "required_coverage_verdict": "PASS",
+        "coverage_manifest_sha256": "d" * 64,
     }
     live_scenario = {
         **scenario,
@@ -307,6 +309,124 @@ class WeeklyProofTests(unittest.TestCase):
                 "stable_release",
             )
         )
+
+    def test_required_coverage_failure_or_blocked_refuses_observed_pass(self) -> None:
+        """F1: Failing or blocked required coverage refuses OBSERVED_PASS."""
+        for verdict in ("FAIL", "BLOCKED"):
+
+            def set_coverage(payload: dict[str, Any], v: str = verdict) -> dict[str, Any]:
+                path = "weekly-scenarios/scenario-execution.json"
+                return {**payload, path: {**payload[path], "required_coverage_verdict": v}}
+
+            gh = MockGH()
+            self.mutate(gh, "weekly", set_coverage)
+            report = self.assess(gh)
+            assert report["state"] == verdict
+            assert f"required coverage not verified (weekly: {verdict})" in report["reason"]
+
+    def test_required_coverage_refused_on_either_lane(self) -> None:
+        """F16/F17: the manifest spans lanes; a FAIL on the fake lane refuses too."""
+        for job, path in (
+            ("weekly", "weekly-scenarios/scenario-execution.json"),
+            ("weekly_fake", "weekly-fake/scenario-execution.json"),
+        ):
+            for verdict in ("FAIL", "BLOCKED"):
+
+                def set_coverage(
+                    payload: dict[str, Any], p: str = path, v: str = verdict
+                ) -> dict[str, Any]:
+                    return {**payload, p: {**payload[p], "required_coverage_verdict": v}}
+
+                gh = MockGH()
+                self.mutate(gh, job, set_coverage)
+                report = self.assess(gh)
+                assert report["state"] == verdict, (job, verdict, report["reason"])
+                assert f"required coverage not verified ({job}: {verdict})" in report["reason"]
+                # F35: a refused lane never carries the full-cadence contract.
+                assert report["full_cadence_contract"] == "NOT_AUTHORIZED"
+
+    def test_full_cadence_contract_requires_both_lanes_even_with_other_proofs(self) -> None:
+        """F35: live recovery/performance PASS on one SHA is not full without the fake lane."""
+
+        def complete_live(payload: dict[str, Any]) -> dict[str, Any]:
+            path = "weekly-scenarios/scenario-execution.json"
+            return {
+                **payload,
+                path: {
+                    **payload[path],
+                    "recovery_verdict": "PASS",
+                    "performance_verdict": "PASS",
+                    "recovery_sha": B,
+                    "performance_sha": B,
+                },
+            }
+
+        for verdict in ("FAIL", "BLOCKED"):
+
+            def fail_fake(payload: dict[str, Any], v: str = verdict) -> dict[str, Any]:
+                path = "weekly-fake/scenario-execution.json"
+                return {**payload, path: {**payload[path], "required_coverage_verdict": v}}
+
+            gh = MockGH()
+            self.mutate(gh, "weekly", complete_live)
+            self.mutate(gh, "weekly_fake", fail_fake)
+            report = self.assess(gh)
+            assert report["state"] == verdict
+            assert report["full_cadence_contract"] == "NOT_AUTHORIZED"
+
+        # Both lanes green with the same-SHA recovery/performance proofs: still not a
+        # release authorization, but the contract is reported complete.
+        gh = MockGH()
+        self.mutate(gh, "weekly", complete_live)
+        report = self.assess(gh)
+        assert report["state"] == "OBSERVED_PASS", report
+        assert report["full_cadence_contract"] == "PASS"
+
+    def test_missing_required_coverage_evidence_refuses_observed_pass(self) -> None:
+        """F17: an absent or null verdict is missing evidence, never OBSERVED_PASS."""
+        for missing in (None,):
+            for job, path in (
+                ("weekly", "weekly-scenarios/scenario-execution.json"),
+                ("weekly_fake", "weekly-fake/scenario-execution.json"),
+            ):
+
+                def drop(
+                    payload: dict[str, Any], p: str = path, m: Any = missing
+                ) -> dict[str, Any]:
+                    item = {**payload[p]}
+                    item["required_coverage_verdict"] = m
+                    return {**payload, p: item}
+
+                gh = MockGH()
+                self.mutate(gh, job, drop)
+                report = self.assess(gh)
+                assert report["state"] == "BLOCKED"
+                assert f"required coverage not verified ({job}: missing)" in report["reason"]
+                # F28: a non-PASS names no counted-case verdict, so the weekly-proof
+                # fallback keeps this receipt and its reason.
+                assert report["weekly_verdict"] is None
+
+    def test_recovery_and_performance_on_different_commits_blocks_full_contract(self) -> None:
+        """F3: full_cadence_contract requires recovery and performance on the same commit."""
+
+        def set_split_shas(payload: dict[str, Any]) -> dict[str, Any]:
+            path = "weekly-scenarios/scenario-execution.json"
+            return {
+                **payload,
+                path: {
+                    **payload[path],
+                    "recovery_sha": A,
+                    "performance_sha": B,
+                    "required_coverage_verdict": "PASS",
+                    "recovery_verdict": "PASS",
+                    "performance_verdict": "PASS",
+                },
+            }
+
+        gh = MockGH()
+        self.mutate(gh, "weekly", set_split_shas)
+        report = self.assess(gh)
+        assert report["full_cadence_contract"] == "NOT_AUTHORIZED"
 
     def test_red_weekly_or_skipped_fake_cannot_count_as_complete(self) -> None:
         for state in ("failure", "cancelled", "skipped"):
@@ -887,6 +1007,31 @@ class WeeklyReceiptTests(unittest.TestCase):
         # Valid negative verdicts exit zero; unexpected exceptions remain red.
         fallback = next(step for step in steps if step.get("id") == "fallback")
         assert fallback["env"]["VERIFY_OUTCOME"] == "${{ steps.verify.outcome }}"
+
+    def test_a_coverage_refusal_survives_the_fallback(self) -> None:
+        """F28: a coverage-gate FAIL/BLOCKED keeps its reason and separated verdicts."""
+        gh = MockGH()
+        verified = inspect(gh, gh.download, repo=REPO, run_id=RUN_ID, attempt=ATTEMPT, sha=A)
+        assert verified["state"] == "OBSERVED_PASS"
+        for verdict in ("FAIL", "BLOCKED"):
+            with self.subTest(verdict=verdict):
+                report = {
+                    **verified,
+                    "state": verdict,
+                    "reason": f"required coverage not verified (weekly: {verdict})",
+                    "required_coverage_verdict": verdict,
+                    # F28: inspect clears the counted-case verdict on a non-PASS, so the
+                    # fallback keeps this receipt instead of rewriting it.
+                    "weekly_verdict": None,
+                    "weekly_backend": None,
+                    "weekly_version": None,
+                    "weekly_model": None,
+                }
+                kept = self.fallback(json.dumps(report), outcome="success")
+                assert kept == report
+                assert kept["reason"] == f"required coverage not verified (weekly: {verdict})"
+                assert kept["required_coverage_verdict"] == verdict
+                assert kept["full_cadence_contract"] == "NOT_AUTHORIZED"
 
     def test_verifier_exit_code_distinguishes_negative_verdict_from_crash(self) -> None:
         """A completed FAIL/BLOCKED observation is green; an exception is red."""

@@ -14,7 +14,12 @@ from typing import Any
 from tests.scenarios.distill import distill, write_draft
 from tests.scenarios.manual import load_manual_cases
 from tests.scenarios.runner import run
-from tests.scenarios.schema import ValidationProblem, load_impact, load_reservoir
+from tests.scenarios.schema import (
+    ValidationProblem,
+    load_coverage,
+    load_impact,
+    load_reservoir,
+)
 
 
 def _install_cancel_handlers() -> Callable[[], bool]:
@@ -64,6 +69,11 @@ def main(argv: list[str] | None = None) -> int:
         "--verify-runner",
         action="store_true",
         help="refuse to run unless the session probe confirms --platform (#1286)",
+    )
+    parser.add_argument(
+        "--require-active",
+        action="store_true",
+        help="require all coverage cases to be active without probation (#2039)",
     )
     parser.add_argument(
         "--impact",
@@ -184,6 +194,13 @@ def main(argv: list[str] | None = None) -> int:
         except ValidationProblem as exc:
             print(f"scenario impact: {exc}", file=sys.stderr)
             return 1
+        try:
+            coverage, cov_digest = load_coverage(
+                args.root.resolve(), entries, require_active=args.require_active
+            )
+        except ValidationProblem as exc:
+            print(f"scenario coverage: {exc}", file=sys.stderr)
+            return 1
         count = sum(len(cases) for _, cases in entries)
         print(
             f"scenario reservoir: {len(entries)} scenarios, {count} cases and "
@@ -192,6 +209,10 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"scenario impact: {len(impact.entries)} entries cover every scenario "
             f"(sha256 {digest[:16]})"
+        )
+        print(
+            f"scenario coverage: {len(coverage.capabilities)} required capabilities valid "
+            f"(sha256 {cov_digest[:16]})"
         )
     else:
         print("# PPMA regression reservoir (generated from main's scenario tree)\n")

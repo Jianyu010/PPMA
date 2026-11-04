@@ -9,6 +9,10 @@ from __future__ import annotations
 import io
 import json
 import re
+import subprocess
+import sys
+import tempfile
+import textwrap
 import urllib.error
 from email.message import Message
 from pathlib import Path
@@ -28,15 +32,19 @@ GREEN = {
     "check": {"result": "success"},
     "soak": {"result": "success"},
     "live": {"result": "success"},
+    "gui-fake": {"result": "success"},
 }
+GUI_STEP = {"name": "GUI controls browser report", "conclusion": "success"}
 FULL: list[dict[str, Any]] = [
     {"name": "check / check", "conclusion": "success", "steps": []},
     {"name": "soak", "steps": [{"name": "Soak night (make soak)", "conclusion": "success"}]},
     {"name": "live", "steps": [{"name": "Live tests (make live)", "conclusion": "success"}]},
+    {"name": "gui-fake", "conclusion": "success", "steps": [GUI_STEP]},
 ]
 OFF: list[dict[str, Any]] = [
     {"name": "soak", "steps": [{"name": "The soak is off", "conclusion": "success"}]},
     {"name": "live", "steps": [{"name": "The live tests are off", "conclusion": "success"}]},
+    {"name": "gui-fake", "conclusion": "success", "steps": [GUI_STEP]},
 ]
 
 
@@ -88,6 +96,175 @@ def test_a_partial_night_tags_nothing() -> None:
     found = _decide(jobs=OFF)
     assert found.tag is None
     assert "partial" in found.reason
+
+
+def test_absent_gui_evidence_refuses_tag() -> None:
+    no_gui_needs = {
+        "check": {"result": "success"},
+        "soak": {"result": "success"},
+        "live": {"result": "success"},
+    }
+    no_gui_jobs = [j for j in FULL if j["name"] != "gui-fake"]
+    decision = _decide(needs=no_gui_needs, jobs=no_gui_jobs)
+    assert decision.tag is None
+    assert "absent" in decision.reason
+
+
+def test_skipped_gui_evidence_refuses_tag() -> None:
+    skipped_needs = {**GREEN, "gui-fake": {"result": "skipped"}}
+    decision = _decide(needs=skipped_needs)
+    assert decision.tag is None
+    assert "skipped" in decision.reason
+
+    skipped_jobs = [j for j in FULL if j["name"] != "gui-fake"] + [
+        {"name": "gui-fake", "conclusion": "skipped", "steps": []}
+    ]
+    decision_jobs = _decide(jobs=skipped_jobs)
+    assert decision_jobs.tag is None
+    assert "skipped" in decision_jobs.reason
+
+
+def test_red_gui_evidence_refuses_tag() -> None:
+    red_needs = {**GREEN, "gui-fake": {"result": "failure"}}
+    decision = _decide(needs=red_needs)
+    assert decision.tag is None
+    assert "gui-fake did not succeed" in decision.reason or "red" in decision.reason
+
+    red_jobs = [j for j in FULL if j["name"] != "gui-fake"] + [
+        {"name": "gui-fake", "conclusion": "failure", "steps": []}
+    ]
+    decision_jobs = _decide(jobs=red_jobs)
+    assert decision_jobs.tag is None
+    assert "did not succeed" in decision_jobs.reason or "red" in decision_jobs.reason
+
+
+def test_gui_conditional_step_skipped_does_not_block_tag() -> None:
+    """F12: conditional non-evidence step skipped on green run must not block tag."""
+    jobs = [j for j in FULL if j["name"] != "gui-fake"] + [
+        {
+            "name": "gui-fake",
+            "conclusion": "success",
+            "steps": [
+                GUI_STEP,
+                {"name": "Upload failure artifact", "conclusion": "skipped"},
+            ],
+        }
+    ]
+    decision = _decide(jobs=jobs)
+    assert decision.tag == "ppma-v0.1.1"
+
+
+def test_gui_job_unsuccessful_conclusion_refuses_tag() -> None:
+    """F6: GUI job that is queued, running, or neutral must not pass."""
+    for conc in (None, "neutral"):
+        jobs = [j for j in FULL if j["name"] != "gui-fake"] + [
+            {"name": "gui-fake", "conclusion": conc, "steps": [GUI_STEP]}
+        ]
+        decision = _decide(jobs=jobs)
+        assert decision.tag is None
+        assert "not succeed" in decision.reason or "red" in decision.reason
+
+
+def test_scenario_receipt_blocked_or_failed_coverage_refuses_tag() -> None:
+    """F8/F17/F18: a SHA-bound PASS receipt is required when the lane ran."""
+    for verdict in ("FAIL", "BLOCKED", None):
+        receipt: dict[str, Any] | None = {
+            "candidate_sha": SHA,
+            "required_coverage_verdict": verdict,
+        }
+        decision = decide(
+            ref=MAIN,
+            sha=SHA,
+            needs=GREEN,
+            jobs=FULL,
+            tags={"ppma-v0.1.0": "s" * 40},
+            compare=lambda _: "ahead",
+            scenario_receipt=receipt,
+            receipt_required=True,
+        )
+        assert decision.tag is None
+        assert "required coverage" in decision.reason
+
+    # A PASS receipt for this commit tags.
+    decision_pass = decide(
+        ref=MAIN,
+        sha=SHA,
+        needs=GREEN,
+        jobs=FULL,
+        tags={"ppma-v0.1.0": "s" * 40},
+        compare=lambda _: "ahead",
+        scenario_receipt={
+            "candidate_sha": SHA,
+            "required_coverage_verdict": "PASS",
+            "coverage_manifest_sha256": "d" * 64,
+        },
+        receipt_required=True,
+    )
+    assert decision_pass.tag == "ppma-v0.1.1"
+
+    # F37: a PASS without the reviewed manifest's digest (or a malformed one) refuses.
+    for digest in (None, "not-a-digest", "D" * 64):
+        decision_digest = decide(
+            ref=MAIN,
+            sha=SHA,
+            needs=GREEN,
+            jobs=FULL,
+            tags={"ppma-v0.1.0": "s" * 40},
+            compare=lambda _: "ahead",
+            scenario_receipt={
+                "candidate_sha": SHA,
+                "required_coverage_verdict": "PASS",
+                "coverage_manifest_sha256": digest,
+            },
+            receipt_required=True,
+        )
+        assert decision_digest.tag is None
+        assert "manifest digest" in decision_digest.reason
+
+    # F18: a PASS receipt naming another commit is not evidence for this one.
+    decision_other = decide(
+        ref=MAIN,
+        sha=SHA,
+        needs=GREEN,
+        jobs=FULL,
+        tags={"ppma-v0.1.0": "s" * 40},
+        compare=lambda _: "ahead",
+        scenario_receipt={"candidate_sha": "b" * 40, "required_coverage_verdict": "PASS"},
+        receipt_required=True,
+    )
+    assert decision_other.tag is None
+    assert "not for this commit" in decision_other.reason
+
+
+def test_scenario_receipt_absent_or_malformed_refuses_when_required() -> None:
+    """F17/F25: a required-but-missing or non-object receipt fails closed, never passes."""
+    malformed: tuple[Any, ...] = (None, [], "not-a-dict", {})
+    for receipt in malformed:
+        decision = decide(
+            ref=MAIN,
+            sha=SHA,
+            needs=GREEN,
+            jobs=FULL,
+            tags={"ppma-v0.1.0": "s" * 40},
+            compare=lambda _: "ahead",
+            scenario_receipt=receipt,
+            receipt_required=True,
+        )
+        assert decision.tag is None
+
+    # Without --scenario-receipt the gate stays off (a night whose scenario lane did
+    # not run has no receipt to judge).
+    decision_off = decide(
+        ref=MAIN,
+        sha=SHA,
+        needs=GREEN,
+        jobs=FULL,
+        tags={"ppma-v0.1.0": "s" * 40},
+        compare=lambda _: "ahead",
+        scenario_receipt=None,
+        receipt_required=False,
+    )
+    assert decision_off.tag == "ppma-v0.1.1"
 
 
 def test_a_commit_already_tagged_is_left_alone() -> None:
@@ -306,7 +483,14 @@ WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "nigh
 def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     tag = jobs["tag"]
-    assert tag["needs"] == ["check", "soak", "live", "missions-fake", "preflight"]
+    assert tag["needs"] == [
+        "check",
+        "soak",
+        "live",
+        "missions-fake",
+        "preflight",
+        "scenarios-live",
+    ]
     assert jobs["missions-fake"]["env"]["PPMA_MISSIONS"] == "on"
     assert "github.ref == 'refs/heads/main'" in tag["if"]
     assert tag["runs-on"] == ["self-hosted", "ppma-gate"]
@@ -316,7 +500,74 @@ def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     fetch = tag["steps"][0]["run"]
     listed = set(re.search(r"for f in ([^;]+);", fetch).group(1).replace("\\", " ").split())  # type: ignore[union-attr]
     assert {f"{name}.py" for name in script_closure("ci_nightly_tag")} <= listed
-    assert "scripts.ci_nightly_tag" in tag["steps"][1]["run"]
+    # #2039 F8/F27: the tag job resolves the scenarios receipt across attempts and
+    # fails closed when the lane ran but produced no artifact (F33: the lane's own
+    # 'ran' output, since the job reports success even when LIVE_ON is false).
+    receipt = tag["steps"][1]["run"]
+    assert "actions/runs/$GITHUB_RUN_ID/artifacts" in receipt
+    assert "scenarios-" in receipt
+    assert "artifacts.json" in receipt  # F32: the listing goes to a file, never a pipe
+    assert 'get("outputs",{}).get("ran")' in receipt
+    assert "refusing to tag without coverage evidence" in receipt
+    # F37: a PASS receipt's manifest digest must equal coverage.yaml at the tagged SHA.
+    assert "coverage_manifest_sha256" in receipt
+    assert "contents/tests/scenarios/coverage.yaml?ref=$GITHUB_SHA" in receipt
+    assert "--scenario-receipt" in tag["steps"][2]["run"]
+    assert "scripts.ci_nightly_tag" in tag["steps"][2]["run"]
+    # F33: the lane job exposes whether it actually executed tonight.
+    assert jobs["scenarios-live"]["outputs"] == {"ran": "${{ steps.lane-state.outputs.ran }}"}
+    lane_steps = jobs["scenarios-live"]["steps"]
+    record = next(step for step in lane_steps if step.get("id") == "lane-state")
+    assert record["if"] == "${{ always() }}"
+    assert 'echo "ran=$LIVE_ON"' in record["run"]
+
+
+def test_a_skipped_scenarios_live_lane_is_not_a_red_night() -> None:
+    """F27: the lane runs only with the soak; 'skipped' means the gate stays off."""
+    needs = {**GREEN, "scenarios-live": {"result": "skipped"}}
+    assert _decide(needs=needs).tag == "ppma-v0.1.1"
+
+    red = {**GREEN, "scenarios-live": {"result": "failure"}}
+    decision = _decide(needs=red)
+    assert decision.tag is None
+    assert "scenarios-live" in decision.reason
+
+
+def test_the_receipt_step_artifact_picker_runs_against_a_listing_file() -> None:
+    """F32: execute the step's embedded picker for real (a pipe+heredoc silently broke it)."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    receipt = workflow["tag"]["steps"][1]["run"]
+    # The first embedded block is the artifact picker; it must read a listing file,
+    # never piped stdin (which the heredoc already consumed as its own program).
+    assert 'python3 -I - "$prefix" "$RUNNER_TEMP/scenario-receipt/artifacts.json"' in receipt
+    script = textwrap.dedent(receipt.split("<<'PY'\n", 1)[1].split("\nPY", 1)[0])
+    assert "sys.argv[2]" in script
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp = Path(tmp_dir)
+
+        def pick(entries: list[tuple[str, int]]) -> str:
+            listing = tmp / f"listing-{abs(hash(tuple(entries))) % 9973}.json"
+            listing.write_text(
+                json.dumps({"artifacts": [{"name": name, "id": num} for name, num in entries]}),
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [sys.executable, "-I", "-", "scenarios-7-", str(listing)],
+                input=script,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return result.stdout.strip()
+
+        # The newest attempt of THIS run wins; another run's never satisfies it.
+        entries = [("scenarios-7-1", 101), ("scenarios-7-3", 303), ("scenarios-8-1", 801)]
+        assert pick(entries) == "303"
+        assert pick([("scenarios-7-2", 202)]) == "202"
+        # A tag-only re-run (attempt bumped, #1316) still finds attempt 1's receipt.
+        assert pick([("scenarios-7-1", 101)]) == "101"
+        assert pick([("other-9-1", 901), ("scenarios-77-1", 771)]) == ""
 
 
 def test_the_closure_reads_every_name_of_a_multi_name_import() -> None:

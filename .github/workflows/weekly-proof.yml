@@ -91,6 +91,9 @@ jobs:
               "weekly_backend", "weekly_version", "weekly_model",
               "weekly_checkpoint", "latest_weekly_pass",
               "biweekly_candidate", "stable_release",
+              "coverage_manifest_sha256", "required_coverage_verdict",
+              "recovery_verdict", "performance_verdict", "legacy_rollout_state",
+              "full_cadence_contract",
           }
 
           def trustworthy_shape(proof):
@@ -126,6 +129,7 @@ jobs:
                           "biweekly_candidate", "stable_release",
                       )
                   )
+                  or proof["full_cadence_contract"] not in ("PASS", "NOT_AUTHORIZED", "BLOCKED")
               ):
                   return False
               if proof["proven_nightly_sha"] is not None and (
@@ -246,6 +250,12 @@ jobs:
                   "latest_weekly_pass": "NOT_AUTHORIZED",
                   "biweekly_candidate": "NOT_AUTHORIZED",
                   "stable_release": "NOT_AUTHORIZED",
+                  "coverage_manifest_sha256": None,
+                  "required_coverage_verdict": None,
+                  "recovery_verdict": None,
+                  "performance_verdict": None,
+                  "legacy_rollout_state": None,
+                  "full_cadence_contract": "NOT_AUTHORIZED",
               }
               target.parent.mkdir(parents=True, exist_ok=True)
               # If replacement fails, never upload the invalid original.

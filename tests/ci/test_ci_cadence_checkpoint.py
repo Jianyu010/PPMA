@@ -165,6 +165,8 @@ class FakeGH:
             ],
             "observed_calls_used": 0,
             "observed_calls_complete": True,
+            "required_coverage_verdict": "PASS",
+            "coverage_manifest_sha256": "d" * 64,
         }
         live = {
             **fake,
@@ -408,6 +410,27 @@ class WeeklyCheckpointTests(unittest.TestCase):
         assert self.gh.posts == []
         assert self.gh.tags == {NAME: A}
 
+    def test_a_refused_tag_never_carries_the_full_cadence_contract(self) -> None:
+        """F40 (writer path): a competing ref refuses the tag; the contract resets too."""
+
+        def complete_live(payload: dict[str, Any]) -> None:
+            payload["weekly-scenarios/scenario-execution.json"].update(
+                {
+                    "recovery_verdict": "PASS",
+                    "performance_verdict": "PASS",
+                    "recovery_sha": B,
+                    "performance_sha": B,
+                }
+            )
+
+        self.gh.replace("weekly", complete_live)
+        self.gh.tags[NAME] = A
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "BLOCKED"
+        assert "another SHA" in result["checkpoint"]["reason"]
+        assert result["full_cadence_contract"] == "NOT_AUTHORIZED"
+        assert self.gh.posts == []
+
     def test_lost_create_response_is_resolved_by_a_reread_not_a_retry(self) -> None:
         self.gh.post_fault = "lost-response"
         result = self.assess()
@@ -542,6 +565,31 @@ class WeeklyCheckpointTests(unittest.TestCase):
 
         assert digest(1) != digest(2)
 
+    def test_manifest_digest_binds_coverage_manifest_sha256(self) -> None:
+        def digest(cov_hash: str | None) -> str:
+            return _manifest(
+                source_run_id=RUN_ID,
+                source_attempt=ATTEMPT,
+                source_sha=A,
+                candidate=B,
+                nightly_run_id=NIGHTLY_RUN_ID,
+                nightly_attempt=NIGHTLY_ATTEMPT,
+                artifacts={"weekly": "0" * 64},
+                coverage_manifest_sha256=cov_hash,
+            )
+
+        assert digest(None) != digest("c" * 64)
+        assert digest("c" * 64) != digest("d" * 64)
+
+    def test_advance_propagates_separated_coverage_states(self) -> None:
+        result = self.assess()
+        assert "coverage_manifest_sha256" in result
+        assert "required_coverage_verdict" in result
+        assert "recovery_verdict" in result
+        assert "performance_verdict" in result
+        assert "legacy_rollout_state" in result
+        assert "full_cadence_contract" in result
+
     def test_nightly_must_still_be_green_for_the_candidate(self) -> None:
         for field, value in (("conclusion", "failure"), ("head_sha", A), ("head_branch", "dev")):
             with self.subTest(field=field):
@@ -549,6 +597,27 @@ class WeeklyCheckpointTests(unittest.TestCase):
                 self.gh.nightly[field] = value
                 assert self.assess()["checkpoint"]["state"] != "PASS"
                 assert self.gh.posts == []
+
+    def test_a_blocked_checkpoint_never_carries_the_full_cadence_contract(self) -> None:
+        """F40: the contract copied from an OBSERVED_PASS proof dies with any refusal."""
+
+        def complete_live(payload: dict[str, Any]) -> None:
+            path = "weekly-scenarios/scenario-execution.json"
+            payload[path].update(
+                {
+                    "recovery_verdict": "PASS",
+                    "performance_verdict": "PASS",
+                    "recovery_sha": B,
+                    "performance_sha": B,
+                }
+            )
+
+        self.gh.replace("weekly", complete_live)
+        self.gh.nightly["conclusion"] = "failure"
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "BLOCKED"
+        assert result["full_cadence_contract"] == "NOT_AUTHORIZED"
+        assert self.gh.posts == []
 
     def test_superseded_attempt_before_the_write_never_writes(self) -> None:
         # Reads of the source run: advance 1, proof 2, proof refresh 3, advance final 4.
@@ -604,6 +673,76 @@ class WeeklyCheckpointTests(unittest.TestCase):
                 result = advance(gh, forbidden, **options)
                 assert result["checkpoint"]["state"] == "BLOCKED"
                 assert result["created"] is False
+                # F29: a receipt that never reached inspect still carries a rollout state
+                # the weekly-checkpoint.yml fallback accepts.
+                assert result["legacy_rollout_state"] == "NOT_PERMITTED"
+
+    def test_failing_or_blocked_required_coverage_blocks_checkpoint(self) -> None:
+        """F1: Failing or blocked required coverage refuses checkpoint creation."""
+        for verdict in ("FAIL", "BLOCKED"):
+            with self.subTest(verdict=verdict):
+
+                def set_cov(payload: dict[str, Any], v: str = verdict) -> None:
+                    for val in payload.values():
+                        if isinstance(val, dict):
+                            val["required_coverage_verdict"] = v
+
+                self.setUp()
+                self.gh.replace("weekly", set_cov)
+                result = self.assess()
+                assert result["checkpoint"]["state"] == "BLOCKED"
+                assert "required coverage not verified" in result["checkpoint"]["reason"]
+                assert self.gh.posts == []
+
+    def test_missing_required_coverage_evidence_blocks_checkpoint(self) -> None:
+        """F17: no required-coverage evidence at all is a fail-closed BLOCKED."""
+
+        def drop_cov(payload: dict[str, Any]) -> None:
+            for val in payload.values():
+                if isinstance(val, dict):
+                    val["required_coverage_verdict"] = None
+
+        for job in ("weekly", "weekly_fake"):
+            with self.subTest(job=job):
+                self.setUp()
+                self.gh.replace(job, drop_cov)
+                result = self.assess()
+                assert result["checkpoint"]["state"] == "BLOCKED"
+                assert "required coverage not verified" in result["checkpoint"]["reason"]
+                assert self.gh.posts == []
+
+    def test_a_pass_without_the_manifest_digest_blocks_checkpoint(self) -> None:
+        """F37: a PASS verdict must name the reviewed coverage manifest it was judged on."""
+
+        def drop_digest(payload: dict[str, Any]) -> None:
+            for val in payload.values():
+                if isinstance(val, dict):
+                    val["coverage_manifest_sha256"] = None
+
+        self.gh.replace("weekly", drop_digest)
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "BLOCKED"
+        assert "coverage manifest digest" in result["checkpoint"]["reason"]
+        assert self.gh.posts == []
+
+    def test_a_skipped_receipt_keeps_its_shape_through_the_fallback(self) -> None:
+        """F20: a real biweekly SKIPPED receipt must survive the workflow fallback as SKIPPED."""
+        from tests.ci.test_ci_cadence_observer_fallback import fallback
+
+        self.gh.run["created_at"] = "2026-11-03T15:00:00Z"
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "SKIPPED"
+        kept = fallback(
+            "weekly-checkpoint.yml",
+            result,
+            outcome="success",
+            run_id=RUN_ID,
+            attempt=ATTEMPT,
+            sha=A,
+        )
+        assert kept == result
+        assert kept["checkpoint"]["state"] == "SKIPPED"
+        assert kept["checkpoint"]["reason"] == NO_WEEKLY_CHECKPOINT
 
     def test_source_without_a_utc_creation_day_is_blocked(self) -> None:
         for value in (None, "2026-10-27T23:00:00+08:00", "yesterday", "2026-10-27"):
@@ -742,6 +881,12 @@ class CheckpointFallbackTests(unittest.TestCase):
             "rows_blocked": [],
             "rows_not_configured": ["macos", "windows"],
             "rows_not_proven": [],
+            "coverage_manifest_sha256": "4" * 64,
+            "required_coverage_verdict": "PASS",
+            "recovery_verdict": "BLOCKED",
+            "performance_verdict": "NO_BASELINE",
+            "legacy_rollout_state": "REPORT_ONLY",
+            "full_cadence_contract": "NOT_AUTHORIZED",
         }
 
     def test_a_failed_script_still_uploads_a_blocked_receipt(self) -> None:
@@ -787,7 +932,19 @@ class CheckpointFallbackTests(unittest.TestCase):
             "rows_blocked": [],
             "rows_not_configured": [],
             "rows_not_proven": [],
+            "coverage_manifest_sha256": None,
+            "required_coverage_verdict": None,
+            "recovery_verdict": None,
+            "performance_verdict": None,
+            "legacy_rollout_state": "NOT_PERMITTED",
+            "full_cadence_contract": "NOT_AUTHORIZED",
         }
+
+    def test_real_advance_result_survives_fallback(self) -> None:
+        """F7: real advance() result with separated coverage states survives fallback."""
+        passing = self.passing()
+        fallback_result = self.fallback(passing, outcome="success")
+        assert fallback_result == passing
 
     def test_a_release_week_skip_survives_only_without_a_tag(self) -> None:
         skipping = self.skipping()

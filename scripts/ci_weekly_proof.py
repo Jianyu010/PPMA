@@ -265,6 +265,12 @@ def inspect(
         "latest_weekly_pass": "NOT_AUTHORIZED",
         "biweekly_candidate": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
+        "coverage_manifest_sha256": None,
+        "required_coverage_verdict": None,
+        "recovery_verdict": None,
+        "performance_verdict": None,
+        "legacy_rollout_state": None,
+        "full_cadence_contract": "NOT_AUTHORIZED",
     }
 
     def block(reason: str, *, state: str = "BLOCKED") -> dict[str, Any]:
@@ -275,6 +281,12 @@ def inspect(
             result["weekly_backend"] = None
             result["weekly_version"] = None
             result["weekly_model"] = None
+            # F28: weekly-proof.yml's fallback accepts a non-PASS receipt only with no
+            # counted-case verdict (a verdict belongs to an observed PASS alone); without
+            # this the fallback would rewrite a coverage refusal and lose its reason.
+            result["weekly_verdict"] = None
+            # F35: a refused proof never carries the full-cadence contract.
+            result["full_cadence_contract"] = "NOT_AUTHORIZED"
         return result
 
     if (
@@ -306,6 +318,11 @@ def inspect(
         verdict_steps: dict[str, str] = {}
         verdict_attempts = 0
         verdict_counted = 0
+        weekly_scenario: Mapping[str, Any] = {}
+        # F16/F17: the manifest spans lanes (live rows and fake rows), so the Weekly
+        # gate requires a PASS receipt from every scenario lane; a lane receipt with the
+        # field absent or null is missing evidence, never a pass.
+        fake_coverage_verdict: Any = None
         for job_name, required_steps in JOBS.items():
             matches = [j for j in jobs if isinstance(j, Mapping) and j.get("name") == job_name]
             if len(matches) != 1:
@@ -411,6 +428,8 @@ def inspect(
                     else "weekly-fake/scenario-execution.json"
                 )
                 scenario = _zip_json(blob, scenario_path)
+                if job_name == "weekly_fake":
+                    fake_coverage_verdict = scenario.get("required_coverage_verdict")
                 repeats = scenario.get("repeats_per_case")
                 if (
                     scenario.get("candidate_sha") != nightly_sha
@@ -496,6 +515,7 @@ def inspect(
                         + _name_failures([item for item in verdicts if item["hard_failures"]])
                     )
                 if job_name == "weekly":
+                    weekly_scenario = scenario
                     result["pass_rate"] = rate
                     result["pass_rate_warning"] = warning
                     # Every case's repeats are validated, so these are the lane's own counts.
@@ -503,6 +523,11 @@ def inspect(
                     verdict_counted = sum(item["attempts"] for item in counted)
                     result["environment_digest"] = scenario.get("environment_digest")
                     result["environment_drift"] = scenario.get("environment_drift", False)
+                    result["coverage_manifest_sha256"] = scenario.get("coverage_manifest_sha256")
+                    result["required_coverage_verdict"] = scenario.get("required_coverage_verdict")
+                    result["recovery_verdict"] = scenario.get("recovery_verdict")
+                    result["performance_verdict"] = scenario.get("performance_verdict")
+                    result["legacy_rollout_state"] = scenario.get("legacy_rollout_state")
                     # #2100: what the checkpoint froze, for the manifest the observer publishes.
                     # The backend comes from the authenticated scenario receipt; the version and
                     # the model name travel in the lane's own receipt in the same artifact.
@@ -548,6 +573,38 @@ def inspect(
             "attempts": verdict_attempts,
             "counted_attempts": verdict_counted,
         }
+        evidence_sha = nightly_sha or sha
+        recovery_sha = weekly_scenario.get("recovery_sha")
+        performance_sha = weekly_scenario.get("performance_sha")
+        sha_valid = bool(
+            evidence_sha and recovery_sha == evidence_sha and performance_sha == evidence_sha
+        )
+        # F17: every scenario lane's required-coverage verdict must be exactly PASS. A
+        # FAIL or BLOCKED refuses with that state; a missing or null verdict (an older
+        # runner, an omitted field) is missing evidence and fails closed as BLOCKED.
+        for lane_name, lane_verdict in (
+            ("weekly", result.get("required_coverage_verdict")),
+            ("weekly_fake", fake_coverage_verdict),
+        ):
+            if lane_verdict != "PASS":
+                return block(
+                    f"required coverage not verified ({lane_name}: {lane_verdict or 'missing'})",
+                    state=lane_verdict if lane_verdict in ("FAIL", "BLOCKED") else "BLOCKED",
+                )
+        # F35/F37: the full-cadence contract is computed only after every lane verified,
+        # and a PASS must name the reviewed coverage manifest it was evaluated against.
+        if not re.fullmatch(r"[0-9a-f]{64}", str(result.get("coverage_manifest_sha256") or "")):
+            return block("required coverage manifest digest missing or malformed")
+        if (
+            sha_valid
+            and result["required_coverage_verdict"] == "PASS"
+            and fake_coverage_verdict == "PASS"
+            and result["recovery_verdict"] == "PASS"
+            and result["performance_verdict"] == "PASS"
+        ):
+            result["full_cadence_contract"] = "PASS"
+        else:
+            result["full_cadence_contract"] = "NOT_AUTHORIZED"
         return block(
             "all source artifacts and required steps verified; "
             "Weekly full-suite release authorization not yet established",

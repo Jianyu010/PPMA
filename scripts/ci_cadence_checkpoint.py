@@ -81,6 +81,7 @@ def _manifest(
     nightly_run_id: int,
     nightly_attempt: int,
     artifacts: Mapping[str, Any],
+    coverage_manifest_sha256: str | None = None,
 ) -> str:
     """One canonical digest binding the tag to the exact evidence that was verified."""
     payload = {
@@ -90,6 +91,7 @@ def _manifest(
             "nightly_run_id": nightly_run_id,
             "sha": candidate,
         },
+        "coverage_manifest_sha256": coverage_manifest_sha256,
         "source": {"attempt": source_attempt, "run_id": source_run_id, "sha": source_sha},
     }
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
@@ -246,6 +248,15 @@ def advance(
         "created": False,
         "biweekly_candidate": "NOT_AUTHORIZED",
         "stable_release": "NOT_AUTHORIZED",
+        "coverage_manifest_sha256": None,
+        "required_coverage_verdict": None,
+        "recovery_verdict": None,
+        "performance_verdict": None,
+        # F20: a SKIPPED or early-FAIL receipt never reaches inspect(), yet must keep a
+        # rollout state the weekly-checkpoint.yml fallback shape accepts, or the fallback
+        # would rewrite a legitimate SKIPPED as its generic BLOCKED template.
+        "legacy_rollout_state": "NOT_PERMITTED",
+        "full_cadence_contract": "NOT_AUTHORIZED",
     }
     try:
         rows_ran, rows_blocked, rows_not_configured, rows_not_proven = _row_accounting(
@@ -261,6 +272,9 @@ def advance(
     def block(reason: str, *, state: str = "BLOCKED") -> dict[str, Any]:
         # Every reason is bounded here so the receipt always fits its upload shape.
         result["checkpoint"] = {"state": state, "reason": _flat(reason), "ref": None}
+        # F40: a refused checkpoint never carries the proof's full-cadence contract; the
+        # contract belongs to a verified run, not to a receipt that refused its checks.
+        result["full_cadence_contract"] = "NOT_AUTHORIZED"
         return result
 
     if (
@@ -310,11 +324,29 @@ def advance(
         return result
 
     report = inspect(gh, download, repo=repo, run_id=run_id, attempt=attempt, sha=sha)
+    result["coverage_manifest_sha256"] = report.get("coverage_manifest_sha256")
+    result["required_coverage_verdict"] = report.get("required_coverage_verdict")
+    result["recovery_verdict"] = report.get("recovery_verdict")
+    result["performance_verdict"] = report.get("performance_verdict")
+    result["legacy_rollout_state"] = report.get("legacy_rollout_state") or "NOT_PERMITTED"
+    result["full_cadence_contract"] = report.get("full_cadence_contract", "NOT_AUTHORIZED")
     if report.get("state") != "OBSERVED_PASS":
         return block(
             f"Weekly proof not authenticated ({_flat(report.get('state'))}: "
             f"{_flat(report.get('reason'))})"
         )
+    if result.get("required_coverage_verdict") != "PASS":
+        # F17: exactly PASS verifies; FAIL/BLOCKED carry their state and a missing or
+        # null verdict (no coverage evidence at all) fails closed as BLOCKED.
+        coverage_state = result.get("required_coverage_verdict")
+        return block(
+            "required coverage not verified "
+            f"({_flat(coverage_state) if coverage_state in ('FAIL', 'BLOCKED') else 'missing'})"
+        )
+    # F37: a PASS must name the reviewed coverage manifest the verdict was evaluated
+    # against; the checkpoint manifest binds the digest, never a null.
+    if re.fullmatch(r"[0-9a-f]{64}", str(result.get("coverage_manifest_sha256") or "")) is None:
+        return block("required coverage manifest digest missing or malformed")
     candidate = report.get("proven_nightly_sha")
     nightly_run_id = report.get("proven_nightly_run_id")
     nightly_attempt = report.get("proven_nightly_attempt")
@@ -395,6 +427,7 @@ def advance(
         nightly_run_id=nightly_run_id,
         nightly_attempt=nightly_attempt,
         artifacts=artifacts,
+        coverage_manifest_sha256=result["coverage_manifest_sha256"],
     )
     proof = weekly(
         {
@@ -446,6 +479,10 @@ def advance(
         "reason": _flat(checkpoint.reason),
         "ref": proof.planned_ref,
     }
+    if checkpoint.state != "PASS":
+        # F40: a refused tag never carries the proof's full-cadence contract, on this
+        # path either -- the writer's refusal bypasses block().
+        result["full_cadence_contract"] = "NOT_AUTHORIZED"
     if checkpoint.state == "PASS":
         # #2100: what a durable manifest is built from, fixed at the moment the tag was proven.
         # They come from the digest-authenticated Weekly receipt (version, model), the
