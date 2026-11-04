@@ -15,7 +15,6 @@ from datetime import datetime
 from weakref import WeakValueDictionary
 
 from ppma.core import records
-from ppma.core.asking import Cost
 from ppma.core.calibration import FAST, NORMAL, Calibrator
 from ppma.core.commander.plan_timers import timer_record
 from ppma.core.commander.work import WorkRecord, parse_work
@@ -75,23 +74,14 @@ def decision(
     expected_version: int | None = None,
     reply: str | None = None,
 ) -> ActivationDecision:
-    """An ``ActivationDecision`` of the kind its content implies, deduplicating delta keys.
-
-    Every decision records what its asks cost — a ``cost`` basis ref even when no model was
-    asked (AGENTS.md invariant 9) — so handlers that never call the engine (owner pins, import
-    bookkeeping) get the zero-cost ref here instead of recording a provenance gap (#2310; the
-    D9 ``provenance_complete`` invariant is hard since its report-only window closed).
-    """
+    """An ``ActivationDecision`` of the kind its content implies, deduplicating delta keys."""
     unique = tuple({delta.key: delta for delta in deltas}.values())
     kind = decision_kind(unique, commands, dispatch)
-    refs = tuple(basis) or (BasisRef("trigger", decision_id),)
-    if not any(ref.kind == "cost" for ref in refs):
-        refs = (*refs, Cost().basis())
     return ActivationDecision(
         decision_id=decision_id,
         kind=kind,
         rationale=rationale or "no rationale given",
-        basis=refs,
+        basis=tuple(basis) or (BasisRef("trigger", decision_id),),
         deltas=unique,
         commands=tuple(commands),
         dispatch=dispatch,
