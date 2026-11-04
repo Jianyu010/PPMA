@@ -321,8 +321,17 @@ def test_every_runtime_case_is_automated_and_admitted() -> None:
         case = _checked_in(case_id)
         assert case.implementation == "automated"
         assert case.status == "probation"
-        # #2048's recovery edges are weekly; #2044's restart anchors are nightly.
-        assert case.tier in ("nightly", "weekly")
+        # Pin each case's tier: #2048's recovery edges are weekly, #2044's restart
+        # anchors are nightly — a shared membership assertion could not catch a case
+        # silently moving between tiers (review F12).
+        expected_tier = {
+            "crash-mid-ingest-loses-nothing": "weekly",
+            "crash-restart-loses-nothing": "nightly",
+            "gateway-429-retries-connected": "weekly",
+            "graceful-restart-keeps-state-quiet": "nightly",
+            "outage-pending-then-restored": "weekly",
+        }
+        assert case.tier == expected_tier[case_id]
         assert case.backends == ["fake"]
         runtime._admit(case)
 
