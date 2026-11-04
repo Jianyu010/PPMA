@@ -217,12 +217,16 @@ def validate_predicate(kind: str, value: Any) -> None:
         elif expected is not None and not isinstance(expected, (str, int, float, bool)):
             raise ShapeError("local value must be a scalar, null or a ~regex")
     elif kind in {"status", "missions"}:
-        # ``op`` bounds a recorded number (queue delay, call counts) instead of pinning it;
-        # the runtime row's entrypoint is its executor today.
-        predicate = _mapping("status", value, {"path", "value"}, {"op"})
-        if predicate.get("op", "==") not in {"==", "<=", ">="}:
+        # ``op`` bounds a recorded number (queue delay, call counts) instead of pinning it.
+        # Only the status kind honors it — the runtime row's entrypoint is its executor
+        # today — so a missions predicate carrying `op` is malformed, not ignored (#2315 F5).
+        predicate = _mapping(
+            "status", value, {"path", "value"}, {"op"} if kind == "status" else set()
+        )
+        raw_op = predicate.get("op", "==")
+        if not isinstance(raw_op, str) or raw_op not in {"==", "<=", ">="}:
             raise ShapeError("status op must be ==, <= or >=")
-        if predicate.get("op", "==") != "==" and (
+        if raw_op != "==" and (
             type(predicate.get("value")) not in (int, float)
             or isinstance(predicate.get("value"), bool)
         ):

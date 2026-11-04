@@ -545,6 +545,76 @@ def test_a_bounded_status_predicate_needs_a_number() -> None:
         Case.model_validate(body)
 
 
+@pytest.mark.parametrize(
+    ("case_id", "change", "reason"),
+    [
+        (
+            "duplicate-outcome-settles-once",
+            {"steps": [{"outcome": {"status": ["executed"]}}]},
+            "not a command outcome",
+        ),
+        (
+            "malformed-answer-fails-permanent-no-retry",
+            {"setup": {"profile": "fresh", "engine_faults": {"malformed_on": ["ingest.gate"]}}},
+            "malformed_on",
+        ),
+        (
+            "money-liability-kept-across-switch-and-restart",
+            {"setup": {"profile": "fresh", "dispatch": "yes"}},
+            "dispatch must be true",
+        ),
+        (
+            "replay-fails-closed-on-changed-context",
+            {"setup": {"profile": "fresh", "record": 1}},
+            "record must be true",
+        ),
+        (
+            "outcome-settles-command-after-restart",
+            {
+                "setup": {
+                    "profile": "fresh",
+                    "engine_faults": {"malformed_on": "command.decide"},
+                    "apps": [{"id": "notes", "tools": [{"name": "notes.add_block"}]}],
+                    "command": {"tool": "notes.add_block"},
+                }
+            },
+            "excludes command/dispatch scripts",
+        ),
+    ],
+)
+def test_a_refused_shape_blocks_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_id: str,
+    change: dict[str, Any],
+    reason: str,
+) -> None:
+    """Unhashable or mistyped YAML values refuse before any build, never a TypeError (#2315)."""
+    monkeypatch.setattr(runtime, "build", lambda *a, **k: pytest.fail("built a refused case"))
+    body = _mutated(_checked_in(case_id), **change)
+    receipt = runtime.run_case(body, _fake_context(tmp_path))
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert reason in receipt["blocked"]
+
+
+def test_a_status_op_must_be_a_string() -> None:
+    case = _checked_in("burst-does-not-starve-direct-requests")
+    body = case.model_dump(mode="json")
+    body["predicates"] = [{"status": {"path": "burst.accepted", "op": ["<="], "value": 3}}]
+    with pytest.raises(ValueError, match="status op must be"):
+        Case.model_validate(body)
+    with pytest.raises(runtime.Unsupported, match="status op"):
+        runtime._admit_status_predicate({"path": "burst.accepted", "op": ["<="], "value": 3})
+
+
+def test_a_missions_predicate_may_not_carry_op() -> None:
+    case = _checked_in("money-liability-kept-across-switch-and-restart")
+    body = case.model_dump(mode="json")
+    body["predicates"] = [{"missions": {"path": "x", "value": 1, "op": "<="}}]
+    with pytest.raises(ValueError, match="invalid missions predicate"):
+        Case.model_validate(body)
+
+
 def test_the_money_case_declares_both_ceilings() -> None:
     case = _checked_in("money-liability-kept-across-switch-and-restart")
     plan = runtime._admit(case)

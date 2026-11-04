@@ -431,7 +431,9 @@ def _admit(case: Case) -> _Plan:
             raise Unsupported("engine_faults.hang_on must be a task name")
         plan.hang_on = raw_hang.strip() if isinstance(raw_hang, str) else None
         raw_malformed = faults.get("malformed_on")
-        if raw_malformed is not None and raw_malformed not in MALFORMED_TASKS:
+        if raw_malformed is not None and (
+            not isinstance(raw_malformed, str) or raw_malformed not in MALFORMED_TASKS
+        ):
             raise Unsupported(
                 f"engine_faults.malformed_on must be one of {sorted(MALFORMED_TASKS)}"
             )
@@ -448,11 +450,19 @@ def _admit(case: Case) -> _Plan:
             plan.transient_on[task.strip()] = count
     plan.apps = _admit_apps(case.setup.get("apps"))
     plan.command = _admit_command(case.setup.get("command"), plan.apps)
-    plan.dispatch = case.setup.get("dispatch", False) is True
+    raw_dispatch = case.setup.get("dispatch", False)
+    if not isinstance(raw_dispatch, bool):
+        raise Unsupported("dispatch must be true")
+    plan.dispatch = raw_dispatch
     if plan.dispatch and plan.command is not None:
         raise Unsupported("dispatch and command scripts exclude each other")
     plan.money = _admit_money(case.setup.get("money"))
-    plan.record = case.setup.get("record", False) is True
+    raw_record = case.setup.get("record", False)
+    if not isinstance(raw_record, bool):
+        raise Unsupported("record must be true")
+    plan.record = raw_record
+    if plan.malformed_on == "command.decide" and (plan.command is not None or plan.dispatch):
+        raise Unsupported("malformed_on command.decide excludes command/dispatch scripts")
     saw_outcome = False
     saw_replay_restart = False
     for step in case.steps:
@@ -569,16 +579,20 @@ def _admit_money(raw: Any) -> tuple[str, str] | None:
 def _admit_outcome(value: Any, plan: _Plan) -> None:
     if not isinstance(value, dict) or set(value) - OUTCOME_STEP_KEYS or not value.get("status"):
         raise Unsupported("outcome must be {status, path?, result?, command?, resend?, id?}")
-    if value["status"] not in OUTCOME_STATUSES:
+    if not isinstance(value["status"], str) or value["status"] not in OUTCOME_STATUSES:
         raise Unsupported(f"outcome status {value['status']!r} is not a command outcome")
-    if "path" in value and value["path"] not in OUTCOME_PATHS:
+    if "path" in value and (
+        not isinstance(value["path"], str) or value["path"] not in OUTCOME_PATHS
+    ):
         raise Unsupported("outcome path must be auto or asked")
     if value["status"] == "dismissed" and value.get("path", "auto") != "asked":
         raise Unsupported("a dismissed outcome needs path: asked")
     for key in ("result", "modified_args"):
         if key in value and not isinstance(value[key], dict):
             raise Unsupported(f"outcome {key} must be an object")
-    if "resend" in value and value["resend"] not in OUTCOME_RESENDS:
+    if "resend" in value and (
+        not isinstance(value["resend"], str) or value["resend"] not in OUTCOME_RESENDS
+    ):
         raise Unsupported("outcome resend must be same or new")
     if "command" in value and (plan.command is None or str(value["command"]) != plan.command[0]):
         raise Unsupported("outcome command must name the setup.command tool")
@@ -601,7 +615,8 @@ def _admit_status_predicate(spec: Any) -> None:
         raise Unsupported("predicate status must be {path, value, op?}")
     if not isinstance(spec["path"], str) or not spec["path"]:
         raise Unsupported("status path")
-    if spec.get("op", "==") not in STATUS_OPS:
+    raw_op = spec.get("op", "==")
+    if not isinstance(raw_op, str) or raw_op not in STATUS_OPS:
         raise Unsupported("status op must be ==, <= or >=")
     if spec.get("op", "==") != "==" and (
         type(spec.get("value")) not in (int, float) or isinstance(spec.get("value"), bool)
@@ -806,10 +821,19 @@ class _Attempt:
         if move == "restore":
             if self.saved_engine is None:
                 raise RuntimeError("restore before any engine was saved")
+            # Everything the save path persisted rides along: an omitted key would drop the
+            # owner's key and the A2A/HTTP flags the remembered backend saves with (#2315 F1).
             payload = {
-                "kind": self.saved_engine.get("kind"),
-                "base_url": self.saved_engine.get("base_url"),
-                "model": self.saved_engine.get("model"),
+                key: self.saved_engine[key]
+                for key in (
+                    "kind",
+                    "base_url",
+                    "model",
+                    "api_key",
+                    "a2a_attested",
+                    "allow_insecure_http",
+                )
+                if self.saved_engine.get(key) is not None
             }
         else:
             if self.saved_engine is None:
