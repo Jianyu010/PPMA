@@ -682,8 +682,17 @@ def _clock_sleeper(clock: Callable[[], datetime]) -> Sleeper:
         if seconds <= 0:
             return
         target = clock() + timedelta(seconds=seconds)
+        # A clock that advances with wall time (an offset wall clock is the common
+        # override) gets one real sleep — no polling. A clock that stayed still is
+        # controlled, so we wait on it in gentle 1 s polls: an external agent moves it,
+        # and a frozen clock means an honestly stopped wait (#2306 F10).
+        probe = clock()
+        await asyncio.sleep(0.001)
+        if (clock() - probe).total_seconds() >= 0.0005:
+            await asyncio.sleep(max(0.0, (target - clock()).total_seconds()))
+            return
         while clock() < target:
-            await asyncio.sleep(min(0.1, max(0.0, (target - clock()).total_seconds())))
+            await asyncio.sleep(min(1.0, max(0.0, (target - clock()).total_seconds())))
 
     return sleep
 
