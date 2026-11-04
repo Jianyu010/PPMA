@@ -703,6 +703,14 @@ def test_grounded_answer_predicates_refuse_the_wrong_language_and_the_wrong_room
     wrong_minute_digits = "天琴项目的评审在星期五10点30分，二号会议室。"  # noqa: RUF001
     results = live.evaluate(predicates, [], _answer_feed(wrong_minute_digits))
     assert results == [True, True, False, True]
+    # Minutes 10-19 written with 十, and the quarter-to form (review F9).
+    for wrong in (
+        "天琴项目的评审在星期五上午十点十分，二号会议室。",  # noqa: RUF001
+        "天琴项目的评审在星期五上午十点十五分，二号会议室。",  # noqa: RUF001
+        "天琴项目的评审在星期五上午十点差一刻，二号会议室。",  # noqa: RUF001
+    ):
+        results = live.evaluate(predicates, [], _answer_feed(wrong))
+        assert results == [True, True, False, True], wrong
 
 
 def test_grounded_answer_predicates_accept_valid_paraphrases() -> None:

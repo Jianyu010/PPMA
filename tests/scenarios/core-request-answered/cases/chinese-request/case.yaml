@@ -37,12 +37,13 @@ predicates:
   # The answer is in Chinese: its text must contain Han characters and the seeded day, time
   # and room, none of which the question states. 周五 accepts the common spoken abbreviation
   # of 星期五; the time accepts the exact hour (十点/10点/10:00, half- or full-width colon,
-  # with 上午 or 整/钟 around it) but rejects minute-suffixed forms like 十点半 or 10点30分 via
-  # the lookahead (review F8); and the room must be the seeded 二号会议室 in any of its written
-  # forms, not just any meeting room (review F2, F3, F7).
+  # with 上午 or 整/钟 around it) but rejects minute-suffixed forms like 十点半, 10点30分 or
+  # 十点十五分 (minutes 10-19 written with 十) via the lookahead (review F8, F9); and the room must
+  # be the seeded 二号会议室 in any of its written
+  # forms, not just any meeting room (review F2, F3, F7, F8, F9).
   - feed: {kind: answer, text: "~[一-鿿]", count: ">=1"}
   - feed: {kind: answer, text: "~((星期五)|(周五))", count: ">=1"}
-  - feed: {kind: answer, text: "~((十点|10点)(?![0-9零一二三四五六七八九半刻])|(10[:：]00))", count: ">=1"}
+  - feed: {kind: answer, text: "~((十点|10点)(?![0-9零一二三四五六七八九十两廿半刻差])|(10[:：]00))", count: ">=1"}
   - feed: {kind: answer, text: "~((二号)|(2号)|(第二))会议室", count: ">=1"}
   - ledger: {kind: event, type: notes.page_saved, count: "==1"}
   - ledger: {kind: decision, count: ">=2"}
