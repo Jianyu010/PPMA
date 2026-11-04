@@ -836,7 +836,21 @@ async def _sync_step(wired: Wired, grant: str, index: int, notes: list[str]) -> 
     if grant == "revoked":
         notes.append(f"step {index + 1}: revoked grant was accepted")
         return False
-    return True
+    # Fail a stuck outbox at this step, bounded, rather than at the shared attempt deadline:
+    # the settle barrier's per-poll quiescence is what makes the row correct (#2319), this
+    # drain is only its fast diagnosis (#2320 review F5).
+    quiescent = _outbox_quiescent(wired.runtime)
+    deadline = time.monotonic() + OUTBOX_DRAIN_SECONDS
+    while time.monotonic() < deadline:
+        if quiescent():
+            return True
+        await asyncio.sleep(POLL_SECONDS)
+    notes.append(f"step {index + 1}: the connector outbox never drained")
+    return False
+
+
+OUTBOX_DRAIN_SECONDS = 15.0
+"""One sync step's bound for the SDK outbox flush; the flush itself is milliseconds."""
 
 
 async def _attempt(
