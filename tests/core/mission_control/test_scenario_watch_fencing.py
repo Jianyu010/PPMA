@@ -2,8 +2,8 @@
 
 Complements the ``adaptive-watch`` case's extend/end coverage with the fencing around it: a
 continue on an unconfirmed execution, and any control with a stale revision or epoch, is refused
-before anything is planned; a retired watch owner is refused even before the periodic drain; a
-correctly fenced extend plans only its own outbox command.
+before anything is planned; a retired watch owner is refused even before the periodic drain; and
+one correctly fenced extend reschedules the watch's own task record.
 """
 
 import asyncio
@@ -29,7 +29,7 @@ def _watch() -> WatchSpec:
     )
 
 
-def test_watch_control_refuses_stale_owner_epoch_and_revision() -> None:
+def test_watch_control_refuses_stale_authority_and_accepts_one_fenced_extend() -> None:
     async def scenario() -> None:
         from ppma.common.mission_protocol import (
             ExecutionCondition,
@@ -67,15 +67,21 @@ def test_watch_control_refuses_stale_owner_epoch_and_revision() -> None:
             fields.update(overrides)
             return MissionOperation(**fields)
 
-        with pytest.raises(ValueError, match="reviewed, stopped"):
+        refusals = {"unconfirmed": False, "revision": False, "epoch": False, "owner": False}
+
+        # A running, unconfirmed execution cannot be continued...
+        with pytest.raises(ValueError, match="reviewed, stopped") as caught:
             await operations.plan_control(SPACE, control())
-        with pytest.raises(ValueError, match="revision changed"):
+        refusals["unconfirmed"] = "reviewed, stopped" in str(caught.value)
+        # ...nor can a control carrying a stale revision or epoch be planned.
+        with pytest.raises(ValueError, match="revision changed") as caught:
             await operations.plan_control(SPACE, control(expected_revision=999))
-        with pytest.raises(ValueError, match="owner changed"):
+        refusals["revision"] = "revision changed" in str(caught.value)
+        with pytest.raises(ValueError, match="owner changed") as caught:
             await operations.plan_control(SPACE, control(expected_epoch=999))
-        assert not await harness.state.list(SPACE, prefix="mission_outbox/"), (
-            "a refused control plans nothing"
-        )
+        refusals["epoch"] = "owner changed" in str(caught.value)
+        outbox_after_refusals = await harness.state.list(SPACE, prefix="mission_outbox/")
+        assert not outbox_after_refusals, "a refused control plans nothing"
 
         # The same task, stopped and reviewed, still refuses: its owner entry is retired, and
         # retirement wins even before the Host's next mechanical drain runs.
@@ -114,7 +120,7 @@ def test_watch_control_refuses_stale_owner_epoch_and_revision() -> None:
             MissionCommit(records=(stopped,)),
             trigger="test.seed",
         )
-        with pytest.raises(ValueError, match="watch owner"):
+        with pytest.raises(ValueError, match="watch owner") as caught:
             await operations.handle(
                 SPACE,
                 control(
@@ -123,14 +129,61 @@ def test_watch_control_refuses_stale_owner_epoch_and_revision() -> None:
                     reason="extend",
                 ),
             )
-        assert not await harness.state.list(SPACE, prefix="mission_outbox/")
+        refusals["owner"] = "watch owner" in str(caught.value)
+
+        # A fresh task with an active owner accepts exactly one fenced extend.
+        accepted = Harness()
+        accepted_task = await accepted.task(
+            watch=watch,
+            source_dispatch_id=DISPATCH_ID,
+            lifecycle=TaskLifecycle.WAITING,
+            execution=ExecutionCondition.STOPPED,
+        )
+        await accepted.seed(accepted_task)
+        active_owner = commander_helpers.entry("situation")
+        await accepted.committer.commit_mission(
+            SPACE,
+            MissionCommit(
+                extra=(
+                    MissionWrite("surface/entries/situation", active_owner.model_dump(mode="json")),
+                    MissionWrite(
+                        records.dispatch_key(DISPATCH_ID),
+                        records.dispatch_request_fields(request),
+                    ),
+                )
+            ),
+            trigger="test.seed",
+        )
+        accepted_operations = MissionOperations(
+            accepted.committer,
+            accepted.state,
+            accepted.ledger,
+            ids=lambda: next(accepted.ids),
+            clock=lambda: NOW,
+        )
+        await accepted_operations.handle(
+            SPACE,
+            control(
+                kind="mission.extend",
+                task_id=TASK_ID,
+                review_at=NOW + timedelta(days=4),
+                reason="extend",
+            ),
+        )
+        accepted_rows = await accepted.state.list(SPACE, prefix="mission_tasks/")
+        assert len(accepted_rows) == 1, "the fenced extend touched only its own task record"
+        extended = await accepted.stored("mission_tasks/" + TASK_ID)
+        extend_review_at = extended["watch"]["review_at"]
+        requested = (NOW + timedelta(days=4)).isoformat().replace("+00:00", "Z")
 
         observe(
-            unconfirmed_execution_refused=True,
-            stale_revision_refused=True,
-            stale_epoch_refused=True,
-            retired_owner_refused=True,
-            refused_outbox_writes=0,
+            unconfirmed_execution_refused=refusals["unconfirmed"],
+            stale_revision_refused=refusals["revision"],
+            stale_epoch_refused=refusals["epoch"],
+            retired_owner_refused=refusals["owner"],
+            refused_outbox_writes=len(outbox_after_refusals),
+            fenced_extend_committed=extend_review_at == requested,
+            fenced_extend_review_at=extend_review_at,
         )
 
     asyncio.run(scenario())

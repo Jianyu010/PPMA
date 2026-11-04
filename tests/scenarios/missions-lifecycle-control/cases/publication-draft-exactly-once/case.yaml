@@ -40,8 +40,8 @@ predicates:
     path: rediscovered_same_delivery
     value: true
 - missions:
-    path: unauthorized_status
-    value: 401
+    path: unauthorized_refused
+    value: true
 - missions:
     path: stale_digest_status
     value: 409

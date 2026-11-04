@@ -17,8 +17,8 @@ setup:
   profile: fake
   environment:
     PPMA_MISSIONS: 'on'
-  state_source: temporary bare Git remote and fake GitHub API; the runtime service binds a later
-    dispatch to the recorded publication
+  state_source: temporary bare Git remote and fake GitHub API; the runtime service binds a
+    later dispatch to the recorded publication
   pytest_entrypoint: tests/runtime/test_publication_updates.py::test_scenario_repair_binds_the_current_head_and_refuses_competing_heads
 steps:
 - request: Repair CI on the published PR.
