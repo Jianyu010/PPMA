@@ -12,7 +12,12 @@ import pytest
 import yaml  # type: ignore[import-untyped]  # dev toolchain provides PyYAML.
 
 from tests.scenarios.__main__ import main
-from tests.scenarios.schema import ValidationProblem, backend_applies, load_reservoir
+from tests.scenarios.schema import (
+    NIGHTLY_FAKE_MINUTE_BUDGET,
+    ValidationProblem,
+    backend_applies,
+    load_reservoir,
+)
 
 
 def _scenario() -> dict[str, Any]:
@@ -297,7 +302,10 @@ class ReservoirTests(unittest.TestCase):
                     "steps": [{"request": f"Another synthetic request {index}"}],
                 },
             )
-        with pytest.raises(ValidationProblem, match="nightly fake budget exceeded: 224/120"):
+        with pytest.raises(
+            ValidationProblem,
+            match=f"nightly fake budget exceeded: 224/{NIGHTLY_FAKE_MINUTE_BUDGET}",
+        ):
             load_reservoir(self.root)
         for extra in extras:
             extra.unlink()
@@ -401,6 +409,7 @@ class ReservoirTests(unittest.TestCase):
             {"restart": True},
             {"restart": {"signal": "term"}},
             {"restart": {"signal": "kill"}},
+            {"restart": {"advance": 600}},
             {"engine": {"set": "dead_url"}},
             {"engine": {"set": "restore"}},
             {"engine": {"set": "claude-code"}},
@@ -408,6 +417,24 @@ class ReservoirTests(unittest.TestCase):
             {"wait": {"seconds": 30}},
             {"wait": {"until": {"status": {"path": "backup.last.ok", "value": True}}}},
             {"wait": {"until": {"ledger": {"kind": "decision"}}, "seconds": 120}},
+            # The plans/time row (#2043): a controlled clock, owner pins, the release poll
+            # and a mid-case assertion.
+            {"clock": {"advance": 30}},
+            {"clock": {"set": "2026-11-01T06:00:00+00:00"}},
+            {"pin": {"proactivity": 0.0}},
+            {"pin": {"proactivity": 1}},
+            {"pin": {"zone": "America/New_York"}},
+            {
+                "pin": {
+                    "interruptions": {
+                        "quiet_hours": {"start": "22:00", "end": "07:00"},
+                        "cap": 3,
+                    }
+                }
+            },
+            {"poll": True},
+            {"assert": {"status": {"path": "timers.completed", "value": 1}}},
+            {"assert": {"ledger": {"kind": "command", "count": "==0"}}},
         )
         for step in valid:
             with self.subTest(step=step):
@@ -419,6 +446,8 @@ class ReservoirTests(unittest.TestCase):
             {"restart": "kill"},
             {"restart": {"signal": "hup"}},
             {"restart": {"signal": "term", "data_dir": "/tmp"}},
+            {"restart": {"advance": 0}},
+            {"restart": {"advance": 30, "signal": "kill"}},
             {"engine": "dead_url"},
             {"engine": {"set": "gpt-secret"}},
             {"engine": {"set": "restore", "url": "http://x"}},
@@ -430,6 +459,24 @@ class ReservoirTests(unittest.TestCase):
             {"wait": {"until": {"status": {"path": "a..b", "value": 1}}}},
             {"wait": {"until": {"ledger": {"kind": "decision"}}, "seconds": -1}},
             {"wait": {"until": {"ledger": {"kind": "decision"}}, "minutes": 1}},
+            {"clock": {"advance": 0}},
+            {"clock": {"set": "2026-11-01 06:00"}},
+            {"clock": {"set": "2026-11-01T06:00:00"}},
+            {"clock": {"advance": 30, "set": "2026-11-01T06:00:00+00:00"}},
+            {"clock": {"advance": 30, "jump": 1}},
+            {"pin": {}},
+            {"pin": {"proactivity": 1.5}},
+            {"pin": {"proactivity": True}},
+            {"pin": {"zone": ""}},
+            {"pin": {"interruptions": {}}},
+            {"pin": {"interruptions": {"quiet_hours": {"start": "22:00"}}}},
+            {"pin": {"interruptions": {"quiet_hours": {"start": "22:00", "end": "7:00"}}}},
+            {"pin": {"interruptions": {"cap": -1}}},
+            {"pin": {"proactivity": 0.0, "zone": "UTC"}},
+            {"poll": False},
+            {"assert": {}},
+            {"assert": {"unknown_kind": {}}},
+            {"assert": {"ledger": {"kind": "command"}, "status": {"path": "a", "value": 1}}},
         )
         for step in invalid:
             with self.subTest(step=step):

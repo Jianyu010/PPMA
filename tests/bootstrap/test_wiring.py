@@ -4,8 +4,9 @@ import asyncio
 import json
 import os
 import stat
+import time
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -1059,3 +1060,41 @@ def test_a_promotion_file_this_version_cannot_read_stops_serving(
     with pytest.raises(ValueError, match=match) as raised:
         delivery_promotion({}, saved)
     assert str(saved) in str(raised.value), "the owner is told which file to fix"
+
+
+@pytest.mark.anyio
+async def test_an_injected_clock_gets_a_clock_waiting_sleeper() -> None:
+    """#2306 F9: build(clock=...) without sleep must not leave the scheduler sleeping wall
+    time against fake-time delays — the sleeper waits on the injected clock itself."""
+    from ppma.bootstrap import _clock_sleeper
+
+    now = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
+    frozen = False
+
+    def clock() -> datetime:
+        return now
+
+    sleeper = _clock_sleeper(clock)
+
+    async def wait() -> None:
+        await sleeper(60.0)
+
+    waited = asyncio.create_task(wait())
+    await asyncio.sleep(0.05)
+    assert not waited.done(), "a frozen clock must not let the wait elapse"
+    assert frozen is False
+    now += timedelta(seconds=61)
+    await asyncio.wait_for(waited, timeout=5.0)
+
+
+def test_the_clock_sleeper_degenerates_to_a_wall_sleep() -> None:
+    """With the wall clock the clock sleeper is an ordinary short sleep, so the default
+    path (no injected clock) is untouched and a real-clock override keeps wall semantics."""
+    from ppma.bootstrap import _clock_sleeper
+
+    async def wait() -> None:
+        await _clock_sleeper(lambda: datetime.now(UTC))(0.15)
+
+    started = time.monotonic()
+    asyncio.run(wait())
+    assert time.monotonic() - started >= 0.15

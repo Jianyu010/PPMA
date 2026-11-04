@@ -1,0 +1,17 @@
+id: core-plans-and-time
+title: A requested reminder becomes a firing plan through moves, cancellations and time
+goal: >
+  A reminder the user asks for in words becomes a real committed plan: it fires once, with the
+  intended content, when its time comes, and settles; cancelling or moving it before the due
+  time prevents or shifts the effect; a due time missed while PPMA was down is recovered as a
+  missed wake, not silently fired; recurrence, quiet hours and the owner's zone (including the
+  DST fold) bound when an announcement may land (#2043). Deterministic failures here cannot be
+  voted away: the cases run on the offline fake row with a controlled clock, plus one bounded
+  live-timer anchor on the wall clock.
+family: core
+feature_issue: 2043
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-04
+floor: nightly
+hard_invariants: default
