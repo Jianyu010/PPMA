@@ -34,6 +34,11 @@ entries:
       - history-import-then-operate
       - install-clean
 
+  # The runtime's lanes, delivery and engine runtime are the recovery rows' own seams:
+  # an outage or a switch moves through them, not only through the engine package.
+  - paths: [src/ppma/runtime/*]
+    scenarios: [backends-switching, runtime-delivery-recovery, runtime-engine-outage]
+
   # Shared plumbing is used by nearly every scenario, so it selects all of them.
   - paths: [src/ppma/common/*]
     scenarios:
