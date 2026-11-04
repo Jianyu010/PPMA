@@ -40,6 +40,9 @@ predicates:
       path: engines.runtime-b.remembered.jiuwenswarm-a2a.base_url
       value: http://127.0.0.1:9/runtime-stub-second/v1
   - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6GQ}, count: "==1"}
+  - status: {path: engine_faults.second_calls.ingest.gate, op: ">=", value: 1}
+  - status: {path: engines.runtime-b.trust, value: cloud}
+  - status: {path: engines.runtime-b.trust_kept_from, value: null}
   - status: {path: inference.failures.permanent, value: 0}
 source_tests:
   - tests/hyper_agent/test_engine_runtime.py

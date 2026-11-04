@@ -90,6 +90,37 @@ def _mutated(case: Case, **fields: Any) -> dict[str, Any]:
     return body
 
 
+@pytest.mark.parametrize(
+    "case_id",
+    [
+        "timeout-retries-bounded-then-connected",
+        "malformed-answer-fails-permanent-no-retry",
+        "crash-mid-decide-loses-nothing",
+        "outcome-settles-command-after-restart",
+        "duplicate-outcome-settles-once",
+        "rejected-outcome-never-claims-completed",
+        "burst-does-not-starve-direct-requests",
+        "money-liability-kept-across-switch-and-restart",
+        "replay-fails-closed-on-changed-context",
+        "switch-mid-run-remembers-settings-key-and-trust",
+        "switch-mid-run-keeps-answering",
+        "offline-stub-agree-on-the-answer",
+    ],
+)
+def test_a_new_weekly_case_runs_end_to_end_on_the_fake_row(tmp_path: Path, case_id: str) -> None:
+    """#2315 F12: admission alone does not run a case — each new weekly row must.
+
+    The receipt asserts every step and predicate, the hard invariants, and the evidence
+    files, exactly as the three original cases' tests do.
+    """
+    case = _checked_in(case_id)
+    receipt = runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * len(case.steps)
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert set(REQUIRED_FILES) <= {p.name for p in tmp_path.iterdir()}
+
+
 def test_a_live_backend_is_blocked_before_any_build(tmp_path: Path) -> None:
     case = _checked_in("gateway-429-retries-connected").model_dump(mode="json")
     receipt = runtime.run_case(
