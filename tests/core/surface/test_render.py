@@ -120,6 +120,60 @@ def test_render_entry_lists_open_work() -> None:
     ]
 
 
+def test_render_entry_can_leave_the_answer_to_the_asks_open_work_block() -> None:
+    # #2296: a decide ask carries each open record once in OPEN_WORK; its surface's per-entry
+    # open work is a pointer, so one record about hundreds of entries cannot repeat its answer.
+    entries = _space()
+    answer = {"reply": "the app's own words"}
+    work = [
+        OpenWorkItem(
+            kind="dispatch", id="d1", title="look", status="answered", answer=answer, since=at(3)
+        )
+    ]
+    rendered = render_entry(entries["low"], work, work_answers=False)
+    assert rendered["open_work"] == [
+        {
+            "kind": "dispatch",
+            "id": "d1",
+            "title": "look",
+            "status": "answered",
+            "since": at(3).isoformat(),
+        }
+    ]
+    assert render_entry(entries["low"], work)["open_work"] == [
+        {
+            "kind": "dispatch",
+            "id": "d1",
+            "title": "look",
+            "status": "answered",
+            "answer": answer,
+            "since": at(3).isoformat(),
+        }
+    ]
+
+
+def test_render_surface_can_render_open_work_as_a_pointer() -> None:
+    entries = _space()
+    external, internal = split(entries.values(), {}, {})
+    answer = {"reply": "ANSWER-MUST-NOT-REPEAT"}
+    work = {
+        entry.entry_id: [
+            OpenWorkItem(
+                kind="dispatch",
+                id="d1",
+                title="look",
+                status="answered",
+                answer=answer,
+                since=at(3),
+            )
+        ]
+        for entry in (*external, *internal)
+    }
+    for surface in (external, internal):
+        assert answer["reply"] not in render_surface(surface, work, work_answers=False)
+        assert answer["reply"] in render_surface(surface, work)
+
+
 def test_render_surface_is_creation_ordered_without_any_replica() -> None:
     entries = _space()
     external, internal = split(entries.values(), {}, {})

@@ -56,6 +56,7 @@ STEP_KINDS = frozenset(
         "link",
         "install",
         "restart",
+        "reload",
         "engine",
         "sync",
         "flow",

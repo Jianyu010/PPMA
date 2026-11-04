@@ -80,7 +80,8 @@ def blocks(
 ) -> tuple[ContextBlock, ...]:
     """The decide ask's blocks for a selection: ``SURFACE_EXTERNAL`` only. The slice never holds
     an internal entry (``surface`` above), so ``internal`` is always empty and rendered by
-    nothing."""
+    nothing. The per-entry open work is a pointer: the ask's ``OPEN_WORK`` block carries each
+    record's answer once, and a record about hundreds of entries must not repeat it (#2296)."""
     return (prompts.surface_block(external, open_work, work_answers=False),)
 
 
@@ -187,7 +188,7 @@ def part(
     expire score like the ones the wake names (:func:`due`).
     """
     found = surface(external, open_work)
-    measured = found.size() if size is None else size
+    measured = found.size(work_answers=False) if size is None else size
     forced = named(external, woke_by)
     return closeness.part(
         found,
@@ -198,4 +199,5 @@ def part(
         keep=keep,
         size=measured,
         render=blocks,
+        work_answers=False,
     )
