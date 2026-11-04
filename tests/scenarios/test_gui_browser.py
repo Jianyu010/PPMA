@@ -227,6 +227,7 @@ def test_ledger_predicate_never_accepts_preexisting_evidence(monkeypatch: Any) -
         return {"head": 7, "first": 1, "entries": []}
 
     monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     with pytest.raises(GuiCaseError, match="expected >=1, found 0"):
         _check_ledger(
             "http://127.0.0.1:8765",
@@ -260,6 +261,7 @@ def test_an_outcome_predicate_matches_the_answered_commands_type(monkeypatch: An
         }
 
     monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     _check_ledger(
         "http://127.0.0.1:8765",
         {"kind": "outcome", "type": "ui.ask", "count": ">=1"},
@@ -456,6 +458,7 @@ def _denied_run(monkeypatch: Any, tmp_path: Path, *, timeout: bool) -> dict[str,
     monkeypatch.setattr(
         gui_browser, "_read_json", lambda origin, path: {"head": 0, "first": 1, "entries": []}
     )
+    monkeypatch.setattr(gui_browser, "_read_document", lambda origin, path: [])
     case = {
         "steps": [{"gui": {"action": "expect", "role": "button", "name": "File it"}}],
         "predicates": [{"ledger": {"kind": "event", "type": "user.request", "count": ">=1"}}],
@@ -531,6 +534,7 @@ def test_stale_and_unordered_ledger_rows_fail_even_if_api_ignores_after(
             return response
 
         monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+        monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
         with pytest.raises(GuiCaseError):
             _check_ledger("http://127.0.0.1:8765", predicate, after=7)
 
@@ -933,6 +937,7 @@ def test_browser_cleanup_failure_never_preserves_pass_or_masks_original(
         gui_browser, "import_module", lambda _: SimpleNamespace(sync_playwright=lambda: browser)
     )
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"head": 0})
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     monkeypatch.setattr(gui_browser, "_check_ledger", lambda *_args, **_kwargs: None)
     case = {
         "steps": [{"gui": {"action": "click", "role": "button", "name": "Ask"}}],
@@ -1519,6 +1524,7 @@ def test_a_saved_state_predicate_reads_the_owner_route_back(monkeypatch: Any) ->
         return _zone()
 
     monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     gui_browser._check_local(
         "http://127.0.0.1:8765", {"route": "timezone", "path": "source", "value": "pinned"}
     )
@@ -1541,6 +1547,7 @@ def test_the_interruption_pins_are_read_from_their_own_route(monkeypatch: Any) -
         }
 
     monkeypatch.setattr(gui_browser, "_read_json", fake_read)
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     for spec in (
         {"route": "interruptions", "path": "quiet_hours.start", "value": "21:30"},
         {"route": "interruptions", "path": "cap", "value": 7},
@@ -1554,6 +1561,7 @@ def test_a_saved_state_predicate_names_the_value_it_found(monkeypatch: Any) -> N
     from tests.scenarios import gui_browser
 
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: _zone(source="detected"))
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     spec = {"route": "timezone", "path": "source", "value": "pinned"}
     with pytest.raises(
         gui_browser.GuiLocalError, match="expected 'pinned', found 'detected'"
@@ -1569,6 +1577,7 @@ def test_a_saved_state_predicate_waits_for_the_put_it_follows(monkeypatch: Any) 
 
     documents = iter([_zone(source="detected"), _zone(source="detected"), _zone()])
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: next(documents))
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     monkeypatch.setattr(time, "sleep", lambda _seconds: None)
     gui_browser._check_local(
         "http://127.0.0.1:8765",
@@ -1592,6 +1601,7 @@ def test_a_boolean_saved_state_is_accepted_by_the_driver(monkeypatch: Any) -> No
     from tests.scenarios import gui_browser
 
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"value": True})
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     gui_browser._check_local(
         "http://127.0.0.1:8765", {"route": "proactivity", "path": "value", "value": True}
     )
@@ -1602,6 +1612,7 @@ def test_a_missing_saved_state_path_names_the_missing_value(monkeypatch: Any) ->
     from tests.scenarios import gui_browser
 
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: _zone())
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     with pytest.raises(gui_browser.GuiLocalError, match="found '<missing>'") as up:
         gui_browser._check_local(
             "http://127.0.0.1:8765", {"route": "timezone", "path": "absent", "value": "pinned"}
@@ -1690,6 +1701,8 @@ def test_a_case_records_and_meets_its_saved_state_predicates(
 
     _fake_browser(monkeypatch)
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"head": 0, **_zone()})
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     spec = {"route": "timezone", "path": "source", "value": "pinned"}
     case = {
         "steps": [{"gui": {"action": "click", "role": "button", "name": "Save timezone"}}],
@@ -1711,6 +1724,8 @@ def test_an_unmet_saved_state_predicate_is_its_own_failure(
     # A single read proves the failure; the real driver waits for a PUT that will never land.
     monkeypatch.setattr(gui_browser, "_LOCAL_WAIT", 0.0)
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"head": 0, **_zone("detected")})
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     spec = {"route": "timezone", "path": "source", "value": "pinned"}
     case = {
         "steps": [{"gui": {"action": "click", "role": "button", "name": "Save timezone"}}],
@@ -1855,6 +1870,13 @@ def test_feed_predicates_use_the_spec_matcher_fields(monkeypatch: Any) -> None:
         gui_browser._check_feed(
             "http://127.0.0.1:8765", {"kind": "question", "status": "pending", "count": 0}
         )
+    # F19: an item that predates the run (its id is in the baseline) cannot satisfy the case.
+    feed[0]["id"] = "preexisting-answer"
+    gui_browser._check_feed(
+        "http://127.0.0.1:8765",
+        {"kind": "answer", "count": 0},
+        before={"preexisting-answer"},
+    )
     with pytest.raises(GuiCaseError, match="must be among"):
         gui_browser._check_feed("http://127.0.0.1:8765", {"where": {"kind": "answer"}})
 

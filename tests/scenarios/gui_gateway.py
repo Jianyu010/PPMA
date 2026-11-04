@@ -479,9 +479,18 @@ class _Handler(BaseHTTPRequestHandler):
                             if data:
                                 inner.sendall(data)
                             else:
+                                # The client went away (a reload closes the feed's
+                                # EventSource): take the child's stream down with it, or
+                                # every reload leaks this thread and an upstream fd (#2302 F16).
                                 client_open = False
+                                inner_open = False
                                 with suppress(OSError):
                                     selector.unregister(self.connection)
+                                with suppress(OSError):
+                                    selector.unregister(inner)
+                                with suppress(OSError):
+                                    inner.shutdown(socket.SHUT_RDWR)
+                                inner.close()
             finally:
                 selector.close()
             return

@@ -223,6 +223,7 @@ def test_fault_postprocessing_saves_screenshot_before_browser_close(
         gui_browser, "import_module", lambda _: SimpleNamespace(sync_playwright=lambda: browser)
     )
     monkeypatch.setattr(gui_browser, "_read_json", lambda *_args: {"head": 0})
+    monkeypatch.setattr(gui_browser, "_read_document", lambda *_args: [])
     monkeypatch.setattr(gui_browser, "_check_ledger", lambda *_args, **_kwargs: None)
     case = {
         "steps": [{"gui": {"action": "click", "role": "button", "name": "Ask"}}],

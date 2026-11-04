@@ -475,12 +475,22 @@ _FEED_FIELDS = frozenset({"kind", "status", "app", "text", "count"})
 """Spec §8.2 ``feed`` matcher fields, the same surface the live entrypoint implements."""
 
 
-def _check_feed(origin: str, spec: Any) -> None:
+def _feed_ids(origin: str) -> set[str]:
+    """The ids of every feed item present now: what a feed predicate may not count as new."""
+    feed = _read_document(origin, "/_local/feed")
+    if not isinstance(feed, list):
+        raise GuiCaseError("/_local/feed did not return a JSON array")
+    return {str(item["id"]) for item in feed if isinstance(item, dict) and item.get("id")}
+
+
+def _check_feed(origin: str, spec: Any, *, before: set[str] | None = None) -> None:
     """Count ``/_local/feed`` items matching a spec §8.2 feed predicate.
 
     ``text`` matches a question's title, every other field the item's own; a ``~regex`` is
     searched in the value's string form. The feed answers the GUI with the same dev bearer,
-    so the driver reads it over the same direct loopback socket as the ledger.
+    so the driver reads it over the same direct loopback socket as the ledger. Items whose
+    id was already present in ``before`` are skipped: like the ledger's ``after`` cursor,
+    evidence from before the run cannot satisfy the case (#2302 F19).
     """
     if not isinstance(spec, dict) or not spec or not set(spec) <= _FEED_FIELDS:
         raise GuiCaseError(f"feed predicate fields must be among {sorted(_FEED_FIELDS)}")
@@ -493,10 +503,13 @@ def _check_feed(origin: str, spec: Any) -> None:
     feed = _read_document(origin, "/_local/feed")
     if not isinstance(feed, list):
         raise GuiCaseError("/_local/feed did not return a JSON array")
+    preexisting = before if before is not None else set()
     count = spec.get("count", ">=1")
     matched = 0
     for item in feed:
         if not isinstance(item, dict):
+            continue
+        if item.get("id") is not None and str(item["id"]) in preexisting:
             continue
         text = item.get("title") if item.get("kind") == "question" else item.get("body")
         checks = {"kind": item.get("kind"), "status": item.get("status"), "app": item.get("app")}
@@ -531,6 +544,10 @@ def _first_unmet(
                 _check_ledger(origin, predicate["ledger"], after=cursor)
             elif "local" in predicate:
                 _check_local(origin, predicate["local"])
+            elif "feed" in predicate:
+                # A feed spec is not the broken-route proof: it has no cursor to be short
+                # of, so walking on lets a later ledger predicate name the failure (#2302 F18).
+                continue
             else:
                 return None
         except (GuiLedgerError, GuiLocalError) as missed:
@@ -705,6 +722,9 @@ def run(
                 if not isinstance(cursor, int) or isinstance(cursor, bool) or cursor < 0:
                     raise GuiCaseError("ledger baseline lacks a valid head cursor")
                 outcome["ledger_after"] = cursor
+                # The feed has no cursor, so its baseline is the set of item ids already
+                # present: a feed predicate may only count what this run produced (#2302 F19).
+                feed_before = _feed_ids(origin)
                 steps = case.get("steps")
                 predicates = case.get("predicates")
                 if not isinstance(steps, list) or not steps:
@@ -753,8 +773,9 @@ def run(
                     elif step == {"reload": True}:
                         # The page boots again from the URL it had: the fragment token survives,
                         # and every claim a control made must now come back from the backend.
+                        # A null response means nothing was re-fetched: fail like the first goto.
                         response = page.reload(wait_until="domcontentloaded", timeout=15_000)
-                        if response is not None and not response.ok:
+                        if response is None or not response.ok:
                             raise GuiCaseError("/app/ reload did not return HTTP 2xx")
                     else:
                         raise GuiCaseError(f"unsupported GUI scenario step: {next(iter(step))}")
@@ -766,7 +787,7 @@ def run(
                     elif "local" in predicate:
                         _check_local(origin, predicate["local"], wait=_LOCAL_WAIT)
                     else:
-                        _check_feed(origin, predicate["feed"])
+                        _check_feed(origin, predicate["feed"], before=feed_before)
                 if console_errors:
                     outcome["console_errors"] = console_errors
                     if strict_console:
