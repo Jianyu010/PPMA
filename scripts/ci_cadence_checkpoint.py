@@ -340,6 +340,10 @@ def advance(
             "required coverage not verified "
             f"({_flat(coverage_state) if coverage_state in ('FAIL', 'BLOCKED') else 'missing'})"
         )
+    # F37: a PASS must name the reviewed coverage manifest the verdict was evaluated
+    # against; the checkpoint manifest binds the digest, never a null.
+    if re.fullmatch(r"[0-9a-f]{64}", str(result.get("coverage_manifest_sha256") or "")) is None:
+        return block("required coverage manifest digest missing or malformed")
     candidate = report.get("proven_nightly_sha")
     nightly_run_id = report.get("proven_nightly_run_id")
     nightly_attempt = report.get("proven_nightly_attempt")

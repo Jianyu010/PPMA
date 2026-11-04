@@ -602,6 +602,15 @@ def load_coverage(
                     f"{cap.id}: case {target_id!r} is probation without a reviewed replacement"
                 )
 
+            if case.status == "active" and scenario.status != "retired" and binding.replacement:
+                # F36: a replacement is a lifecycle-transition mechanism. Declaring one
+                # on an active case lets a deselected original be satisfied by an
+                # unreviewed, unpinned substitute.
+                problems.append(
+                    f"{cap.id}: case {target_id!r} is active; a replacement is only "
+                    "for probation, quarantine or retirement"
+                )
+
             if (
                 case.status in ("probation", "quarantined", "retired")
                 or scenario.status == "retired"

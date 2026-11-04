@@ -166,6 +166,7 @@ class FakeGH:
             "observed_calls_used": 0,
             "observed_calls_complete": True,
             "required_coverage_verdict": "PASS",
+            "coverage_manifest_sha256": "d" * 64,
         }
         live = {
             **fake,
@@ -667,6 +668,20 @@ class WeeklyCheckpointTests(unittest.TestCase):
                 assert result["checkpoint"]["state"] == "BLOCKED"
                 assert "required coverage not verified" in result["checkpoint"]["reason"]
                 assert self.gh.posts == []
+
+    def test_a_pass_without_the_manifest_digest_blocks_checkpoint(self) -> None:
+        """F37: a PASS verdict must name the reviewed coverage manifest it was judged on."""
+
+        def drop_digest(payload: dict[str, Any]) -> None:
+            for val in payload.values():
+                if isinstance(val, dict):
+                    val["coverage_manifest_sha256"] = None
+
+        self.gh.replace("weekly", drop_digest)
+        result = self.assess()
+        assert result["checkpoint"]["state"] == "BLOCKED"
+        assert "coverage manifest digest" in result["checkpoint"]["reason"]
+        assert self.gh.posts == []
 
     def test_a_skipped_receipt_keeps_its_shape_through_the_fallback(self) -> None:
         """F20: a real biweekly SKIPPED receipt must survive the workflow fallback as SKIPPED."""

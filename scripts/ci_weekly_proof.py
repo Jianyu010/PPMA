@@ -285,6 +285,8 @@ def inspect(
             # counted-case verdict (a verdict belongs to an observed PASS alone); without
             # this the fallback would rewrite a coverage refusal and lose its reason.
             result["weekly_verdict"] = None
+            # F35: a refused proof never carries the full-cadence contract.
+            result["full_cadence_contract"] = "NOT_AUTHORIZED"
         return result
 
     if (
@@ -577,15 +579,6 @@ def inspect(
         sha_valid = bool(
             evidence_sha and recovery_sha == evidence_sha and performance_sha == evidence_sha
         )
-        if (
-            sha_valid
-            and result["required_coverage_verdict"] == "PASS"
-            and result["recovery_verdict"] == "PASS"
-            and result["performance_verdict"] == "PASS"
-        ):
-            result["full_cadence_contract"] = "PASS"
-        else:
-            result["full_cadence_contract"] = "NOT_AUTHORIZED"
         # F17: every scenario lane's required-coverage verdict must be exactly PASS. A
         # FAIL or BLOCKED refuses with that state; a missing or null verdict (an older
         # runner, an omitted field) is missing evidence and fails closed as BLOCKED.
@@ -598,6 +591,20 @@ def inspect(
                     f"required coverage not verified ({lane_name}: {lane_verdict or 'missing'})",
                     state=lane_verdict if lane_verdict in ("FAIL", "BLOCKED") else "BLOCKED",
                 )
+        # F35/F37: the full-cadence contract is computed only after every lane verified,
+        # and a PASS must name the reviewed coverage manifest it was evaluated against.
+        if not re.fullmatch(r"[0-9a-f]{64}", str(result.get("coverage_manifest_sha256") or "")):
+            return block("required coverage manifest digest missing or malformed")
+        if (
+            sha_valid
+            and result["required_coverage_verdict"] == "PASS"
+            and fake_coverage_verdict == "PASS"
+            and result["recovery_verdict"] == "PASS"
+            and result["performance_verdict"] == "PASS"
+        ):
+            result["full_cadence_contract"] = "PASS"
+        else:
+            result["full_cadence_contract"] = "NOT_AUTHORIZED"
         return block(
             "all source artifacts and required steps verified; "
             "Weekly full-suite release authorization not yet established",

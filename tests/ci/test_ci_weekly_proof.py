@@ -124,6 +124,7 @@ def fake_data() -> tuple[
         "observed_calls_used": 0,
         "observed_calls_complete": True,
         "required_coverage_verdict": "PASS",
+        "coverage_manifest_sha256": "d" * 64,
     }
     live_scenario = {
         **scenario,
@@ -341,6 +342,45 @@ class WeeklyProofTests(unittest.TestCase):
                 report = self.assess(gh)
                 assert report["state"] == verdict, (job, verdict, report["reason"])
                 assert f"required coverage not verified ({job}: {verdict})" in report["reason"]
+                # F35: a refused lane never carries the full-cadence contract.
+                assert report["full_cadence_contract"] == "NOT_AUTHORIZED"
+
+    def test_full_cadence_contract_requires_both_lanes_even_with_other_proofs(self) -> None:
+        """F35: live recovery/performance PASS on one SHA is not full without the fake lane."""
+
+        def complete_live(payload: dict[str, Any]) -> dict[str, Any]:
+            path = "weekly-scenarios/scenario-execution.json"
+            return {
+                **payload,
+                path: {
+                    **payload[path],
+                    "recovery_verdict": "PASS",
+                    "performance_verdict": "PASS",
+                    "recovery_sha": B,
+                    "performance_sha": B,
+                },
+            }
+
+        for verdict in ("FAIL", "BLOCKED"):
+
+            def fail_fake(payload: dict[str, Any], v: str = verdict) -> dict[str, Any]:
+                path = "weekly-fake/scenario-execution.json"
+                return {**payload, path: {**payload[path], "required_coverage_verdict": v}}
+
+            gh = MockGH()
+            self.mutate(gh, "weekly", complete_live)
+            self.mutate(gh, "weekly_fake", fail_fake)
+            report = self.assess(gh)
+            assert report["state"] == verdict
+            assert report["full_cadence_contract"] == "NOT_AUTHORIZED"
+
+        # Both lanes green with the same-SHA recovery/performance proofs: still not a
+        # release authorization, but the contract is reported complete.
+        gh = MockGH()
+        self.mutate(gh, "weekly", complete_live)
+        report = self.assess(gh)
+        assert report["state"] == "OBSERVED_PASS", report
+        assert report["full_cadence_contract"] == "PASS"
 
     def test_missing_required_coverage_evidence_refuses_observed_pass(self) -> None:
         """F17: an absent or null verdict is missing evidence, never OBSERVED_PASS."""

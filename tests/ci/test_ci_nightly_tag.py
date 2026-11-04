@@ -193,10 +193,33 @@ def test_scenario_receipt_blocked_or_failed_coverage_refuses_tag() -> None:
         jobs=FULL,
         tags={"ppma-v0.1.0": "s" * 40},
         compare=lambda _: "ahead",
-        scenario_receipt={"candidate_sha": SHA, "required_coverage_verdict": "PASS"},
+        scenario_receipt={
+            "candidate_sha": SHA,
+            "required_coverage_verdict": "PASS",
+            "coverage_manifest_sha256": "d" * 64,
+        },
         receipt_required=True,
     )
     assert decision_pass.tag == "ppma-v0.1.1"
+
+    # F37: a PASS without the reviewed manifest's digest (or a malformed one) refuses.
+    for digest in (None, "not-a-digest", "D" * 64):
+        decision_digest = decide(
+            ref=MAIN,
+            sha=SHA,
+            needs=GREEN,
+            jobs=FULL,
+            tags={"ppma-v0.1.0": "s" * 40},
+            compare=lambda _: "ahead",
+            scenario_receipt={
+                "candidate_sha": SHA,
+                "required_coverage_verdict": "PASS",
+                "coverage_manifest_sha256": digest,
+            },
+            receipt_required=True,
+        )
+        assert decision_digest.tag is None
+        assert "manifest digest" in decision_digest.reason
 
     # F18: a PASS receipt naming another commit is not evidence for this one.
     decision_other = decide(
@@ -486,6 +509,9 @@ def test_the_tag_job_is_last_on_main_and_fetches_what_it_imports() -> None:
     assert "artifacts.json" in receipt  # F32: the listing goes to a file, never a pipe
     assert 'get("outputs",{}).get("ran")' in receipt
     assert "refusing to tag without coverage evidence" in receipt
+    # F37: a PASS receipt's manifest digest must equal coverage.yaml at the tagged SHA.
+    assert "coverage_manifest_sha256" in receipt
+    assert "contents/tests/scenarios/coverage.yaml?ref=$GITHUB_SHA" in receipt
     assert "--scenario-receipt" in tag["steps"][2]["run"]
     assert "scripts.ci_nightly_tag" in tag["steps"][2]["run"]
     # F33: the lane job exposes whether it actually executed tonight.

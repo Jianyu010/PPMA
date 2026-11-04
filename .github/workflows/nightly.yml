@@ -1732,7 +1732,9 @@ jobs:
     needs: [check, soak, live, missions-fake, preflight, scenarios-live]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # main's code only (#342)
-    timeout-minutes: 22 # eighteen-minute fetch, two-minute tagging, plus runner setup
+    # F38: the script fetch (18) plus the receipt fetch (5) plus tagging must fit; 30
+    # leaves slack for runner setup and a slow compare.
+    timeout-minutes: 30 # eighteen-minute fetch, five-minute receipt, two-minute tagging
     continue-on-error: true
     concurrency:
       group: nightly-tag
@@ -1832,6 +1834,20 @@ jobs:
           with open(out, "wb") as handle:
               handle.write(data)
           PY
+          # F37: a PASS receipt must name the reviewed coverage manifest, and the digest
+          # must equal the coverage.yaml at the tagged SHA, or the gate fails closed.
+          receipt_digest=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("coverage_manifest_sha256") or "")' "$RUNNER_TEMP/scenario-receipt/scenario-execution.json")
+          if [ -n "$receipt_digest" ]; then
+            curl -fsSL --connect-timeout 10 --max-time 30 --retry 3 --retry-delay 2 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+              -o "$RUNNER_TEMP/scenario-receipt/coverage.yaml" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/tests/scenarios/coverage.yaml?ref=$GITHUB_SHA"
+            actual_digest=$(python3 -I -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$RUNNER_TEMP/scenario-receipt/coverage.yaml")
+            if [ "$actual_digest" != "$receipt_digest" ]; then
+              echo "::error::the receipt's coverage manifest digest does not match coverage.yaml at $GITHUB_SHA; refusing to tag"
+              exit 1
+            fi
+          fi
           echo "path=$RUNNER_TEMP/scenario-receipt/scenario-execution.json" >> "$GITHUB_OUTPUT"
 
       - name: Tag a green full night and publish its prerelease

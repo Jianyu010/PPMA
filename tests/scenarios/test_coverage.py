@@ -1289,6 +1289,41 @@ def test_load_coverage_rejects_unpinned_replacement_hash(tmp_path: Path) -> None
         load_coverage(tmp_path, entries=entries)
 
 
+def test_load_coverage_rejects_replacement_on_an_active_case(tmp_path: Path) -> None:
+    """F36: a replacement is only for lifecycle transitions, never an active case."""
+    scenario = _make_dummy_scenario()
+    active_case = _make_dummy_case(case_id="active-case")
+    entries = [(scenario, [(active_case, "a" * 64)])]
+    (tmp_path / "coverage.yaml").write_text(
+        yaml.dump(
+            {
+                "version": 1,
+                "capabilities": [
+                    {
+                        "id": "active-repl-cap",
+                        "title": "Active case with replacement",
+                        "description": "An active case must not declare a replacement",
+                        "cadence": "nightly",
+                        "proof_kind": ["F"],
+                        "rows": [{"platform": "linux", "backend": "openai-compat"}],
+                        "cases": [
+                            {
+                                "case": "dummy-scenario/active-case",
+                                "hash": "a" * 64,
+                                "replacement": "dummy-scenario/active-case",
+                                "replacement_hash": "a" * 64,
+                            }
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationProblem, match="only for probation, quarantine or retirement"):
+        load_coverage(tmp_path, entries=entries)
+
+
 def test_load_coverage_rejects_invalid_performance_pack_declaration(tmp_path: Path) -> None:
     """F23: a populated performance pack that violates the pack rules is refused offline."""
     scenario = _make_dummy_scenario(scenario_id="scenario-perf", floor="nightly")

@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 from collections.abc import Callable
@@ -145,6 +146,12 @@ def check_scenario_coverage(
     if cov_verdict != "PASS":
         reason = scenario_receipt.get("required_coverage_reason") or cov_verdict or "missing"
         return False, f"required coverage is {cov_verdict or 'missing'}: {reason}"
+    # F37: a PASS verdict must name the reviewed coverage manifest it was evaluated
+    # against; the receipt step additionally compares the digest with the coverage.yaml
+    # at the tagged SHA before this gate ever sees the receipt.
+    manifest_digest = scenario_receipt.get("coverage_manifest_sha256")
+    if re.fullmatch(r"[0-9a-f]{64}", str(manifest_digest or "")) is None:
+        return False, "required coverage manifest digest is missing or malformed"
     return True, ""
 
 
