@@ -12,11 +12,11 @@ family: runtime
 feature_issue: 2044
 owner: "@Jianyu010"
 status: active
-floor: weekly
+floor: nightly
 floor_reason: >-
-  #2044 planned these as nightly anchors, but the nightly fake-row minute budget is already
-  44/45 used (schema.NIGHTLY_FAKE_MINUTE_BUDGET), so the cases land on the weekly floor —
-  the same rehearsal row as the runtime recovery scenarios (#2048) — until the owner raises
-  the cap or frees headroom. The cases are deterministic (D7 fake row, zero calls) and
-  offline.
+  Delivery order 1 nightly data safety (#2044, owner plan 2026-10-29): restart
+  durability and zero-network replay are the daily anchors beneath the weekly
+  rollback drill. The nightly fake-row minute budget is 120 since #2045 raised
+  it (was 45), and these three cases fit it (26 of the remaining 28 doubled
+  minutes). The cases are deterministic (D7 fake row, zero calls) and offline.
 hard_invariants: default

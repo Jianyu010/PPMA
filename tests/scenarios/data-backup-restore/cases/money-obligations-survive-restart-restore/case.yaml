@@ -1,21 +1,24 @@
 id: money-obligations-survive-restart-restore
 title: Money reservations and unresolved liabilities survive a restart and a restore; an exhausted budget refuses
-# #2044 data safety (weekly floor pending nightly fake-row budget): the monetary obligations a backup names must come back exactly —
+# #2044 nightly data safety: the monetary obligations a backup names must come back exactly —
 # an unknown-cost reservation, a crash_pending one and a settled cost keep their statuses and
 # balances across a restart and a restore, and once the budget is exhausted every further
-# reservation refuses before any egress. An uncertain outbound call can never be released as
+# reservation refuses at the ledger. (The reserve-before-egress ordering is the dispatch
+# egress gate's property — the M4 money mechanisms — unit-covered by the referenced
+# test_budget_backup_recovery.py; this row proves the ledger semantics that gate relies on
+# survive restart and restore.) An uncertain outbound call can never be released as
 # unsent. Integrates tests/bootstrap/test_budget_backup_recovery.py's ledger onto the live
 # runtime row: the budget ledger is the data directory's own database, the runtime runs the
 # domain flow around it, and the entrypoint compares the restored copy against the backup's
 # snapshot. Fake row (D7): the real SqliteMonetaryBudget and the real online backup run for
 # real; only the engine is a scripted offline stub — never a live row.
-tier: weekly
+tier: nightly
 status: probation
 implementation: automated
 differs_by: state
 platforms: [linux, macos, windows]
 backends: [fake]
-budget: {calls: 1, minutes: 3}
+budget: {calls: 1, minutes: 2}
 setup: {profile: fresh, ceilings: {daily: 100, dispatch: 100}}
 steps:
   - engine: {set: fake}

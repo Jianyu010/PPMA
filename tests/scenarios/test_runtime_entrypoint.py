@@ -321,7 +321,8 @@ def test_every_runtime_case_is_automated_and_admitted() -> None:
         case = _checked_in(case_id)
         assert case.implementation == "automated"
         assert case.status == "probation"
-        assert case.tier == "weekly"
+        # #2048's recovery edges are weekly; #2044's restart anchors are nightly.
+        assert case.tier in ("nightly", "weekly")
         assert case.backends == ["fake"]
         runtime._admit(case)
 

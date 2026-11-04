@@ -1,13 +1,13 @@
 id: backup-restore-continues-service
 title: A backup restores into an empty directory and the restored service answers new work
-# #2044 data safety (weekly floor pending nightly fake-row budget): the owner flow end to end — work is accepted, a question is
+# #2044 nightly data safety: the owner flow end to end — work is accepted, a question is
 # pending at the feed, the live data directory is copied, and the copy restores into an
 # empty directory the next generation serves from. The restored server must hold the same
 # authoritative state (the accepted event, its decision, the feed thread) and still answer
 # new work, and the obligations the backup held must match what the restore produced. Fake
 # row (D7): the online backup, the restore checks and the Committer over real SQLite run
 # for real; only the engine is a scripted offline stub — never a live row.
-tier: weekly
+tier: nightly
 status: probation
 implementation: automated
 differs_by: state

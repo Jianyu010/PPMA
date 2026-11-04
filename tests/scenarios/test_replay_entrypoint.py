@@ -61,6 +61,24 @@ def test_the_replay_case_runs_on_the_fake_row(tmp_path: Path) -> None:
     assert log.rstrip().endswith("unsettled: 0")
 
 
+def test_a_take_exception_is_a_failing_case_not_blocked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec §7.2: a failure inside a take (a fired trap, a refused event) is a failing
+    case with failure_code step_failed, never a BLOCKED runner-unavailable receipt."""
+    case = _checked_in("replay-completes-with-engines-trapped")
+
+    async def boom(self: Any, cassette: Any, *, replay: bool) -> None:
+        raise RuntimeError("synthetic take failure")
+
+    monkeypatch.setattr(replay._Run, "take", boom)
+    receipt = replay.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert "blocked" not in receipt
+    assert receipt["hard_invariants"] is False
+    assert receipt["failure_code"] == "step_failed"
+    assert receipt["calls_used"] == 0
+
+
 def test_a_live_backend_is_blocked_before_any_build(tmp_path: Path) -> None:
     case = _checked_in("replay-completes-with-engines-trapped").model_dump(mode="json")
     receipt = replay.run_case(
@@ -156,7 +174,7 @@ def test_every_replay_case_is_automated_and_admitted() -> None:
     case = _checked_in("replay-completes-with-engines-trapped")
     assert case.implementation == "automated"
     assert case.status == "probation"
-    assert case.tier == "weekly"
+    assert case.tier == "nightly"
     assert case.backends == ["fake"]
     events = replay._admit(case)
     assert len(events) == 2

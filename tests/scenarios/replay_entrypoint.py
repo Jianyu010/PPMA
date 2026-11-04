@@ -34,6 +34,7 @@ import ppma.bootstrap as bootstrap
 import ppma.bootstrap.wiring as wiring
 from ppma.bootstrap import build
 from ppma_contracts.ids import ULID_PATTERN
+from ppma_contracts.ingest import MessageBatch
 from tests.api import helpers
 from tests.api import system_helpers as v0
 from tests.scenarios.invariants import REQUIRED_FILES
@@ -193,11 +194,19 @@ class _Run:
         decisions = await v0.records(app, "decisions/")
         for event in self.events:
             before = len(decisions)
-            await v0.post(app, self._message(event))
-            self.posted += 1
+            message = self._message(event)
+            posted = await helpers.request(
+                app,
+                "POST",
+                f"/v0/spaces/{SPACE}/messages",
+                headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+                body=helpers.json_body(MessageBatch(messages=[message])),
+            )
+            assert posted.status == 202, f"the event post answered {posted.status}"
             decisions = await v0.wait_for(partial(_decisions_after, app, before))
-            assert len(decisions) > before
+            assert len(decisions) > before, "the accepted event was not decided"
             assert await app.state.runtime.settle(10.0), "event work did not settle"
+            self.posted += 1  # counted only once acceptance and a decision are proven
         assert await app.state.runtime.settle(10.0), "final work did not settle"
         self.ledger = [entry.model_dump(mode="json") for entry in await v0.ledger_messages(app)]
         self.surface = await v0.records(app, "surface/entries/")
@@ -338,29 +347,39 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
                 kwargs.setdefault("clock", lambda: AT)
                 return fixed_wire(*args, **kwargs)
 
+            take_error: str | None = None
             try:
                 bootstrap._wire = wired
                 bootstrap._utcnow = lambda: AT
                 setattr(bootstrap, _ULID_ATTR, _ids())
-                asyncio.run(
-                    asyncio.wait_for(
-                        record.take(cassette, replay=False), timeout=deadline - time.monotonic()
+                try:
+                    asyncio.run(
+                        asyncio.wait_for(
+                            record.take(cassette, replay=False),
+                            timeout=deadline - time.monotonic(),
+                        )
                     )
-                )
-                recorded_asks = record.tally.get("live", {}).get("asks", 0)
-                if not cassette.is_file():
-                    problems.append("the recording wrote no cassette")
-                if recorded_asks <= 0:
-                    problems.append("the recording made no real ask")
+                except Exception as exc:
+                    take_error = f"record take failed: {type(exc).__name__}"
+                if take_error is None:
+                    recorded_asks = record.tally.get("live", {}).get("asks", 0)
+                    if not cassette.is_file():
+                        problems.append("the recording wrote no cassette")
+                    if recorded_asks <= 0:
+                        problems.append("the recording made no real ask")
 
-                for name in TRAPPED_CONSTRUCTORS:
-                    setattr(wiring, name, _no_engine)
-                setattr(bootstrap, _ULID_ATTR, _ids())
-                asyncio.run(
-                    asyncio.wait_for(
-                        replay.take(cassette, replay=True), timeout=deadline - time.monotonic()
-                    )
-                )
+                    for name in TRAPPED_CONSTRUCTORS:
+                        setattr(wiring, name, _no_engine)
+                    setattr(bootstrap, _ULID_ATTR, _ids())
+                    try:
+                        asyncio.run(
+                            asyncio.wait_for(
+                                replay.take(cassette, replay=True),
+                                timeout=deadline - time.monotonic(),
+                            )
+                        )
+                    except Exception as exc:
+                        take_error = f"replay take failed: {type(exc).__name__}"
             finally:
                 bootstrap._wire = fixed_wire
                 bootstrap._utcnow = fixed_utcnow
@@ -368,6 +387,30 @@ def run_case(case: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
                 for name, original in saved_constructors.items():
                     setattr(wiring, name, original)
 
+            if take_error is not None:
+                # A failure inside a take is a failing case (spec §7.2), never BLOCKED:
+                # the traps raise AssertionError exactly when a live engine is built, and a
+                # refused event or an undecided trigger is product breakage, not an
+                # unavailable runner.
+                problems.append(take_error)
+                for index in range(len(events)):
+                    steps[index] = record.posted > index and replay.posted > index
+                replay_block = {
+                    "same_domain": False,
+                    "recorded_asks": record.tally.get("live", {}).get("asks", 0),
+                    "live_asks": replay.tally.get("live", {}).get("asks", -1),
+                    "hits_asks": replay.tally.get("hits", {}).get("asks", 0),
+                }
+                problems.extend(record.problems)
+                problems.extend(replay.problems)
+                _write_evidence(directory, replay, replay_block, problems, errors.lines)
+                return {
+                    "steps": steps,
+                    "predicates": _predicates(checked, directory),
+                    "hard_invariants": False,
+                    "calls_used": 0,
+                    "failure_code": "step_failed",
+                }
             same_domain = _canonical(record.ledger) == _canonical(replay.ledger) and _canonical(
                 record.surface
             ) == _canonical(replay.surface)

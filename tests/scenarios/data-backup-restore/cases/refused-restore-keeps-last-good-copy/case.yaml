@@ -1,6 +1,6 @@
 id: refused-restore-keeps-last-good-copy
 title: A corrupt or newer copy and a non-empty target are refused; the last good copy still restores
-# #2044 data safety (weekly floor pending nightly fake-row budget): every refusal path the
+# #2044 nightly data safety: every refusal path the
 # product documents, in one flow. The live data directory is copied into two backup roots.
 # Each sabotage gets a fresh secondary copy, so every refusal is isolated: a copy corrupted
 # at its database (hash/integrity refusal), then a fresh copy corrupted at its manifest (a
@@ -11,7 +11,7 @@ title: A corrupt or newer copy and a non-empty target are refused; the last good
 # superseded same-version copy, so the last usable copy lives in another root.) Fake row
 # (D7): the real check_copy checks, the empty-target guard and the Committer over real
 # SQLite run for real; only the engine is a scripted offline stub — never a live row.
-tier: weekly
+tier: nightly
 status: probation
 implementation: automated
 differs_by: state

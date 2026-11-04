@@ -226,7 +226,7 @@ def test_every_backup_case_is_automated_and_admitted() -> None:
         case = _checked_in(case_id)
         assert case.implementation == "automated"
         assert case.status == "probation"
-        assert case.tier == "weekly"
+        assert case.tier == "nightly"
         assert case.backends == ["fake"]
         backup._admit(case)
 

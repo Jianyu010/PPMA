@@ -6,18 +6,23 @@ goal: >
   continues — same authoritative state, same outstanding obligations — while a corrupt or
   newer copy and a non-empty restore target are refused without damaging what already
   works, and the monetary obligations the backup names survive a restart and a restore
-  exactly, with an exhausted budget refusing before any egress. The cases run the real
-  Committer over SQLite, the real online backup and the real restore checks; only the
+  exactly, with an exhausted budget refusing further reservations at the ledger. (The
+  reserve-before-egress ordering itself is the dispatch egress gate's property, owned by
+  the M4 money mechanisms and unit-covered in tests/bootstrap/test_budget_backup_recovery.py;
+  this row proves the ledger semantics that gate relies on survive.) The cases run the
+  real Committer over SQLite, the real online backup and the real restore checks; only the
   engine is a scripted offline stub — rehearsal-grade evidence on the fake row (D7), never
   a live-row observation.
 family: data
 feature_issue: 2044
 owner: "@Jianyu010"
 status: active
-floor: weekly
+floor: nightly
 floor_reason: >-
-  #2044 planned these as nightly anchors, but the nightly fake-row minute budget is already
-  44/45 used (schema.NIGHTLY_FAKE_MINUTE_BUDGET), so the cases land on the weekly floor —
-  the same rehearsal row as the runtime recovery scenarios — until the owner raises the cap
-  or frees headroom. They are deterministic (D7 fake row, zero calls) and offline.
+  Delivery order 1 nightly data safety (#2044, owner plan 2026-10-29): backup
+  continuation is the daily data-safety proof; candidate installation and
+  operational rollback belong to the weekly drill. The nightly fake-row minute
+  budget is 120 since #2045 raised it (was 45), and these three cases fit it
+  (the runtime-restart family takes 26 of the remaining 28 doubled minutes).
+  The cases are deterministic (D7 fake row, zero calls) and offline.
 hard_invariants: default
