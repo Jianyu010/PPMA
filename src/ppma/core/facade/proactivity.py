@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ppma.core import proactivity
+from ppma.core.asking import Cost
 from ppma.core.decisions import ActivationDecision, BasisRef
 from ppma.core.facade.commits import Commit, decision
 
@@ -47,7 +48,7 @@ class Proactivity:
             return decision(
                 decision_id,
                 rationale=f"the owner set proactivity to {found.name} ({found.value})",
-                basis=(BasisRef("owner", f"proactivity:{found.name}"),),
+                basis=(BasisRef("owner", f"proactivity:{found.name}"), Cost().basis()),
                 deltas=(delta,),
                 expected_version=version,
             )
