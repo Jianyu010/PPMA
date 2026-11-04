@@ -9,8 +9,10 @@ status: probation
 # timing race. The restart step boots a fresh SDK runtime on the same durable store: its
 # recovery finds the command left STARTED and the reconcile hook reads the chat's own
 # history, finds exactly the one recorded message, and finishes the command executed with
-# the provider message_id. Upstream holds exactly one send: recovery never sends a second
-# one, and the fake's uuid dedup would return the same message_id if it ever did.
+# the provider message_id. The restart step itself fails when the crash left nothing
+# STARTED, so an ordinary inline send cannot masquerade as the reconciliation. Upstream
+# holds exactly one send: recovery never sends a second one, and the fake's uuid dedup
+# would return the same message_id if it ever did.
 implementation: automated
 entrypoint: tests/scenarios/connector_entrypoint.py::run_case
 differs_by: state

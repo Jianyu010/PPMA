@@ -25,6 +25,9 @@ predicates:
   - ledger: {kind: event, app: gmail, type: gmail.message_received, count: 3}
   - upstream: {calls: {method: POST}, count: 0}
   - upstream: {events: {where: {labelIds: "~UNREAD"}}, count: 3}
+  # The expired-history 404 must force a fresh listing: two paged imports of three mails
+  # answer four messages.list calls; a swallowed 404 would leave the second import unread.
+  - upstream: {calls: {method: GET, path: "~users/me/messages$"}, count: 4}
   - artifact: {pattern: offline-gmail-upstream-token, count: 0}
 source_tests:
   - connectors/gmail/tests/test_gmail.py

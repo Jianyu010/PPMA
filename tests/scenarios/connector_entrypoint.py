@@ -1094,6 +1094,17 @@ def _wire_feishu(ctx: _Ctx) -> Wired:
     if ctx.setup.get("fault") == "feishu-crash-after-send":
 
         async def rebuild() -> None:
+            # The crash must have left the send STARTED: a restart that recovers nothing
+            # proves nothing, and the step fails instead of passing on an ordinary send.
+            with wired.runtime.transaction() as conn:
+                started = [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT type FROM commands WHERE state = 'started'"
+                    ).fetchall()
+                ]
+            if "feishu.send_text" not in started:
+                raise RuntimeError("the crash left no STARTED send to recover")
             # The app process restarts on its durable store: the saved pairing credential
             # is restored exactly as NativePairing.run() would, the SDK recovers the command
             # the crash left STARTED, and the reconcile hook finishes it — never re-sending.
@@ -1182,14 +1193,26 @@ BEHAVIORS: dict[str, Callable[[_Ctx], _Behavior]] = {
     "feishu-send": lambda ctx: _Effect(_issue_feishu_send(ctx)),
 }
 
-FAULTS = frozenset(
-    {
-        "gcal-busy-slot",
-        "gcal-other-instance-event",
-        "feishu-crash-after-send",
-        "code-claim-race",
-    }
-)
+FAULTS: dict[str, frozenset[str]] = {
+    "gcal": frozenset({"gcal-busy-slot", "gcal-other-instance-event"}),
+    "feishu": frozenset({"feishu-crash-after-send"}),
+    "code": frozenset({"code-claim-race"}),
+}
+"""The named fixture faults each connector's wiring implements, refused before build."""
+
+ISSUE_CONNECTORS: dict[str, str] = {
+    "gcal-add-block": "gcal",
+    "gcal-move-block": "gcal",
+    "gcal-freebusy-read": "gcal",
+    "code-claim": "code",
+    "code-release": "code",
+    "code-claim-race": "code",
+    "obsidian-create": "obsidian",
+    "anki-add-note": "anki",
+    "feishu-send": "feishu",
+}
+"""Which connector each issue template belongs to, so a template cannot be earned on the
+wrong connector's request steps (the wirings would silently skip the fixture)."""
 
 PERTURBS: dict[str, frozenset[str]] = {
     "gmail": frozenset({"gmail-expire-history"}),
@@ -1255,14 +1278,17 @@ def _admit(case: Case) -> None:
     if case.setup.get("writes") and connector not in WRITES_CONNECTORS:
         raise Unsupported(f"connector {connector!r} has no write-enabled manifest variant")
     fault = case.setup.get("fault")
-    if fault is not None and fault not in FAULTS:
-        raise Unsupported(f"fault {fault!r} (supported: {sorted(FAULTS)})")
+    if fault is not None and fault not in FAULTS.get(connector, frozenset()):
+        raise Unsupported(f"no fault named {fault!r} for connector {connector!r}")
     issues = case.setup.get("issue", [])
     if not isinstance(issues, list) or not all(isinstance(i, str) for i in issues):
         raise Unsupported("issue must be a list of command template names")
     unknown = [name for name in issues if name not in ISSUES]
     if unknown:
         raise Unsupported(f"unknown issue templates {unknown}")
+    wrong = [name for name in issues if ISSUE_CONNECTORS.get(name) != connector]
+    if wrong:
+        raise Unsupported(f"issue templates {wrong} do not belong to connector {connector!r}")
     requests = 0
     for step in case.steps:
         kind, value = next(iter(step.items()))
@@ -1814,7 +1840,7 @@ async def _attempt(
                             )
                         ctx.token = token
                     wired = WIRE[connector](ctx)
-                    if checked.setup.get("fault") == "code-claim-race":
+                    if checked.setup.get("fault") == "code-claim-race" and connector == "code":
                         _arm_code_race(ctx)
                     if wired.pairing is not None:
                         await _link_pairing(owner, wired, connector, deadline, notes)
@@ -1843,7 +1869,15 @@ async def _attempt(
             if wired is not None:
                 await wired.close()
     if wired is None:
-        upstream = {"synthetic": True, "stub": "none", "label": SYNTHETIC_LABEL}
+        upstream = {
+            "synthetic": True,
+            "stub": "none",
+            "label": SYNTHETIC_LABEL,
+            # Empty collections, so an `upstream` predicate still evaluates (and fails
+            # closed on the absence) instead of raising KeyError in `_upstream_count` (#2317 F1).
+            "requests": [],
+            "records": {},
+        }
     else:
         try:
             upstream = wired.snapshot()
@@ -1853,6 +1887,8 @@ async def _attempt(
                 "synthetic": True,
                 "stub": "unreadable",
                 "label": SYNTHETIC_LABEL,
+                "requests": [],
+                "records": {},
             }
     return {
         "steps": steps,

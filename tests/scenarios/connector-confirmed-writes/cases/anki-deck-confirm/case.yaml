@@ -35,6 +35,9 @@ predicates:
       where: {result.verified_in_anki: "~True"}
       count: 1
   - upstream: {events: {where: {fields: "~Scenario added note"}}, count: 1}
+  # The wiped per-deck cursors must force a fresh read of both decks: two syncs answer two
+  # cardReviews calls each; a perturb that missed its keys would leave only the first two.
+  - upstream: {calls: {method: POST, path: /anki/cardReviews}, count: 4}
   - artifact: {pattern: '"Front": "Scenario added note"', files: upstream.json, count: 1}
 source_tests:
   - connectors/anki/tests/test_connector.py

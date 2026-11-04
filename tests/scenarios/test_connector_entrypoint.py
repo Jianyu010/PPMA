@@ -478,3 +478,56 @@ def test_a_weekly_edge_case_with_an_unsupported_shape_is_blocked_before_any_buil
     assert set(receipt) == {"blocked", "calls_used"}
     assert receipt["calls_used"] == 0
     assert reason in receipt["blocked"]
+
+
+def test_a_wiring_failure_is_scored_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F1: a provisioning/wiring failure must not escape run_case as an uncaught KeyError.
+
+    The upstream snapshot fallback carries empty collections, so an `upstream` predicate
+    evaluates (and fails closed on the absence) and the attempt is scored as failed steps,
+    never as a driver crash.
+    """
+
+    def broken_wire(ctx: Any) -> Any:
+        raise RuntimeError("wire failure")
+
+    monkeypatch.setitem(connector.WIRE, "gmail", broken_wire)
+    case = _checked_in("gmail-read-only-cursor")
+    receipt = connector.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [False] * len(case.steps)
+    assert receipt["hard_invariants"] is False
+    log = (tmp_path / "log.txt").read_text(encoding="utf-8")
+    assert "attempt stopped: RuntimeError" in log
+
+
+@pytest.mark.parametrize(
+    ("case_id", "change", "reason"),
+    [
+        (
+            "gmail-read-only-cursor",
+            {"setup": {"connector": "gmail", "fault": "gcal-busy-slot"}},
+            "no fault named 'gcal-busy-slot' for connector 'gmail'",
+        ),
+        (
+            "gcal-add-block-verified-upstream",
+            {"setup": {"connector": "gcal", "issue": ["code-claim"]}},
+            "do not belong to connector 'gcal'",
+        ),
+    ],
+)
+def test_a_cross_connector_fixture_name_is_refused_before_any_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_id: str,
+    change: dict[str, Any],
+    reason: str,
+) -> None:
+    """F2: faults and issue templates belong to one connector and cannot cross."""
+    monkeypatch.setattr(connector, "build", lambda *a, **k: pytest.fail("built a refused case"))
+    body = _mutated(_checked_in(case_id), **change)
+    receipt = connector.run_case(body, _fake_context(tmp_path))
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert receipt["calls_used"] == 0
+    assert reason in receipt["blocked"]
