@@ -74,7 +74,12 @@ entries:
   - paths: [connectors/eventkit/*, connectors/obsidian/*]
     scenarios: [linking-native-app]
   - paths: [connectors/*]
-    scenarios: [apps-sender-receiver-roundtrip, connector-calendar, connector-smoke]
+    scenarios:
+      - apps-sender-receiver-roundtrip
+      - connector-calendar
+      - connector-confirmed-writes
+      - connector-mail-and-code
+      - connector-smoke
 
   # The contracts and conformance fixtures are what the core rules are stated against.
   - paths: [contracts/*, conformance/*]
@@ -87,6 +92,8 @@ entries:
       - backends-same-answer
       - commands-and-outcomes
       - connector-calendar
+      - connector-confirmed-writes
+      - connector-mail-and-code
       - connector-smoke
       - core-asking-discipline
       - core-confidence
@@ -107,6 +114,11 @@ entries:
   # to it only moves the smoke rows.
   - paths: [tests/scenarios/connector_smoke_entrypoint.py]
     scenarios: [connector-smoke]
+
+  # The connector entrypoint is the weekly edge slice's plumbing; a change to it moves the
+  # three connector scenarios' weekly rows.
+  - paths: [tests/scenarios/connector_entrypoint.py]
+    scenarios: [connector-calendar, connector-confirmed-writes, connector-mail-and-code]
 
   # A dependency bump can change any engine answer and the install path.
   - paths: [pyproject.toml, uv.lock]

@@ -1,0 +1,31 @@
+id: outlook-import-resync
+title: History imports once and a resync reports only the diff
+tier: weekly
+status: probation
+# Executed by connector_entrypoint.py (#2050): FakeGraph seeds two events. The first sync
+# is one import session (import.started/import.finished) carrying both outlook.event_added
+# rows; the perturb step then adds one event and edits another upstream, and the second
+# sync's snapshot diff must report exactly the new added row and the one change — the
+# original import is never re-emitted, so late upstream edits land as one honest diff.
+implementation: automated
+entrypoint: tests/scenarios/connector_entrypoint.py::run_case
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget: {calls: 24, minutes: 6}
+setup: {connector: outlook}
+steps:
+  - sync: true
+  - wait: settled
+  - perturb: outlook-late-changes
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: event, app: outlook, type: import.finished, count: 1}
+  - ledger: {kind: event, app: outlook, type: outlook.event_added, count: 3}
+  - ledger: {kind: event, app: outlook, type: outlook.event_changed, count: 1}
+  - upstream: {events: {where: {subject: "~edited"}}, count: 1}
+  - upstream: {events: {where: {subject: Scenario late event}}, count: 1}
+source_tests:
+  - connectors/outlook/tests/test_connector.py
+  - connectors/outlook/tests/test_graph.py

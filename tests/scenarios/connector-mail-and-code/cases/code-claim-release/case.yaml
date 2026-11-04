@@ -1,0 +1,42 @@
+id: code-claim-release
+title: An issue is claimed, held, and released through the real connector
+tier: weekly
+status: probation
+# Executed by connector_entrypoint.py (#2050): the scripted engine issues code.claim_issue,
+# whose 0.8 threshold PPMA cannot auto-execute at the fake row's calibrated confidence, so
+# the owner answers the feed question and the command then executes through the real
+# connector against FakeGitHub. The claim is PPMA's own account's (an assignee), so a sync
+# reports the holder as ppma; the release request earns code.release_claim, which removes
+# only PPMA's own assignment, and the next sync hands the issue back.
+implementation: automated
+entrypoint: tests/scenarios/connector_entrypoint.py::run_case
+differs_by: route
+platforms: [linux]
+backends: [fake]
+budget: {calls: 24, minutes: 8}
+setup: {connector: code, issue: [code-claim, code-release]}
+steps:
+  - request: Claim issue 7 for the scenario work.
+  - answer: {match: "claim", option: 0}
+  - wait: settled
+  - sync: true
+  - wait: settled
+  - request: Release the claim on issue 7.
+  - wait: settled
+  - sync: true
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: code, type: code.claim_issue, count: 1}
+  - ledger: {kind: outcome, app: code, type: code.claim_issue, where: {status: executed}, count: 1}
+  - ledger: {kind: outcome, app: code, type: code.claim_issue, where: {result.via: assign}, count: 1}
+  - ledger: {kind: command, app: code, type: code.release_claim, count: 1}
+  - ledger: {kind: outcome, app: code, type: code.release_claim, where: {status: executed}, count: 1}
+  - ledger: {kind: event, app: code, type: app.holder, where: {payload.holder: ppma}, count: 1}
+  - ledger: {kind: event, app: code, type: app.holder, count: ">=2"}
+  - upstream: {events: {where: {assignees: "~ppma-bot"}}, count: 0}
+  - upstream: {events: {where: {labels: "~status/claimed"}}, count: 0}
+  - artifact: {pattern: offline-github-token, count: 0}
+source_tests:
+  - connectors/code/tests/test_claims.py
+  - connectors/code/tests/test_holders.py
+  - connectors/code/tests/conftest.py

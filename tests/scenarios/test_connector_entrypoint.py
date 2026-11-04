@@ -10,6 +10,7 @@ build, and the new ``sync`` step and ``upstream`` predicate shapes fail closed.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -226,8 +227,8 @@ def test_token_leak_predicates_use_the_actual_tokens(case_id: str, token: str) -
     [
         (
             "gcal-add-block-verified-upstream",
-            {"setup": {"connector": "gmail"}},
-            "connector 'gmail'",
+            {"setup": {"connector": "eventkit"}},
+            "connector 'eventkit'",
         ),
         (
             "gcal-add-block-verified-upstream",
@@ -237,12 +238,12 @@ def test_token_leak_predicates_use_the_actual_tokens(case_id: str, token: str) -
         (
             "gcal-add-block-verified-upstream",
             {"steps": [{"request": "a"}, {"request": "b"}]},
-            "exactly one request",
+            "each request step earns one issue template",
         ),
         (
             "gcal-add-block-verified-upstream",
             {"steps": [{"request": "a"}, {"restart": True}]},
-            "step restart",
+            "restart is wired only for the feishu ambiguous-send row",
         ),
         (
             "gcal-add-block-verified-upstream",
@@ -323,7 +324,16 @@ def test_every_connector_case_is_automated_and_admitted() -> None:
     }
     assert automated == {
         "gcal-add-block-verified-upstream",
+        "gcal-conflict-freebusy-recheck",
+        "gcal-move-block-scope-refused",
         "gcal-revoked-grant-add-refused",
+        "gmail-read-only-cursor",
+        "outlook-import-resync",
+        "code-claim-release",
+        "code-holder-race",
+        "obsidian-lifecycle-confirm",
+        "anki-deck-confirm",
+        "feishu-ambiguous-send",
     }
     for case_id in automated:
         case = _checked_in(case_id)
@@ -350,3 +360,121 @@ def test_a_tampered_expectation_fails_instead_of_passing(tmp_path: Path) -> None
     receipt = connector.run_case(body, _fake_context(tmp_path))
     assert receipt["steps"] == [True, True]
     assert receipt["predicates"] == [False], "a refused write is never an executed effect"
+
+
+# ---------------------------------------------------------------- the weekly edge rows (#2050)
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    [
+        "gcal-conflict-freebusy-recheck",
+        "gcal-move-block-scope-refused",
+        "gmail-read-only-cursor",
+        "outlook-import-resync",
+        "code-claim-release",
+        "code-holder-race",
+        "obsidian-lifecycle-confirm",
+        "anki-deck-confirm",
+        "feishu-ambiguous-send",
+    ],
+)
+def test_a_weekly_edge_case_rehearses_on_the_fake_row(tmp_path: Path, case_id: str) -> None:
+    """Each checked-in weekly edge case runs end to end offline, zero model calls."""
+    case = _checked_in(case_id)
+    receipt = connector.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * len(case.steps), (tmp_path / "log.txt").read_text()
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    assert receipt["hard_invariants"] is True
+    assert receipt["calls_used"] == 0
+    assert case_checks.assess(tmp_path).verified()
+    upstream = (tmp_path / "upstream.json").read_text(encoding="utf-8")
+    assert '"synthetic": true' in upstream
+
+
+def test_the_ambiguous_send_runs_exactly_one_send_after_the_restart(tmp_path: Path) -> None:
+    """The reconcile path proves the restart, not just the final state: the ledger records the
+    executed outcome only the recovery could have produced, and upstream saw one POST."""
+    case = _checked_in("feishu-ambiguous-send")
+    receipt = connector.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+    assert receipt["predicates"] == [True] * len(case.predicates)
+    upstream = json.loads((tmp_path / "upstream.json").read_text(encoding="utf-8"))
+    sends = [row for row in upstream["requests"] if row[0] == "POST" and "messages" in row[1]]
+    assert len(sends) == 1, "recovery never re-sent the message"
+    assert len(upstream["sent"]) == 1
+    assert upstream["sent"][0][2], "the provider uuid (the command id) is recorded"
+
+
+def test_the_lost_race_is_never_an_executed_claim(tmp_path: Path) -> None:
+    """A counterexample: the competing owner must not read as PPMA holding the issue."""
+    case = _checked_in("code-holder-race")
+    body = case.model_dump(mode="json")
+    body["predicates"] = [
+        {
+            "ledger": {
+                "kind": "outcome",
+                "app": "code",
+                "type": "code.claim_issue",
+                "where": {"status": "executed"},
+                "count": 1,
+            }
+        },
+    ]
+    receipt = connector.run_case(body, _fake_context(tmp_path))
+    assert receipt["steps"] == [True] * len(case.steps)
+    assert receipt["predicates"] == [False], "a lost race is never an executed claim"
+
+
+@pytest.mark.parametrize(
+    ("case_id", "change", "reason"),
+    [
+        (
+            "gmail-read-only-cursor",
+            {"setup": {"connector": "gmail"}, "steps": [{"request": "read my mail"}]},
+            "each request step earns one issue template",
+        ),
+        (
+            "gmail-read-only-cursor",
+            {"steps": [{"perturb": "gmail-unknown-fault"}]},
+            "no perturb named 'gmail-unknown-fault' for connector 'gmail'",
+        ),
+        (
+            "gmail-read-only-cursor",
+            {"setup": {"connector": "gmail", "fault": "gmail-expire-history"}},
+            "fault",
+        ),
+        (
+            "feishu-ambiguous-send",
+            {
+                "steps": [
+                    {"request": "Send the scenario message to the chat."},
+                    {"answer": {"match": "send", "option": 0}},
+                    {"wait": "settled"},
+                    {"restart": True},
+                    {"sync": True},
+                    {"wait": "settled"},
+                ],
+                "setup": {"connector": "feishu", "issue": ["feishu-send"]},
+            },
+            "restart is wired only for the feishu ambiguous-send row",
+        ),
+        (
+            "code-claim-release",
+            {"setup": {"connector": "code", "issue": ["code-claim"]}},
+            "each request step earns one issue template",
+        ),
+    ],
+)
+def test_a_weekly_edge_case_with_an_unsupported_shape_is_blocked_before_any_build(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    case_id: str,
+    change: dict[str, Any],
+    reason: str,
+) -> None:
+    monkeypatch.setattr(connector, "build", lambda *a, **k: pytest.fail("built a refused case"))
+    body = _mutated(_checked_in(case_id), **change)
+    receipt = connector.run_case(body, _fake_context(tmp_path))
+    assert set(receipt) == {"blocked", "calls_used"}
+    assert receipt["calls_used"] == 0
+    assert reason in receipt["blocked"]

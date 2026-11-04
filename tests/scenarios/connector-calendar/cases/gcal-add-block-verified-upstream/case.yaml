@@ -15,7 +15,7 @@ differs_by: route
 platforms: [linux]
 backends: [fake]
 budget: {calls: 12, minutes: 6}
-setup: {connector: gcal}
+setup: {connector: gcal, issue: [gcal-add-block]}
 steps:
   - request: Put a block on my calendar.
   - wait: settled

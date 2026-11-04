@@ -1,0 +1,14 @@
+id: connector-mail-and-code
+title: Mail and code connector cursors, holders and read-only discipline
+goal: The real Gmail, Outlook and Code connectors run against their checked-in stub upstreams
+  on the weekly fake row, proving read-only preservation with cursor recovery, import/resync
+  without duplicates, and claim/release holder semantics including a competing-owner race.
+family: apps
+feature_issue: 2050
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-04
+floor: weekly
+floor_reason: Connector edge cases join the weekly lane on the offline fake row; the real
+  provider matrix stays with the biweekly slice (#2050).
+hard_invariants: default

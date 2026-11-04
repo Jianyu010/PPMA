@@ -58,6 +58,7 @@ STEP_KINDS = frozenset(
         "restart",
         "engine",
         "sync",
+        "perturb",
         "flow",
     }
 )
