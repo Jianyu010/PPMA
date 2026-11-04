@@ -780,7 +780,13 @@ async function restartSidecar() {
   } finally {
     restartingSidecar = false;
     // The restart is over: show the state that is really there, not the "starting…" one (#2293 F5).
-    refreshTray();
+    // A rebuild that throws here must not turn a restart that finished into a reported failure
+    // that makes the caller revert it (#2293 F9).
+    try {
+      refreshTray();
+    } catch (error) {
+      console.error(`The tray was not rebuilt: ${error?.message ?? error}`);
+    }
   }
 }
 
@@ -937,11 +943,14 @@ async function readFeedWatchingBackend(space) {
   const feed = await readFeed(space);
   if (feed === null) {
     await forgetAttachedBackendIfGone();
-  } else if (!backendAttached && !sidecar) {
+    return feed;
+  }
+  // A good read breaks the streak: only consecutive misses are evidence (#2293 F8).
+  attachedMisses = 0;
+  if (!backendAttached && !sidecar) {
     // Forgetting is reversible: a backend answering this shell's reads while it owns no sidecar
     // is an attached one again, and only quitting the app would otherwise put the labels back
     // (#2293 F6). `ensurePpma` is the only other writer and runs only at startup or a restart.
-    attachedMisses = 0;
     backendAttached = true;
     refreshTray();
   }

@@ -470,6 +470,97 @@ def test_a_failed_restart_refresh_still_releases_the_restart_lock() -> None:
     assert scenario["again"] == {"ok": True}
 
 
+def test_a_successful_read_resets_the_miss_count() -> None:
+    """#2293 F8: only *consecutive* misses are evidence, so a good read must clear the count.
+
+    A success that left the count alone let two failures either side of a healthy poll add up to
+    forget a live backend, and the menu flapped between attached and not-running.
+    """
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    block = (
+        "let attachedMisses = 0;"
+        + shell.split("let attachedMisses = 0;", 1)[1].split("let feedTrusted = false;", 1)[0]
+    )
+    scenario = _node(
+        f"""
+        const vm = require("node:vm");
+        const feeds = [null, [], null]; // miss, healthy read, miss: never two in a row
+        const refreshes = [];
+        const sandbox = {{
+          sidecar: null,
+          backendAttached: true,
+          ppmaIsUp: async () => false,
+          readFeed: async () => feeds.shift(),
+          refreshTray: () => {{ refreshes.push(1); }},
+        }};
+        vm.createContext(sandbox);
+        vm.runInContext({json.dumps(block)}, sandbox);
+        (async () => {{
+          for (let i = 0; i < 3; i += 1) {{
+            await vm.runInContext("readFeedWatchingBackend('me')", sandbox);
+          }}
+          console.log(JSON.stringify({{ refreshes,
+            attached: vm.runInContext("backendAttached", sandbox) }}));
+        }})().catch((e) => {{ console.error(e); process.exitCode = 1; }});
+        """,
+        module=False,
+    )
+    assert isinstance(scenario, dict)
+    assert scenario["attached"] is True
+    assert scenario["refreshes"] == []
+
+
+def test_a_failed_final_tray_rebuild_does_not_fail_the_restart() -> None:
+    """#2293 F9: a rebuild that throws after a finished restart must not report it as failed.
+
+    The exception from the ``finally`` replaced the returned value, so the CLI toggle restored the
+    old environment and ran its recovery restart after a restart that had already succeeded.
+    """
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    block = shell.split("let restartingSidecar = false;", 1)[1].split(
+        "/**\n * Is the backup at", 1
+    )[0]
+    scenario = _node(
+        f"""
+        const vm = require("node:vm");
+        let rebuilds = 0;
+        const logged = [];
+        const sandbox = {{
+          t: require({I18N}).t, // main.js's words (#1042)
+          sidecar: {{ pid: 1 }},
+          stopSidecar: async () => {{}},
+          portAnswers: async () => false,
+          ensurePpma: async () => ({{ ok: true }}),
+          refreshTray: () => {{
+            rebuilds += 1;
+            if (rebuilds === 2) throw new Error("the tray is gone"); // the post-restart rebuild
+          }},
+          console: {{ error: (line) => {{ logged.push(String(line)); }} }},
+        }};
+        vm.createContext(sandbox);
+        vm.runInContext({json.dumps("let restartingSidecar = false;" + block)}, sandbox);
+        (async () => {{
+          let threw = null;
+          let result = null;
+          try {{
+            result = await vm.runInContext("restartSidecar()", sandbox);
+          }} catch (e) {{
+            threw = e.message;
+          }}
+          console.log(JSON.stringify({{ threw, result, logged,
+            locked: vm.runInContext("restartingSidecar", sandbox) }}));
+        }})().catch((e) => {{ console.error(e); process.exitCode = 1; }});
+        """,
+        module=False,
+    )
+    assert isinstance(scenario, dict)
+    assert scenario["threw"] is None
+    assert scenario["result"] == {"ok": True}
+    assert scenario["locked"] is False
+    assert len(scenario["logged"]) == 1
+    assert "the tray is gone" in scenario["logged"][0]
+
+
 def test_windows_cli_isolation_and_update_are_mutually_exclusive() -> None:
     """The update cannot slip in while the confirmation dialog or restart is pending."""
     shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
