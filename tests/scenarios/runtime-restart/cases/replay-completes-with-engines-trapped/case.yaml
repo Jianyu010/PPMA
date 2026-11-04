@@ -1,0 +1,32 @@
+id: replay-completes-with-engines-trapped
+title: A cassette replay completes the same domain flow with every engine constructor trapped
+# #2044 nightly data safety: one API take records every ask a two-app flow needs, then a
+# second build replays the cassette behind a provider-shaped configuration with every
+# live-engine constructor trapped — constructing a real provider or launching a CLI fails
+# the attempt, so a replay that silently reached the network cannot pass. The replayed
+# domain ledger and surface must equal the recorded ones (provenance aside, which cassette
+# replay marks), with zero live asks and real cassette hits. Reuses
+# tests/api/test_replay_scenario_158.py's proof on the fake row (D7) — never a live row.
+tier: nightly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 2}
+setup: {profile: fresh}
+steps:
+  - event: {app: notes, type: notes.page_saved, payload: {title: "Dentist on Friday"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6H1}
+  - event: {app: diet, type: diet.meal_logged, payload: {meal: "lunch", kcal: 620}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6H2}
+predicates:
+  - status: {path: replay.same_domain, value: true}
+  - status: {path: replay.live_asks, value: 0}
+  - status: {path: replay.recorded_asks, value: "~[1-9]"}
+  - status: {path: replay.hits_asks, value: "~[1-9]"}
+  - ledger: {kind: event, type: notes.page_saved, count: "==1"}
+  - ledger: {kind: event, type: diet.meal_logged, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6H1}, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6H2}, count: "==1"}
+source_tests:
+  - tests/api/test_replay_scenario_158.py
+entrypoint: tests/scenarios/replay_entrypoint.py::run_case
