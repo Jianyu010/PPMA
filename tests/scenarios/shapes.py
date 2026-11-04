@@ -18,6 +18,9 @@ from typing import Any
 ENGINE_KINDS = frozenset({"openai", "claude-code", "codex", "opencode", "jiuwenswarm", "fake"})
 ENGINE_MOVES = ENGINE_KINDS | {"dead_url", "restore"}
 RESTART_SIGNALS = frozenset({"term", "kill"})
+# Owner flow clearances a case may set (``live_entrypoint``), per ADR-0033 decision 9.
+FLOW_LEVELS = frozenset({"full", "limited", "deny", "ask"})
+SENSITIVITY_LABELS = frozenset({"health", "financial", "personal", "general"})
 # The only steps a `parallel` step may post at once: each maps to one HTTP route, so the
 # sub-steps run concurrently exactly as the spec's "posts the listed steps at once" (#2040).
 PARALLEL_STEP_KINDS = frozenset({"event", "request", "answer"})
@@ -124,6 +127,15 @@ def validate_step(kind: str, value: Any) -> None:
         # the webhook notification's offline equivalent (#2050).
         if value is not True:
             raise ShapeError("sync must be true")
+    elif kind == "flow":
+        # An owner clearance on one label/target pair (#2042): the step is the owner's
+        # ``PUT /v0/spaces/{space}/flow/clearances/{label}/{target}``, so a case can prove a
+        # held pair stays held, and what a limited or full clearance lets through.
+        step = _mapping("flow", value, {"label", "target", "level"}, set())
+        _choice("flow", "label", step["label"], SENSITIVITY_LABELS)
+        _choice("flow", "level", step["level"], FLOW_LEVELS)
+        if not isinstance(step["target"], str) or not step["target"]:
+            raise ShapeError("flow target must be a nonempty app id")
     elif kind == "answer":
         # ``answer`` closes one specific feed question in place of the ``inbox_user`` default
         # (spec §5.3): the case names a substring of the question's title and exactly one
@@ -185,7 +197,9 @@ def validate_step(kind: str, value: Any) -> None:
             raise ShapeError("backup needs a root or a sabotage")
         if "sabotage" in step:
             _choice("backup", "sabotage", step["sabotage"], {"database", "manifest"})
-        if "root" in step and not SLUG_STEP_RE.fullmatch(step["root"]):
+        if "root" in step and (
+            not isinstance(step["root"], str) or not SLUG_STEP_RE.fullmatch(step["root"])
+        ):
             raise ShapeError("backup root must be a lower-case slug")
     elif kind == "restore":
         # ``restore: {into: name}`` puts the checked copy into a fresh target directory the
@@ -194,11 +208,13 @@ def validate_step(kind: str, value: Any) -> None:
         # non-empty target), and ``occupied: true`` seeds the target first so the non-empty
         # refusal has something to refuse.
         step = _mapping("restore", value, {"into"}, {"expect", "from", "occupied"})
-        if not SLUG_STEP_RE.fullmatch(step["into"]):
+        if not isinstance(step["into"], str) or not SLUG_STEP_RE.fullmatch(step["into"]):
             raise ShapeError("restore into must be a lower-case slug")
         if "expect" in step:
             _choice("restore", "expect", step["expect"], {"ok", "refuse"})
-        if "from" in step and not SLUG_STEP_RE.fullmatch(step["from"]):
+        if "from" in step and (
+            not isinstance(step["from"], str) or not SLUG_STEP_RE.fullmatch(step["from"])
+        ):
             raise ShapeError("restore from must be a lower-case slug")
         if "occupied" in step and step["occupied"] is not True:
             raise ShapeError("restore occupied must be true")

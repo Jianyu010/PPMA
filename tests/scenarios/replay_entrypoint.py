@@ -112,6 +112,12 @@ def _admit(case: Case) -> list[dict[str, Any]]:
             "occurred_at",
         }:
             raise Unsupported("event keys")
+        if "occurred_at" in value:
+            # The replay row pins one clock for both takes; a per-event timestamp would be
+            # silently dropped, so the case is refused rather than run unfaithfully.
+            raise Unsupported("the replay row pins its own clock: no occurred_at")
+        if "payload" in value and not isinstance(value["payload"], dict):
+            raise Unsupported("event payload must be a mapping")
         if not isinstance(value.get("type"), str) or not value["type"].strip():
             raise Unsupported("event type must be a nonempty string")
         app = value.get("app", "notes")

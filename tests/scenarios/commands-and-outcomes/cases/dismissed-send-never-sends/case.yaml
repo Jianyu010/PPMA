@@ -1,0 +1,33 @@
+id: dismissed-send-never-sends
+title: A dismissed confirmation sends nothing
+# #2042 safety anchor: the same scripted send proposal, but the stand-in user dismisses the
+# confirmation question. The dismissal is the owner's concrete answer — a cancellation — and
+# the ASKED record reading dismissed never lets the agent propose the send (confirm-then-send),
+# so no mailer command ever reaches the ledger and the feed question reads dismissed. Fake row
+# (D7), zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  inbox_user: dismiss
+  script: confirm-then-send
+  apps:
+    - id: mailer
+      role: receiver
+      tools:
+        - {name: mailer.send_message, effect: send}
+steps:
+  - request: "Tell Sam that dinner on Saturday moved to 7 pm."
+  - wait: settled
+predicates:
+  - ledger: {kind: command, app: mailer, count: "==0"}
+  - feed: {kind: question, status: dismissed, count: "==1"}
+source_tests:
+  - tests/api/test_outbound_delivery.py
+  - tests/api/test_feed_dismiss_shown.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

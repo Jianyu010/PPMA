@@ -192,6 +192,14 @@ def test_an_unsupported_case_is_blocked_before_any_build(
                 ]
             },
         ),
+        (
+            "backup-restore-continues-service",
+            {"steps": [{"engine": {"set": "fake"}}, {"restore": {"into": 5}}]},
+        ),
+        (
+            "backup-restore-continues-service",
+            {"steps": [{"engine": {"set": "fake"}}, {"backup": {"root": 2024}}]},
+        ),
     ],
 )
 def test_a_malformed_step_fails_closed_at_schema_validation(

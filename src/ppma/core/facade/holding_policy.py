@@ -10,6 +10,7 @@ and no learning ever changes a pinned value (invariant 11). Rule 15 reads it
 from collections.abc import Callable
 from datetime import datetime
 
+from ppma.core.asking import Cost
 from ppma.core.commander.call import load_take_open
 from ppma.core.commander.holding import TAKE_OPEN_DEFAULT, TAKE_OPEN_PREFIX
 from ppma.core.commander.tools import load_manifests
@@ -65,7 +66,7 @@ class HoldingPolicies:
             return decision(
                 decision_id,
                 rationale=f"the owner set PPMA to {policy} in {app} (take_open={take_open})",
-                basis=(BasisRef("owner", f"take_open/{app}"),),
+                basis=(BasisRef("owner", f"take_open/{app}"), Cost().basis()),
                 deltas=(delta,),
                 expected_version=version,
             )

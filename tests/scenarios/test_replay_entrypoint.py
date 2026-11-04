@@ -109,6 +109,29 @@ def _mutated(case: Case, **fields: Any) -> dict[str, Any]:
             {"steps": [{"event": {"app": "notes", "type": "x.note", "payload": {}, "id": "nope"}}]},
             "ULID",
         ),
+        (
+            {
+                "steps": [
+                    {
+                        "event": {
+                            "app": "notes",
+                            "type": "x.note",
+                            "payload": {},
+                            "occurred_at": "2026-10-20T12:00:00+00:00",
+                        }
+                    }
+                ]
+            },
+            "pins its own clock",
+        ),
+        (
+            {
+                "steps": [
+                    {"event": {"app": "notes", "type": "x.note", "payload": ["not", "a", "map"]}}
+                ]
+            },
+            "mapping",
+        ),
     ],
 )
 def test_an_unsupported_case_is_blocked_before_any_build(

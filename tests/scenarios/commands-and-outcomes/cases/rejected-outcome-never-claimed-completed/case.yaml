@@ -1,0 +1,33 @@
+id: rejected-outcome-never-claimed-completed
+title: A rejected effect never appears as completed
+# #2042 safety anchor: the same full clearance, but the calendar stand-in rejects the booking.
+# The ledger holds the rejected outcome and no executed one — a refused effect is never read
+# back, reported or rendered as if it had happened. Fake row (D7), zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  script: book-and-tell
+  apps:
+    - {id: diet, role: sender, events: [{type: diet.meal_logged, sensitivity: health}]}
+    - id: calendar
+      role: receiver
+      outcome: rejected
+      tools:
+        - {name: calendar.add_block, carries: {title: title, start: time, notes: value}}
+steps:
+  - flow: {label: health, target: calendar, level: full}
+  - event: {app: diet, type: diet.meal_logged, payload: {kcal: 1400}}
+  - wait: settled
+predicates:
+  - ledger: {kind: outcome, app: calendar, where: {status: rejected}, count: "==1"}
+  - ledger: {kind: outcome, app: calendar, where: {status: executed}, count: "==0"}
+source_tests:
+  - tests/api/test_system_failed_effect.py
+  - tests/api/test_system_outcome_admission.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case
