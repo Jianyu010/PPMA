@@ -300,6 +300,58 @@ def test_zero_reference_is_blocked_until_absolute_calibration() -> None:
     assert result["reason"] == "uncalibrated_metric"
 
 
+def test_calibrated_zero_allowance_permits_zero_baseline() -> None:
+    required, measurement, reference = fixture()
+    reference["cases"][CASE]["metrics"]["cost_usd"] = 0
+    required[CASE]["metrics"]["cost_usd"] = {
+        "direction": "lower",
+        "zero_allowance": 0.05,
+    }
+    measurement["cases"][CASE]["metrics"]["cost_usd"] = 0.03
+    for attempt in measurement["cases"][CASE]["physical_attempts"]:
+        attempt["cost_usd"] = 0.01
+    measurement["cases"][CASE]["totals"]["cost_usd"] = 0.03
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+
+
+def test_signed_growth_limit_with_growth_limit_none_falls_back_to_absolute_limit() -> None:
+    required, measurement, reference = fixture()
+    reference["cases"][CASE]["metrics"]["rss_growth_bytes"] = 0
+    required[CASE]["metrics"]["rss_growth_bytes"] = {
+        "direction": "signed_growth",
+        "growth_limit": None,
+        "absolute_limit": 50000,
+    }
+    measurement["cases"][CASE]["metrics"]["rss_growth_bytes"] = 10000
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+
+
+def test_zero_reference_for_signed_growth_uses_growth_limit_not_zero_allowance() -> None:
+    required, measurement, reference = fixture()
+    reference["cases"][CASE]["metrics"]["rss_growth_bytes"] = 0
+    required[CASE]["metrics"]["rss_growth_bytes"] = {
+        "direction": "signed_growth",
+        "growth_limit": 50000,
+    }
+    measurement["cases"][CASE]["metrics"]["rss_growth_bytes"] = 10000
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+
+
+def test_negative_signed_growth_baseline_is_permitted() -> None:
+    required, measurement, reference = fixture()
+    reference["cases"][CASE]["metrics"]["rss_growth_bytes"] = -500
+    required[CASE]["metrics"]["rss_growth_bytes"] = {
+        "direction": "signed_growth",
+        "growth_limit": 50000,
+    }
+    measurement["cases"][CASE]["metrics"]["rss_growth_bytes"] = -200
+    result = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result["complete_cadence"] == "EVIDENCE_COMPLETE"
+
+
 def test_metric_projection_cannot_disagree_with_physical_cost() -> None:
     required, measurement, reference = fixture()
     measurement["cases"][CASE]["metrics"]["cost_usd"] = 1.0
@@ -636,3 +688,28 @@ def test_many_paid_attempts_allow_roundoff_but_reject_omissions(
     if omission:
         assert result["reason"] == "retry_cost_omitted"
     assert result["promotion_authorized"] is False
+
+
+def test_zero_baseline_higher_is_better_metric_direction() -> None:
+    required, measurement, reference = fixture()
+    required[CASE]["metrics"]["accuracy_score"] = {
+        "direction": "higher",
+        "tolerance": 0.05,
+        "zero_allowance": 0.8,
+    }
+    reference["cases"][CASE]["metrics"]["accuracy_score"] = 0.0
+
+    # Candidate above zero allowance floor passes
+    measurement["cases"][CASE]["metrics"]["accuracy_score"] = 0.9
+    for att in measurement["cases"][CASE]["physical_attempts"]:
+        att["accuracy_score"] = 0.9
+    result_pass = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result_pass["complete_cadence"] == "EVIDENCE_COMPLETE"
+
+    # Candidate below zero allowance floor fails
+    measurement["cases"][CASE]["metrics"]["accuracy_score"] = 0.5
+    for att in measurement["cases"][CASE]["physical_attempts"]:
+        att["accuracy_score"] = 0.5
+    result_fail = evaluate(required, measurement, reference, authenticate=lambda _: True)
+    assert result_fail["complete_cadence"] == "FAIL"
+    assert result_fail["reason"] == "metric_breach"
