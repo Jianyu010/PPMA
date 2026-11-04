@@ -140,5 +140,6 @@ async def test_a_converse_turn_the_engine_may_not_see_is_answered_and_explained(
         done = ConverseDone.model_validate_json(events[-1].data)
         assert "not cleared for" in "".join(e.data for e in events)
         explanation = await v0.explain(app, done.decision_id)
-        assert [b.kind for b in explanation.basis] == ["converse", "failure"]
+        # The refusal asked nothing, and every decision still records its cost (#2310).
+        assert [b.kind for b in explanation.basis] == ["converse", "failure", "cost"]
         assert not [r for r in agent.requests if r.task == "converse.reply"], "nothing was sent"
