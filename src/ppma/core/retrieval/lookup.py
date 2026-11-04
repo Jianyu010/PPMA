@@ -38,7 +38,9 @@ def lookup_entries(
 
     Each returned entry carries a digest of exactly the text it would render as
     (``DetailsBundle.render_digests``), so a read set can say what it read rather than only which
-    ID it read, and a later render can be compared to it (#1767 §6.1).
+    ID it read, and a later render can be compared to it (#1767 §6.1). ``work_answers=False``
+    digests the pointer rendering, for an ask that carries each open record's answer once in its
+    own block and whose details block is rendered the same way (#2296).
     """
     wanted = tuple(dict.fromkeys(entry_ids))
     entries: list[Entry] = []
@@ -92,7 +94,9 @@ def render_digest(
 
     The same canonical form the rest of the Core digests values with (``sort_keys``, no spaces,
     UTF-8), so the digest is the text and not the object: a read set that records it can compare a
-    later render against it without storing the text twice.
+    later render against it without storing the text twice. ``work_answers`` is the rendering the
+    caller's block uses: a details block leaves the answers to ``OPEN_WORK`` and digests the
+    pointer lines it carries (#2296).
     """
     rendered = render_entry(
         entry, view.open_work_of(entry.entry_id), challenge, work_answers=work_answers

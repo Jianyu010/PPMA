@@ -234,6 +234,9 @@ def _expand(
         # A must entry is counted, never dropped, even when it alone is over the budget (A06).
         chosen.append(entry_id)
         cost += price
+    # Digested as the details block renders them: its open work is a pointer, with the answers
+    # carried once in ``OPEN_WORK`` (#2296), so a digest of the answer-bearing line would describe
+    # text the ask never sends.
     return lookup_entries(chosen, view, work_answers=False)
 
 

@@ -364,9 +364,9 @@ async def test_the_surface_is_measured_once_for_the_ask(
     calls: list[int] = []
     measured = Surfaces.size
 
-    def counted(self: Surfaces) -> int:
+    def counted(self: Surfaces, *, work_answers: bool = True) -> int:
         calls.append(1)
-        return measured(self)
+        return measured(self, work_answers=work_answers)
 
     monkeypatch.setattr(Surfaces, "size", counted)
     ingestor, agent, state = build(SCRIPT)
@@ -447,9 +447,9 @@ async def test_a_retry_does_not_measure_the_surface_again(
     calls: list[int] = []
     measured = Surfaces.size
 
-    def counted(self: Surfaces) -> int:
+    def counted(self: Surfaces, *, work_answers: bool = True) -> int:
         calls.append(1)
-        return measured(self)
+        return measured(self, work_answers=work_answers)
 
     monkeypatch.setattr(Surfaces, "size", counted)
     surfaces = _surface(
