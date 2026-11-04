@@ -22,10 +22,11 @@ calls or stored records, so a case proves an effect landed — or did not land �
 files, the published flow policy as ``flow.json``, the connector manifest as ``manifests.json``
 and the upstream snapshot as ``upstream.json`` are written before the predicates are evaluated;
 an attempt whose evidence cannot be read or written returns the declined form, so it is BLOCKED,
-never scored. Every ``wait: settled`` barrier first drains the connector's SDK outbox and only
-then waits for an idle, still-headed PPMA: an answer still queued in the outbox must not slip
-under the barrier and wake PPMA after the evidence snapshot on a loaded runner (#2319).
-Every attempt ends in a settle barrier whose stalls and give-up are recorded in
+never scored. Every ``wait: settled`` barrier holds the connector's SDK outbox empty *on the
+same poll* that finds PPMA idle with a still ledger head: an answer still queued in the
+outbox must not let the barrier pass, because its lagging flush would wake PPMA after the
+evidence snapshot on a loaded runner (#2319). Every attempt ends in a settle barrier whose
+stalls and give-up are recorded in
 ``log.txt`` the way ``link_entrypoint`` records them, so ``case_checks`` decides ``settles`` and
 ``no_errors`` from it (#1287).
 """
@@ -40,6 +41,7 @@ import secrets
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -85,9 +87,6 @@ WAIT_SECONDS = 60.0
 MARGIN_SECONDS = 20.0
 ASK_SECONDS = 120.0
 """The engine's default bound for one ask; a stall window floor, as in link_entrypoint (#564)."""
-OUTBOX_DRAIN_SECONDS = 30.0
-"""One barrier's bound for the connector's SDK outbox flush; the flush itself is
-milliseconds. Under a loaded runner it can lag enough to slip a whole settle barrier (#2319)."""
 CLOCK_START = datetime(2026, 10, 17, 12, tzinfo=UTC)
 """A fixed SDK clock, as the connector's own tests use one: instants stay deterministic."""
 SETUP_KEYS = frozenset({"connector", "grant"})
@@ -277,8 +276,18 @@ def _stall_seconds(deadline: float) -> float:
     return max(ASK_SECONDS, min(max(600.0, 2 * ASK_SECONDS + 120.0), left / 2))
 
 
-async def _settle(owner: httpx.AsyncClient, deadline: float) -> tuple[bool, list[dict[str, Any]]]:
-    """An idle PPMA whose ledger head stands still; records stalls like link_entrypoint (#1287)."""
+async def _settle(
+    owner: httpx.AsyncClient,
+    deadline: float,
+    quiescent: Callable[[], bool] | None = None,
+) -> tuple[bool, list[dict[str, Any]]]:
+    """An idle PPMA whose ledger head stands still; records stalls like link_entrypoint (#1287).
+
+    ``quiescent``, when given, must also hold on the same poll: a connector answer still
+    queued in the SDK outbox must not let the barrier pass, because its lagging flush would
+    wake PPMA after the evidence snapshot (#2319). Checking emptiness every poll — not once
+    before the loop — closes the enqueue-during-settle race.
+    """
     previous: Any = None
     stable = 0
     window = _stall_seconds(deadline)
@@ -291,7 +300,8 @@ async def _settle(owner: httpx.AsyncClient, deadline: float) -> tuple[bool, list
         stable = stable + 1 if head == previous else 0
         previous = head
         status = await _status(owner)
-        if stable >= STABLE_POLLS and status.get("state") == "idle":
+        still = quiescent() if quiescent is not None else True
+        if stable >= STABLE_POLLS and status.get("state") == "idle" and still:
             return True, stalls
         marks = (head, status.get("head"), status.get("state"))
         now = time.monotonic()
@@ -315,6 +325,24 @@ async def _settle(owner: httpx.AsyncClient, deadline: float) -> tuple[bool, list
             )
         await asyncio.sleep(POLL_SECONDS)
     return False, stalls
+
+
+def _outbox_quiescence(connector: CalendarConnector) -> Callable[[], bool]:
+    """A quiescence probe: True only while the connector's SDK outbox holds nothing to flush.
+
+    A transient read failure (a locked connector DB, an SDK schema change) reads as
+    not-quiescent — the settle deadline bounds the wait — and never raises into the barrier
+    or out of the worker (#2319 review F2).
+    """
+
+    def probe() -> bool:
+        try:
+            with connector.runtime.transaction() as conn:
+                return conn.execute("SELECT 1 FROM outbox LIMIT 1").fetchone() is None
+        except Exception:
+            return False
+
+    return probe
 
 
 def _upstream_count(spec: dict[str, Any], state: dict[str, Any]) -> int:
@@ -435,43 +463,6 @@ async def _provision(owner: httpx.AsyncClient) -> str:
     return token
 
 
-async def _drain_connector_outbox(
-    connector: CalendarConnector, index: int, notes: list[str]
-) -> bool:
-    """Wait until the connector's durable SDK outbox is empty, bounded.
-
-    A `wait: settled` barrier must not observe an idle PPMA while one of the connector's
-    answers (a command outcome, a reconcile echo) is still queued in the SDK outbox: under a
-    loaded runner the flush loop lags, the barrier passes on a momentarily idle PPMA, and the
-    late delivery wakes PPMA after the evidence snapshot — the `ends_idle False` flake of
-    #2319. Draining before every barrier makes idle-and-stable a deterministic quiescence,
-    the same ordering the connector-smoke entrypoint uses (#2045).
-    """
-    deadline = time.monotonic() + OUTBOX_DRAIN_SECONDS
-    while time.monotonic() < deadline:
-        with connector.runtime.transaction() as conn:
-            pending = conn.execute("SELECT 1 FROM outbox LIMIT 1").fetchone()
-        if pending is None:
-            return True
-        await asyncio.sleep(POLL_SECONDS)
-    notes.append(f"step {index + 1}: the connector outbox never drained")
-    return False
-
-
-async def _settle_barrier(
-    connector: CalendarConnector,
-    owner: httpx.AsyncClient,
-    deadline: float,
-    index: int,
-    notes: list[str],
-) -> tuple[bool, list[dict[str, Any]]]:
-    """The deterministic quiescence barrier: the connector's outbox drained, then the idle,
-    still-headed PPMA the settle check already defines."""
-    if not await _drain_connector_outbox(connector, index, notes):
-        return False, []
-    return await _settle(owner, deadline)
-
-
 async def _play(
     checked: Case,
     owner: httpx.AsyncClient,
@@ -482,13 +473,14 @@ async def _play(
     notes: list[str],
 ) -> None:
     """Play the admitted steps in order; a failed step ends the play, as the live entrypoint."""
+    quiescent = _outbox_quiescence(connector)
     for index, step in enumerate(checked.steps):
         kind, value = next(iter(step.items()))
         if kind == "request":
             response = await owner.post("/_local/requests", json={"text": value})
             steps[index] = response.status_code == 202
         elif kind == "wait":
-            settled, stalls = await _settle_barrier(connector, owner, deadline, index, notes)
+            settled, stalls = await _settle(owner, deadline, quiescent)
             settle["ran"] = True
             settle["settled"] = settled
             settle["stalls"] = [*settle.get("stalls", []), *stalls]
@@ -504,9 +496,7 @@ async def _play(
             notes.append(f"step {index + 1} failed; later steps not run")
             return
     if checked.steps[-1] != {"wait": "settled"}:  # spec §5.3: an implicit final settle
-        settled, stalls = await _settle_barrier(
-            connector, owner, deadline, len(checked.steps), notes
-        )
+        settled, stalls = await _settle(owner, deadline, quiescent)
         settle["ran"] = True
         settle["settled"] = settled
         settle["stalls"] = [*settle.get("stalls", []), *stalls]

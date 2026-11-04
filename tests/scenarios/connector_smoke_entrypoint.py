@@ -762,13 +762,14 @@ async def _play(
     """Play the admitted steps in order; a failed step ends the play, as the live entrypoint."""
     steps = [False] * len(checked.steps)
     settle: dict[str, Any] = {"ran": False, "settled": False, "stalls": []}
+    quiescent = _outbox_quiescent(wired.runtime)
     for index, step in enumerate(checked.steps):
         kind, value = next(iter(step.items()))
         if kind == "request":
             response = await owner.post("/_local/requests", json={"text": value})
             steps[index] = response.status_code == 202
         elif kind == "wait":
-            settled, stalls = await _settle(owner, deadline)
+            settled, stalls = await _settle(owner, deadline, quiescent)
             settle["ran"] = True
             settle["settled"] = settled
             settle["stalls"] = [*settle.get("stalls", []), *stalls]
@@ -779,11 +780,27 @@ async def _play(
             notes.append(f"step {index + 1} failed; later steps not run")
             return steps, settle
     if checked.steps[-1] != {"wait": "settled"}:  # spec §5.3: an implicit final settle
-        settled, stalls = await _settle(owner, deadline)
+        settled, stalls = await _settle(owner, deadline, quiescent)
         settle["ran"] = True
         settle["settled"] = settled
         settle["stalls"] = [*settle.get("stalls", []), *stalls]
     return steps, settle
+
+
+def _outbox_quiescent(runtime: AppRuntime) -> Callable[[], bool]:
+    """True only while the runtime's SDK outbox holds nothing to flush, for the settle barrier
+    to check on every poll (#2319): a connector answer still queued must not let a barrier pass
+    before its lagging flush wakes PPMA. A transient read failure reads as not-quiescent and
+    never raises into the barrier."""
+
+    def probe() -> bool:
+        try:
+            with runtime.transaction() as conn:
+                return conn.execute("SELECT 1 FROM outbox LIMIT 1").fetchone() is None
+        except Exception:
+            return False
+
+    return probe
 
 
 async def _sync_step(wired: Wired, grant: str, index: int, notes: list[str]) -> bool:
@@ -818,22 +835,7 @@ async def _sync_step(wired: Wired, grant: str, index: int, notes: list[str]) -> 
     if grant == "revoked":
         notes.append(f"step {index + 1}: revoked grant was accepted")
         return False
-    # A sync only queues into the SDK's durable outbox; the runtime's flush loop delivers it
-    # to PPMA a beat later. Settle must not win that race, so the step waits for the outbox
-    # to drain (bounded) before the case's `wait: settled` barrier starts.
-    deadline = time.monotonic() + OUTBOX_DRAIN_SECONDS
-    while time.monotonic() < deadline:
-        with wired.runtime.transaction() as conn:
-            pending = conn.execute("SELECT 1 FROM outbox LIMIT 1").fetchone()
-        if pending is None:
-            return True
-        await asyncio.sleep(POLL_SECONDS)
-    notes.append(f"step {index + 1}: the connector outbox never drained")
-    return False
-
-
-OUTBOX_DRAIN_SECONDS = 15.0
-"""One sync step's bound for the SDK outbox flush; the flush itself is milliseconds."""
+    return True
 
 
 async def _attempt(
