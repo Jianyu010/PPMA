@@ -112,8 +112,15 @@ jobs:
                   description: 'Maintainer reconfirmed relevance after reviewing current main and linked Issues'
                 });
               } catch (e) {
-                // A retried create can 422 after committing; the label exists, which is the goal.
+                // A retried create can 422 after committing; only suppress when the
+                // label actually exists — 422 is GitHub's generic validation error, so a
+                // genuine validation failure must still fail the job (review F5).
                 if (e.status !== 422) throw e;
+                try {
+                  await github.rest.issues.getLabel({owner, repo, name});
+                } catch {
+                  throw e;
+                }
                 core.info(`${name} created by a retried attempt`);
               }
             }
