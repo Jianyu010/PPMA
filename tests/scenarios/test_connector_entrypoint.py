@@ -206,6 +206,37 @@ async def test_a_failed_confirmation_keeps_the_taken_snapshot() -> None:
 
 
 @pytest.mark.anyio
+async def test_a_failed_outbox_probe_keeps_the_taken_snapshot() -> None:
+    """A schema error from the outbox probe declines, never crashes the attempt (#2330 F4)."""
+    import sqlite3
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/_local/feed":
+            return httpx.Response(200, json=[])
+        if path == "/_local/status":
+            return httpx.Response(200, json={"state": "idle", "head": 5})
+        if path.startswith("/_local/ledger"):
+            return httpx.Response(200, json={"entries": [], "head": 5})
+        if path == "/v0/spaces/me/flow":
+            return httpx.Response(200, json={"policy": "general"})
+        return httpx.Response(404)
+
+    def broken_probe() -> bool:
+        raise sqlite3.OperationalError("no such table: outbox")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        base_url="http://ppma.test", transport=transport, trust_env=False
+    ) as owner:
+        notes: list[str] = []
+        evidence, _policy = await connector._verified_evidence(owner, notes, quiescent=broken_probe)
+    assert evidence is not None
+    assert evidence["status.json"]["state"] == "idle"
+    assert any("outbox probe failed" in note for note in notes)
+
+
+@pytest.mark.anyio
 async def test_a_quiescent_snapshots_needs_no_re_read_notes() -> None:
     """An idle PPMA with a still head snapshots once, without re-snapshot notes (#2319)."""
 
