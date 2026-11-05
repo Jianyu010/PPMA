@@ -137,6 +137,70 @@ async def test_malformed_feed_evidence_is_blocked() -> None:
         assert await connector._evidence(owner) is None
 
 
+@pytest.mark.anyio
+async def test_the_evidence_snapshot_waits_out_a_trailing_wake() -> None:
+    """A wake landing between the settle barrier and the snapshot is re-snapshotted (#2319)."""
+    # First snapshot catches PPMA mid-wake; the re-snapshot and its confirmation read
+    # both find it idle with the same head (two status reads per round).
+    states = iter(
+        [
+            {"state": "waiting", "waiting_for": [{"kind": "command"}], "head": 5},
+            {"state": "idle", "head": 5},
+            {"state": "idle", "head": 5},
+            {"state": "idle", "head": 5},
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/_local/feed":
+            return httpx.Response(200, json=[])
+        if path == "/_local/status":
+            return httpx.Response(200, json=next(states))
+        if path.startswith("/_local/ledger"):
+            return httpx.Response(200, json={"entries": [], "head": 5})
+        if path == "/v0/spaces/me/flow":
+            return httpx.Response(200, json={"policy": "general"})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        base_url="http://ppma.test", transport=transport, trust_env=False
+    ) as owner:
+        notes: list[str] = []
+        evidence, _policy = await connector._verified_evidence(owner, notes)
+    assert evidence is not None
+    assert evidence["status.json"]["state"] == "idle"
+    assert any("raced a wake" in note and "taken waiting" in note for note in notes)
+
+
+@pytest.mark.anyio
+async def test_a_quiescent_snapshots_needs_no_re_read_notes() -> None:
+    """An idle PPMA with a still head snapshots once, without re-snapshot notes (#2319)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/_local/feed":
+            return httpx.Response(200, json=[])
+        if path == "/_local/status":
+            return httpx.Response(200, json={"state": "idle", "head": 5})
+        if path.startswith("/_local/ledger"):
+            return httpx.Response(200, json={"entries": [], "head": 5})
+        if path == "/v0/spaces/me/flow":
+            return httpx.Response(200, json={"policy": "general"})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        base_url="http://ppma.test", transport=transport, trust_env=False
+    ) as owner:
+        notes: list[str] = []
+        evidence, _policy = await connector._verified_evidence(owner, notes)
+    assert evidence is not None
+    assert evidence["status.json"]["state"] == "idle"
+    assert notes == []
+
+
 def test_an_unreadable_artifact_is_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     case = _checked_in("gcal-add-block-verified-upstream")
     body = _mutated(

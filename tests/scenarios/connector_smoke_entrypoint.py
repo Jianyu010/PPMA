@@ -72,11 +72,10 @@ from tests.scenarios.connector_entrypoint import (
     Unsupported,
     _blocked,
     _evaluate,
-    _evidence,
-    _flow,
     _Server,
     _settle,
     _tail,
+    _verified_evidence,
 )
 from tests.scenarios.live_entrypoint import (
     FEED_FIELDS,
@@ -914,8 +913,7 @@ async def _attempt(
                     # reached stay False, and the evidence is still read and kept. Only the
                     # error's type is noted; its text may carry an address or a body.
                     notes.append(f"attempt stopped: {type(error).__name__}")
-                evidence = await _evidence(owner)
-                policy = await _flow(owner)
+                evidence, policy = await _verified_evidence(owner, notes)
         finally:
             server.stop()
             if wired is not None:

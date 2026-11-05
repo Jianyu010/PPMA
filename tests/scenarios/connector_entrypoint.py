@@ -1614,6 +1614,48 @@ async def _flow(owner: httpx.AsyncClient) -> dict[str, Any] | None:
     return policy if isinstance(policy, dict) and policy else None
 
 
+EVIDENCE_SETTLE_SECONDS = 30.0
+"""The verified evidence snapshot's bound to wait out a trailing wake before keeping it."""
+
+
+async def _verified_evidence(
+    owner: httpx.AsyncClient, notes: list[str]
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Read the §7.3 evidence at quiescence, not mid-wake (#2319, round 2 on main).
+
+    ``ends_idle`` judges the snapshot's status, and a message PPMA's doorbell has already
+    accepted but whose lane pickup has not finished — routine under a loaded runner, where
+    pickup outlasts the settle barrier's stability window — wakes PPMA after the barrier
+    and before a naïve snapshot. So the snapshot itself must be quiescence-verified: the
+    taken status must read idle and a confirmation read immediately after must still read
+    idle with the same ledger head. A trailing wake is waited out and re-snapshotted,
+    bounded; every re-snapshot names the state and what PPMA waited for, so a recurrence
+    identifies its waker in ``log.txt``.
+    """
+    deadline = time.monotonic() + EVIDENCE_SETTLE_SECONDS
+    while True:
+        evidence = await _evidence(owner)
+        policy = await _flow(owner)
+        if evidence is None:
+            return None, policy
+        confirm = await _status(owner)
+        if (
+            evidence["status.json"].get("state") == "idle"
+            and confirm.get("state") == "idle"
+            and confirm.get("head") == evidence["ledger.json"].get("head")
+        ):
+            return evidence, policy
+        taken = evidence["status.json"]
+        notes.append(
+            "evidence snapshot raced a wake "
+            f"(taken {taken.get('state')}, now {confirm.get('state')} "
+            f"waiting for {confirm.get('waiting_for')}); re-snapshot"
+        )
+        if time.monotonic() >= deadline:
+            return evidence, policy
+        await asyncio.sleep(POLL_SECONDS)
+
+
 async def _provision(owner: httpx.AsyncClient, app: str, manifest_json: dict[str, Any]) -> str:
     """Register the real connector manifest, mint its app token, label requests ``general``.
 
@@ -1918,8 +1960,7 @@ async def _attempt(
                     # reached stay False, and the evidence is still read and kept. Only the
                     # error's type is noted; its text may carry an address or a body.
                     notes.append(f"attempt stopped: {type(error).__name__}")
-                evidence = await _evidence(owner)
-                policy = await _flow(owner)
+                evidence, policy = await _verified_evidence(owner, notes)
         finally:
             server.stop()
             if wired is not None:
