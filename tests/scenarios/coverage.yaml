@@ -138,7 +138,7 @@ capabilities:
         backend: fake
     cases:
       - case: connector-calendar/gcal-add-block-verified-upstream
-        hash: 3731d91e3561b36f0cf0e5defb515c957eb248956369d8b28665ac055b5ea6e8
+        hash: 2af46ad9638a61ef5422572684c77cff1bfdf3a93a6ee0a3da89f10f6616e64a
 
   - id: short-task-performance-pack
     title: Short task performance pack
