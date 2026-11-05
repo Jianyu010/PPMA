@@ -1645,6 +1645,16 @@ async def _verified_evidence(
     last_note: str | None = None
     evidence_failures = 0
     confirm_failures = 0
+
+    def probe_outbox() -> tuple[bool, str | None]:
+        """The no-HTTP quiescence check: ``(quiet, error type)``, never raising."""
+        if quiescent is None:
+            return True, None
+        try:
+            return quiescent(), None
+        except sqlite3.Error as exc:
+            return False, type(exc).__name__
+
     while True:
         evidence = await _evidence(owner)
         policy = await _flow(owner)
@@ -1658,15 +1668,13 @@ async def _verified_evidence(
             continue
         evidence_failures = 0
         # The outbox probe needs no HTTP, so it runs before the awaited confirmation
-        # reads; its failure is carried as a cause below, not an early return (#2330 F4,
-        # F11): the snapshot is kept on a probe error only when nothing else is wrong.
-        probe_error: str | None = None
-        still = True
-        if quiescent is not None:
-            try:
-                still = quiescent()
-            except sqlite3.Error as exc:
-                probe_error = type(exc).__name__
+        # reads (its verdict serves the degraded confirmation-failure branch) and again
+        # after them as the last act of the round — the connector shares this event
+        # loop, so an enqueue during the awaits must be seen, exactly like the settle
+        # barrier's returning poll (#2330 reviews F4, F11, F12). A probe error is a
+        # cause, not an early return: the snapshot is kept on it only when nothing else
+        # is wrong.
+        still, probe_error = probe_outbox()
         try:
             confirm = await _status(owner)
             answer = await owner.get("/_local/feed")
@@ -1715,17 +1723,19 @@ async def _verified_evidence(
             causes.append(f"head moved to {confirm.get('head')}")
         if [item.get("id") for item in fresh] != [item.get("id") for item in evidence["feed.json"]]:
             causes.append("feed changed")
-        if probe_error is not None:
+        # The returning poll's last observation, with no await after it (#2330 F12).
+        still_after, probe_error_after = probe_outbox()
+        if probe_error_after is not None:
             if not causes:
                 # Otherwise clean: an idle, same-head/same-feed snapshot with a broken
-                # probe is kept promptly rather than burning the bound (F4).
+                # probe is kept promptly rather than burning the bound (F4/F11).
                 notes.append(
-                    f"outbox probe failed: {probe_error};"
+                    f"outbox probe failed: {probe_error_after};"
                     " keeping the otherwise-clean taken snapshot"
                 )
                 return evidence, policy
-            causes.append(f"outbox probe failed: {probe_error}")
-        elif quiescent is not None and not still:
+            causes.append(f"outbox probe failed: {probe_error_after}")
+        elif not still_after:
             causes.append("outbox not quiescent")
         if not causes:
             return evidence, policy
