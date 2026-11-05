@@ -22,9 +22,11 @@ entries:
       - core-event-integrity
       - core-flow-policy
       - core-holding
+      - core-intake-filters
       - core-plans-and-time
       - core-proactivity
       - core-request-answered
+      - core-surface-size
       - data-backup-restore
 
   # Grounded request answers ride the request box, the converse reply and the ingest that
@@ -35,6 +37,16 @@ entries:
   # Corrections are decided in the ingestor's user-words path, whatever the model answered.
   - paths: [src/ppma/core/ingestor/*]
     scenarios: [core-corrections]
+
+  # Intake filters: the model-free hold lives in the Runtime's ingress screen; the filter
+  # records and the Commander's install/lift validation live in the Core.
+  - paths: [src/ppma/core/filters.py, src/ppma/core/commander/filter_ops.py, src/ppma/runtime/filter.py, src/ppma/runtime/ingress/*]
+    scenarios: [core-intake-filters]
+
+  # The trim trigger and pass: the facade's post-commit size check, the trimming pass and
+  # the surface size arithmetic.
+  - paths: [src/ppma/core/facade/events.py, src/ppma/core/ingestor/trim.py, src/ppma/core/ingestor/trim_slices.py, src/ppma/core/surface/size.py, src/ppma/core/surface/render.py]
+    scenarios: [core-surface-size]
 
   # Missions: dispatch, delegation and lifecycle control are separate scenarios because their
   # failure modes differ, and all three share this package.
@@ -165,6 +177,10 @@ entries:
     scenarios: [runtime-restart]
   - paths: [tests/scenarios/data-backup-restore/*]
     scenarios: [data-backup-restore]
+  - paths: [tests/scenarios/core-intake-filters/*]
+    scenarios: [core-intake-filters]
+  - paths: [tests/scenarios/core-surface-size/*]
+    scenarios: [core-surface-size]
 
   # A change to the reservoir itself can affect every scenario; run them all.
   - paths: [tests/scenarios/*]
@@ -185,7 +201,9 @@ entries:
       - core-proactivity
       - core-flow-policy
       - core-holding
+      - core-intake-filters
       - core-request-answered
+      - core-surface-size
       - data-backup-restore
       - gui-controls
       - history-import-then-operate

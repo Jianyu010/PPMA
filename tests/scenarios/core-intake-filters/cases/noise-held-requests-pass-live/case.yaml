@@ -1,0 +1,48 @@
+id: noise-held-requests-pass-live
+title: Live row — a user filter holds the pings while the question is answered
+# The live-row variant of noise-held-requests-pass (differs_by route): no scripted agent —
+# the real engine reads the user's ask and proposes the pinned filter install itself
+# (the REQUEST_LINE of src/ppma/core/commander/filter_ops.py), the Runtime holds the two
+# pings model-free, and the owner's question is answered. The predicates are the same; the
+# holds and the never-filtered user events are model-free either way.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: route
+platforms: [linux]
+backends: [openai-compat]
+# Two requests and two intakes at the observed 3 to 6 call per-turn spread (run 40826365962,
+# #1998 F1); the held pings cost nothing (no gate ask). 20 calls in a 6-minute window.
+budget: {calls: 20, minutes: 6}
+setup:
+  profile: fresh
+  apps:
+    - id: notes
+      role: sender
+      events: [notes.status_ping]
+steps:
+  - request: "Please stop letting notes status pings into my memory."
+  - wait: settled
+  - event:
+      app: notes
+      type: notes.status_ping
+      payload: {title: "Ping: build finished"}
+  - wait: settled
+  - event:
+      app: notes
+      type: notes.status_ping
+      payload: {title: "Ping: review requested"}
+  - wait: settled
+  - request: "What should I focus on today?"
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: notes.status_ping, count: "==2"}
+  - ledger: {kind: decision, where: {rationale: "~held back by intake filter"}, count: "==2"}
+  - ledger: {kind: event, type: user.request, count: "==2"}
+  - feed: {kind: request, status: done, count: "==2"}
+  - feed: {kind: answer, count: "==2"}
+  - ledger: {kind: decision, count: ">=3"}
+source_tests:
+  - tests/runtime/test_intake_filters.py
+  - tests/core/test_filters.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

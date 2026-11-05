@@ -1,0 +1,22 @@
+id: core-surface-size
+title: An oversize surface trims and a failed trim leaves the trigger
+goal: >
+  When the rendered surfaces pass the trim trigger (spec §10, #953), the Core records the
+  oversize and runs the trimming pass; the pass lets go of bulk entries while held and
+  current work stays, and a pass whose ask fails for good leaves the trigger where it was,
+  backs off for TRIM_RETRY and never tears the surface down (#1148, #1279). The weekly edge
+  coverage is #2047; the trim's rules and verb applications are proven entry-level in
+  tests/core/ingestor/test_trim.py and the size arithmetic in tests/core/surface/test_size.py.
+family: core
+feature_issue: 2047
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-05
+floor: weekly
+floor_reason: >-
+  Weekly edge coverage (#2047, delivery order 2, owner plan 2026-10-29), fake row (D7):
+  the nightly fake job runs these cases in its parallel lane, and the nightly live budgets
+  have no room for the surface-seeding intakes (#2041's floor_reason). A live variant that
+  watches a real engine's own trim choices is follow-up content for the Weekly lane, once
+  these rows hold pinned receipts.
+hard_invariants: default

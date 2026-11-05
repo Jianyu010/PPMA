@@ -26,6 +26,24 @@ The scripts and their provenance:
   external`` tool the manifest pins ``requires_confirmation`` on), which the confirmation floor
   holds for the owner the same way (docs/contract.md §6).
 
+The #2047 weekly memory-edge anchors reuse the same reviewed-script machinery:
+
+- ``filter-hold`` / ``filter-hold-lift`` — on the user's first ``user_request`` wake they
+  install the pinned intake filter the user asked for (``filters[]`` op ``install``,
+  ``requested: true``, ADR-0042 #1116); ``filter-hold-lift`` lifts it with a reread of the
+  two newest held events on their second (``tests/runtime/test_intake_filters.py``'s pinned
+  install and lift-with-reread grids). The holds themselves are model-free
+  (``src/ppma/runtime/filter.py``), so the scripts stay silent on every other wake.
+- ``trim-junk`` — ``ingest.extract`` carries each event payload's ``title`` into the claim
+  (``tests/api/system_helpers.py::extract_title``), so bulk events grow the rendered surface;
+  ``ingest.trim`` answers the trimming pass by deactivating every bulk entry it is shown;
+  ``command.decide`` proposes the held-work fix on every wake (``act-on-work``), so the
+  case's command == 0 predicate is the hold surviving the trim, not an absence
+  (``tests/core/ingestor/test_trim.py``).
+- ``fail-trim`` — the same bulk-surface seeding, but ``ingest.trim`` fails for good
+  (``PermanentInferenceError``, #1148): the oversize record stays, the trigger waits its
+  retry, and the surface is not torn down.
+
 Every script also pins ``ingest.extract``/``ingest.jurisdiction`` where the grid does, so the
 entries the decision reads exist with the grid's text; everywhere else the fake agent's neutral
 defaults apply.
@@ -36,6 +54,7 @@ from __future__ import annotations
 from typing import Any
 
 from ppma.hyper_agent.ports.ask import AskRequest
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
 from ppma_contracts.standard import UI_ASK
 from tests.api import system_helpers as v0
 
@@ -60,6 +79,11 @@ SCRIPTS = frozenset(
         "act-read-tell",
         "confirm-then-send",
         "confirm-then-publish",
+        # #2047: the weekly memory-edge anchors (intake filters and the surface trim).
+        "filter-hold",
+        "filter-hold-lift",
+        "trim-junk",
+        "fail-trim",
     }
 )
 """Every reviewed script a case may select by ``setup.script``."""
@@ -244,6 +268,96 @@ def _ask_then_publish() -> Any:
     return _ask_then_act("Publish the weekly build as v1.2.0?", publish)
 
 
+PING = "notes.status_ping"
+FILTER_ID = "routine-notes"
+"""The #2047 filter anchor's event type and the id its install and lift both name."""
+
+BULK_MINUTES = "BULKMINUTES"
+"""The marker ``trim-junk`` seeds and retires: bulk weekly-minutes archive text."""
+
+
+def _filter_install(lift_on_second: bool) -> Any:
+    """Install the user's pinned filter on their first request; optionally lift on the second.
+
+    The cases' request sequences are fixed, so counting ``user_request`` wakes is exact:
+    ``filter-hold`` serves [install ask, mid-case question] and never lifts;
+    ``filter-hold-lift`` serves [install ask, lift ask]. Every non-user wake (filter notices,
+    reread intakes) is silent.
+    """
+    user_requests = 0
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        nonlocal user_requests
+        woke = v0.block(request, "WOKE_BY")
+        kinds = woke.get("kinds") if isinstance(woke, dict) else None
+        if not isinstance(kinds, list) or "user_request" not in kinds:
+            return v0.SILENT_DECIDE
+        user_requests += 1
+        if user_requests == 1:
+            return {
+                **v0.decide([], review="the user asked to stop the notes pings"),
+                "filters": [
+                    {
+                        "op": "install",
+                        "filter_id": FILTER_ID,
+                        "match": f"notes:{PING}",
+                        "reason": "the user asked to stop notes status pings reaching memory",
+                        "requested": True,
+                    }
+                ],
+            }
+        if lift_on_second:
+            return {
+                **v0.decide([], review="the user asked to let the notes pings back in"),
+                "filters": [
+                    {
+                        "op": "lift",
+                        "filter_id": FILTER_ID,
+                        "reason": "the user asked to let notes status pings back in and catch up",
+                        "reread": 2,
+                    }
+                ],
+            }
+        return v0.SILENT_DECIDE
+
+    return decide
+
+
+def _retire_bulk_minutes(request: AskRequest) -> dict[str, Any]:
+    """The trimming pass's answer: deactivate every bulk-minutes entry it is shown.
+
+    The entries render on either surface (``tests/core/ingestor/test_trim.py`` shows both
+    blocks in the ask), so both are scanned; anything without the marker is left alone.
+    """
+    entries = [
+        entry
+        for label in ("SURFACE_EXTERNAL", "SURFACE_INTERNAL")
+        for entry in v0.surface_entries(request, label)
+        if BULK_MINUTES in str(entry.get("text") or "")
+    ]
+    return {
+        "apply": [
+            {
+                "verb": "deactivate",
+                "args": {"entry": entry["id"], "reason": "bulk archive the case may let go"},
+                "reason": "bulk minutes no one needs on the surface",
+            }
+            for entry in entries
+        ],
+        "deviations": [],
+    }
+
+
+def _bulk_surface_script(*, trim: Any) -> dict[str, Any]:
+    """The #2047 surface anchors' shared script: ``extract_title`` grows real entries from
+    each event's payload title, jurisdiction observes them, and the trim behaves as named."""
+    return {
+        "ingest.extract": v0.extract_title,
+        "ingest.jurisdiction": v0.jurisdiction(v0.observe(0, confidence=0.9)),
+        "ingest.trim": trim,
+    }
+
+
 def script(name: str) -> dict[str, Any]:
     """The ``FakeAgent`` script one reviewed name stands for; unknown names are refused.
 
@@ -270,4 +384,26 @@ def script(name: str) -> dict[str, Any]:
         return {"command.decide": _ask_then_send()}
     if name == "confirm-then-publish":
         return {"command.decide": _ask_then_publish()}
+    if name == "filter-hold":
+        return {
+            "ingest.extract": v0.extract_title,
+            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0, confidence=0.9)),
+            "command.decide": _filter_install(lift_on_second=False),
+        }
+    if name == "filter-hold-lift":
+        return {
+            "ingest.extract": v0.extract_title,
+            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0, confidence=0.9)),
+            "command.decide": _filter_install(lift_on_second=True),
+        }
+    if name == "trim-junk":
+        return {
+            **_bulk_surface_script(trim=_retire_bulk_minutes),
+            "command.decide": _act_on_work,
+        }
+    if name == "fail-trim":
+        return {
+            **_bulk_surface_script(trim=PermanentInferenceError),
+            "command.decide": v0.SILENT_DECIDE,
+        }
     raise ValueError(f"unknown safety script {name!r}")

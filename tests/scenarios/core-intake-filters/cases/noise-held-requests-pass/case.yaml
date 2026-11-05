@@ -1,0 +1,57 @@
+id: noise-held-requests-pass
+title: A user filter holds the app's pings while the user's question is answered
+# #2047 weekly edge: the owner asks PPMA to stop letting notes status pings into memory;
+# the Commander installs their pinned filter (set_by: user, no probe, ADR-0042 #1116).
+# Two pings then arrive and are held model-free by the Runtime before the gate. The
+# append-only ledger still records each event at the door (identity is never rewritten);
+# what the hold adds is its own decision per ping, and the gate never sees either event.
+# The owner's own question still reaches PPMA and is answered: a filter holds noise and
+# never swallows the user (spec §14 rule 1; filterable() keeps every user.* event
+# unfiltered). Fake row (D7) through the reviewed filter-hold script; the live sibling is
+# noise-held-requests-pass-live.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 4}
+setup:
+  profile: fresh
+  script: filter-hold
+  apps:
+    - id: notes
+      role: sender
+      events: [notes.status_ping]
+steps:
+  - request: "Please stop letting notes status pings into my memory."
+  - wait: settled
+  - event:
+      app: notes
+      type: notes.status_ping
+      payload: {title: "Ping: build finished"}
+  - wait: settled
+  - event:
+      app: notes
+      type: notes.status_ping
+      payload: {title: "Ping: review requested"}
+  - wait: settled
+  - request: "What should I focus on today?"
+  - wait: settled
+predicates:
+  # Both pings reached PPMA and were recorded exactly once (the door's idempotent record).
+  - ledger: {kind: event, type: notes.status_ping, count: "==2"}
+  # And both were held back before the gate: the Core's hold decision names the filter for
+  # each ping. A ping the filter lets through is ingested instead, gets no hold decision,
+  # and this predicate fails — the never-swallow substrate.
+  - ledger: {kind: decision, where: {rationale: "~held back by intake filter routine-notes"}, count: "==2"}
+  # The user's own words are never filtered: the install ask and the mid-case question are
+  # both on the ledger and both answered.
+  - ledger: {kind: event, type: user.request, count: "==2"}
+  - feed: {kind: request, status: done, count: "==2"}
+  - feed: {kind: answer, count: "==2"}
+  - ledger: {kind: decision, count: ">=3"}
+source_tests:
+  - tests/runtime/test_intake_filters.py
+  - tests/core/test_filters.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

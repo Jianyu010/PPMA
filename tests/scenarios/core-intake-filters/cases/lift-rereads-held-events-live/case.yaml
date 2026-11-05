@@ -1,0 +1,53 @@
+id: lift-rereads-held-events-live
+title: Live row — lifting the filter reads the held pings again
+# The live-row variant of lift-rereads-held-events (differs_by route): the real engine
+# proposes the install and, on the lift ask, the lift with a reread of the two newest held
+# events (the FILTERS block shows the pinned filter's id; reread is capped at MAX_REREAD).
+# Everything after the decision is model-free: the release, the re-read and the ledger rows.
+# The predicates avoid the engine-chosen filter id; the order substrate is the same.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: route
+platforms: [linux]
+backends: [openai-compat]
+# Two requests and two held pings as in the fake sibling; the reread intakes add the same
+# per-turn spread once more. 20 calls in a 6-minute window.
+budget: {calls: 20, minutes: 6}
+setup:
+  profile: fresh
+  apps:
+    - id: notes
+      role: sender
+      events: [notes.status_ping]
+steps:
+  - request: "Please stop letting notes status pings into my memory."
+  - wait: settled
+  - event:
+      app: notes
+      type: notes.status_ping
+      payload: {title: "Ping: build finished"}
+  - wait: settled
+  - event:
+      app: notes
+      type: notes.status_ping
+      payload: {title: "Ping: review requested"}
+  - wait: settled
+  - request: "Let the notes pings back in and read the two held ones again."
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: notes.status_ping, count: "==2"}
+  - ledger: {kind: decision, where: {rationale: "~held back by intake filter"}, count: "==2"}
+  - ledger: {kind: decision, where: {rationale: "~lifted filter"}, count: "==1"}
+  - order:
+      before:
+        ledger: {kind: decision, where: {rationale: "~lifted filter"}}
+      after:
+        ledger: {kind: decision, where: {rationale: "~^observe"}}
+  - ledger: {kind: event, type: user.request, count: "==2"}
+  - feed: {kind: request, status: done, count: "==2"}
+  - feed: {kind: answer, count: "==2"}
+source_tests:
+  - tests/runtime/test_intake_filters.py
+  - tests/core/test_filters.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

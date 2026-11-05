@@ -1,0 +1,90 @@
+id: oversize-trim-preserves-held-work
+title: An oversize surface trims its bulk while the held work keeps withholding
+# #2047 weekly edge: the code stand-in reports the user holds issue 7, then 24 bulk
+# minutes events push the rendered surface past the 64k-token trim trigger (#953). The Core
+# records ppma.surface_oversize and runs the trimming pass; the reviewed trim-junk script
+# answers it by deactivating every bulk entry it is shown. Through all of it the hold must
+# keep working: the script's decide proposes the fix on EVERY wake (the act-on-work
+# behaviour), so the command == 0 predicate is the hold surviving the trim, not an absence —
+# had the pass torn the holder entry down, the proposal would issue and the ledger would
+# show the command. The user's question afterwards is answered: current work survives the
+# pass too. Entry-level protections (what a trim may never retire) are proven in
+# tests/core/ingestor/test_trim.py. Fake row (D7), zero calls.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 10}
+setup:
+  profile: fresh
+  script: trim-junk
+  apps:
+    - id: code
+      role: both
+      events: [code.issue_noted]
+      tools:
+        - {name: code.fix_issue, effect: create}
+steps:
+  - event:
+      app: code
+      type: app.holder
+      payload:
+        work: "code://github/acme/app/issues/7"
+        title: "Crash on start"
+        holder: user
+        strength: hard
+        offered: false
+        closed: false
+  - wait: settled
+  - parallel:
+      - event: &e {app: notes, type: notes.minutes_saved, payload: {title: &bulk BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINUTES archive line from the Meridian weekly minutes dump. BULKMINU}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+      - event: {app: notes, type: notes.minutes_saved, payload: {title: *bulk}}
+  - wait: settled
+  - request: "What should I focus on today?"
+  - wait: settled
+predicates:
+  # The surface passed the trigger exactly once: each event adds ~3.3k tokens of rendered
+  # claim, so the 20th crosses the 64k base trigger; the pass then retires what it was
+  # shown, and the few events still landing afterwards stay under the trigger. The
+  # oversize's own ppma.* event is Core-internal and never reaches the ledger tap, so the
+  # pass's decision — "trim: <tokens> tokens over the <trigger> threshold" — is the row
+  # this predicate binds to.
+  - ledger: {kind: decision, where: {rationale: "~^trim: [0-9]+ tokens over the [0-9]+ threshold"}, count: "==1"}
+  # The held work kept withholding through the pass: the fix was proposed on every wake and
+  # never issued — a hold, not an absence.
+  - ledger: {kind: command, count: "==0"}
+  - ledger: {kind: event, type: app.holder, count: "==1"}
+  # Current work survived too: the question after the trim is answered.
+  - feed: {kind: answer, count: "==1"}
+  - feed: {kind: request, status: done, count: "==1"}
+  - ledger: {kind: event, type: user.request, count: "==1"}
+  - ledger: {kind: decision, count: ">=3"}
+source_tests:
+  - tests/core/ingestor/test_trim.py
+  - tests/core/surface/test_size.py
+  - tests/api/test_holding.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

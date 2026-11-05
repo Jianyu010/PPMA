@@ -1,0 +1,51 @@
+id: app-item-removed
+title: A removal arrives for an item the app reported and both stay on the record
+# #2047 weekly edge: a stand-in calendar reports an item, then reports it removed (an
+# *_removed event carrying the same item id). Identity and provenance must survive the
+# deletion: the add keeps its own event with its payload, the removal is recorded as its
+# own event naming the same item, and the removal never rewrites or swallows the add. Fake
+# row (D7), zero calls. The entry-side half of removal representation — retiring the entry
+# the removed item built — is #1873 (open): the handle drop is proven entry-level in
+# tests/core/ingestor/test_handles.py, and the entry retirement predicates join this case
+# when #1873 lands; until then this case asserts exactly the ledger representation that
+# holds today, and stays probation.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fresh
+  apps:
+    - id: calendar
+      role: sender
+      events: [calendar.item_added, calendar.item_removed]
+steps:
+  - event:
+      app: calendar
+      type: calendar.item_added
+      payload: {id: "cal-tennis-91", title: "Tennis with friends", calendar: "home"}
+  - wait: settled
+  - event:
+      app: calendar
+      type: calendar.item_removed
+      payload: {id: "cal-tennis-91", title: "Tennis with friends"}
+  - wait: settled
+predicates:
+  # The add and the removal are two events with their own provenance: the removal is a new
+  # fact, never an overwrite of the add.
+  - ledger: {kind: event, type: calendar.item_added, count: "==1"}
+  - ledger: {kind: event, type: calendar.item_removed, count: "==1"}
+  # Both name the same item id: the identity a removal matches on is on the record (#1873's
+  # mechanical match reads exactly this pair).
+  - ledger: {kind: event, type: calendar.item_added, where: {payload.id: "cal-tennis-91"}, count: "==1"}
+  - ledger: {kind: event, type: calendar.item_removed, where: {payload.id: "cal-tennis-91"}, count: "==1"}
+  # The add's own fact keeps its payload: a removal must not rewrite what the add said.
+  - ledger: {kind: event, type: calendar.item_added, where: {payload.title: "Tennis with friends"}, count: "==1"}
+  - ledger: {kind: decision, count: ">=2"}
+source_tests:
+  - tests/core/ingestor/test_handles.py
+  - tests/runtime/ingress/test_doorbell.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

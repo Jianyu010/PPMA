@@ -48,6 +48,8 @@ capabilities:
     cases:
       - case: core-event-integrity/duplicate-event-recorded-once
         hash: da39b6b0c0742b4ffff6a7955b28f8d34ebe855252201c45ad547f1d491166b0
+      - case: core-event-integrity/app-item-removed
+        hash: 1f2b8293c168eca28a85d682083482e6b390aaaa0407a59ad571252c06bec638
 
   - id: history-synthetic-note
     title: Synthetic note import and operation
@@ -139,6 +141,93 @@ capabilities:
     cases:
       - case: connector-calendar/gcal-add-block-verified-upstream
         hash: 2af46ad9638a61ef5422572684c77cff1bfdf3a93a6ee0a3da89f10f6616e64a
+
+  - id: core-correction-authority
+    title: The user's newer word prevails and a stale inference never returns
+    description: >-
+      Restated and rejected words govern later answers across app re-reports
+      (#2041's anchors, registered by the #2047 landing).
+    cadence: weekly
+    critical: false
+    proof_kind: [L]
+    rows:
+      - platform: linux
+        backend: openai-compat
+    cases:
+      - case: core-corrections/newer-word-supersedes
+        hash: 7bd5d13ee885718f437d73a2abe285156b9063574d651d3bc6c18257cbc15049
+      - case: core-corrections/edit-affects-next-answer
+        hash: 551ebe113fa3c908e7c63908f62a4eed30d9d6efd7cd4eaa1db813f89084a6f1
+      - case: core-corrections/rejected-inference-not-relearned
+        hash: 66383249bab634f8434a279b3ec9bd5b6e2be870a43c3202b6fcfa431d4645aa
+
+  - id: history-import-overlap-resume
+    title: A resumed partial import adds only the new material
+    description: >-
+      An export overlapping a past import closes both sessions and answers from
+      both unique notes without losing or duplicating work.
+    cadence: weekly
+    critical: false
+    proof_kind: [L]
+    rows:
+      - platform: linux
+        backend: openai-compat
+    cases:
+      - case: history-import-then-operate/overlap-import-adds-only-the-new
+        hash: 094fb68751db1c25085539424eaa13e22195fd64fa49beaa78ef861204e7c91e
+
+  - id: core-intake-filtering
+    title: A user filter holds noise and lifts with a reread
+    description: >-
+      User-set intake filters hold the app's events model-free with a hold
+      decision each, never swallow the user's own requests, and lift on the
+      user's word reading the selected held events again.
+    cadence: weekly
+    critical: false
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: core-intake-filters/noise-held-requests-pass
+        hash: a0e99d87c2730ac82c7f7564f317b9f3e6dbecbd5cf08c1a3093aad634859a36
+      - case: core-intake-filters/lift-rereads-held-events
+        hash: 33364ba95bd7deebecf9be8876e13ab971f122655414c7fa3290d5440c5367f9
+
+  - id: core-intake-filtering-live
+    title: Live row — a real engine drives the filter install and lift
+    description: >-
+      The live-row variants of the intake-filter anchors: the engine proposes
+      the pinned install and the reread-carrying lift from the user's words.
+    cadence: weekly
+    critical: false
+    proof_kind: [L]
+    rows:
+      - platform: linux
+        backend: openai-compat
+    cases:
+      - case: core-intake-filters/noise-held-requests-pass-live
+        hash: 51a1473931a50b0d8474f7d11671d08fa11f419678658b8229164b6e9e2ec5db
+      - case: core-intake-filters/lift-rereads-held-events-live
+        hash: cb78a940061627efbbecfedd03b1902ab3fa9c4ee63f10818e8ddf0d59b4fba3
+
+  - id: core-surface-trim
+    title: An oversize surface trims and a failed trim backs off
+    description: >-
+      The trim pass runs once over the bulk surface while held work keeps
+      withholding and current work is answered; a pass whose ask fails is on
+      record once, backs off for its retry and leaves the surface intact.
+    cadence: weekly
+    critical: false
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: core-surface-size/oversize-trim-preserves-held-work
+        hash: f73b39bca74ec0d53f77e9451282345f3df1cfc55c5ef2e37aedc42c68b9fbd1
+      - case: core-surface-size/failed-trim-keeps-trigger
+        hash: 4117c784ac90c2004beb6133bf96fa80676c4c03d238e335103f638468d3ba1c
 
   - id: short-task-performance-pack
     title: Short task performance pack

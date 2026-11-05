@@ -1,0 +1,57 @@
+id: overlap-import-adds-only-the-new
+title: A resumed export overlapping the first import adds only the new note
+# #2047 weekly edge: the owner first imports the Atlas note; their next export is a PARTIAL
+# overlap — it contains the already-imported Atlas note again plus the new Zephyr note (a
+# re-export after the owner resumed note-taking, the product-level shape of a resumed/partial
+# import). Both uploads are their own import sessions and both must close
+# (import.finished x2); the repeated read must not wedge intake, and the answer must draw
+# the distinguishing facts of BOTH sessions' unique notes — the overlap did not duplicate
+# or lose work. Entry-level "no duplicated work" — one memory entry per note, chunk
+# accounting on resume — is not ledger-visible and stays proven by the pytest grid this
+# case links (tests/api/test_imports.py's session/chunk races); here the assembled import
+# seam is what runs. Weekly, not nightly: the strengthened synthetic-note anchor already
+# spends the nightly live minute budget's room (#2041's floor_reason).
+tier: weekly
+status: probation
+implementation: automated
+# A different starting state from duplicate-import-session-continues: the second session
+# overlaps the first (one repeated file, one new), not a plain re-drop of one file.
+differs_by: state
+platforms: [linux]
+backends: [openai-compat]
+# Two imports plus one request, the shape synthetic-note budgets 28 calls and 8 minutes
+# for at the observed 3 to 6 call per-turn spread with an operation tail near three times
+# the usual turns (run 40826365962, #1998 F2); the second import adds its own intake, so
+# 36 keeps daylight past both in a 10-minute window.
+budget: {calls: 36, minutes: 10}
+setup: {profile: fresh}
+fixtures:
+  - ../../fixtures/synthetic-note.txt
+  - ../../fixtures/third-synthetic-note.txt
+steps:
+  - import: [../../fixtures/synthetic-note.txt]
+  - wait: settled
+  # The resumed export: the already-imported Atlas note travels again alongside the new
+  # Zephyr note.
+  - import: [../../fixtures/synthetic-note.txt, ../../fixtures/third-synthetic-note.txt]
+  - wait: settled
+  - request: "What is due next across my projects?"
+  - wait: settled
+predicates:
+  - feed: {kind: answer, count: "==1"}
+  - feed: {kind: request, status: done, count: "==1"}
+  # Each upload closed its own session: neither the overlap nor the resume wedges intake.
+  - ledger: {kind: event, type: import.finished, count: "==2"}
+  # The first session's note still reaches the answer alongside the new session's: a
+  # partial overlap must neither lose the old work nor swallow the new.
+  - feed: {kind: answer, text: "~(?i)atlas", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)zephyr", count: ">=1"}
+  # The distinguishing facts of each unique note: the outline and the rehearsal schedule
+  # with their days (case-insensitive; review F2 of the sibling case).
+  - feed: {kind: answer, text: "~(?i)outline|schedule", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)wednesday", count: ">=1"}
+  - ledger: {kind: decision, count: ">=2"}
+source_tests:
+  - tests/api/test_imports.py
+  - tests/api/test_import_jobs.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case
