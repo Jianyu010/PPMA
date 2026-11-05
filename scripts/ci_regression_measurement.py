@@ -23,6 +23,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -33,6 +34,7 @@ from typing import Any, cast
 
 from scripts.ci_regression_metrics import (
     HASH_RE,
+    SECRET_RE,
     SHA_RE,
     MetricsError,
     _history_lock,
@@ -93,6 +95,7 @@ TOTALS_FIELDS = (
     "cost_usd",
 )
 MEASUREMENT_STATES = ("PASS", "FAIL", "BLOCKED", "STALE")
+_ID_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 
 
 def _usage_class(value: Any) -> str:
@@ -136,7 +139,7 @@ def _common_identity(
     pin = report.get("evidence_pin")
     if not isinstance(pin, Mapping):
         raise MetricsError("measurement report row has no evidence pin")
-    if pin.get("sha") is not None and pin.get("sha") != sha:
+    if pin.get("sha") != sha:
         raise MetricsError("measurement report pin belongs to another commit")
     identity = {
         field: _identifier(pin.get(field), field)
@@ -152,7 +155,11 @@ def _common_identity(
 
 
 def _case_identity(
-    case_row: Mapping[str, Any], *, scenario_id: str, common: Mapping[str, str]
+    case_row: Mapping[str, Any],
+    *,
+    scenario_id: str,
+    common: Mapping[str, str],
+    sha_ref: str,
 ) -> tuple[str, dict[str, str]]:
     """Authenticate one case's fixture hash and per-case pin agreement.
 
@@ -162,9 +169,13 @@ def _case_identity(
     judge pin is validated independently instead of being read as "no judge".
     """
     case_id = _nonempty(case_row.get("id"), "case.id")
+    if not _ID_RE.fullmatch(case_id) or SECRET_RE.search(case_id):
+        raise MetricsError("unsafe case identity in measurement evidence")
     pin = case_row.get("evidence_pin")
     if not isinstance(pin, Mapping):
         raise MetricsError("measurement case row has no evidence pin")
+    if pin.get("sha") != sha_ref:
+        raise MetricsError("measurement case pin belongs to another commit")
     for field in ("platform", "backend", "agent", "model"):
         if pin.get(field) != common.get(field):
             raise MetricsError("measurement case pin disagrees with the run identity")
@@ -326,13 +337,16 @@ def _case_measurement(
     *,
     scenario_id: str,
     common: Mapping[str, str],
+    sha_ref: str,
     finished_at: str,
     environment_id: str,
     price_revision: str | None,
     measurement_source: str,
 ) -> tuple[str, dict[str, Any]]:
     """Authenticate and join one case's physical attempt ledger."""
-    case_id, identity = _case_identity(case_row, scenario_id=scenario_id, common=common)
+    case_id, identity = _case_identity(
+        case_row, scenario_id=scenario_id, common=common, sha_ref=sha_ref
+    )
     full_id = f"{scenario_id}/{case_id}"
     status = case_row.get("status")
     if status not in ("active", "probation", "quarantined", "retired"):
@@ -445,6 +459,10 @@ def join_task_measurements(
     common: dict[str, str] | None = None
     seen_hashes: set[str] = set()
     for scenario_id, report in reports:
+        if not isinstance(scenario_id, str) or not _ID_RE.fullmatch(scenario_id):
+            raise MetricsError("unsafe scenario identity in measurement evidence")
+        if SECRET_RE.search(scenario_id):
+            raise MetricsError("unsafe scenario identity in measurement evidence")
         identity = _common_identity(report, sha, run_id=run_id, tier=tier)
         if common is None:
             common = identity
@@ -473,7 +491,7 @@ def join_task_measurements(
                     # identity is still authenticated so a reused fixture
                     # hash cannot hide under an unexecuted ID.
                     _, skipped_identity = _case_identity(
-                        row, scenario_id=scenario_id, common=common
+                        row, scenario_id=scenario_id, common=common, sha_ref=sha
                     )
                     skipped_hash = skipped_identity["case_hash"]
                     if skipped_hash in seen_hashes:
@@ -486,6 +504,7 @@ def join_task_measurements(
                 row,
                 scenario_id=scenario_id,
                 common=common,
+                sha_ref=sha,
                 finished_at=finished_iso,
                 environment_id=env_id,
                 price_revision=revision,
@@ -623,6 +642,8 @@ def validate_measurement_payload(payload: Any) -> dict[str, Any]:
                 raise MetricsError("mixed measurement sources in one case; refusing comparison")
             if (row.get("price_revision") or "none") != pins["price_revision"]:
                 raise MetricsError("mismatched price revision in measurement ledger")
+            if row.get(LEDGER_COST_FIELD) is not None and pins["price_revision"] == "none":
+                raise MetricsError("missing_price_provenance: cost without a pinned price revision")
             if row.get("usage_class", "product") not in USAGE_CLASSES:
                 raise MetricsError("invalid usage class in measurement ledger")
             if type(row.get("hard_failure")) is not bool:

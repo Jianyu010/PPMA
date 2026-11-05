@@ -812,3 +812,49 @@ def test_empty_attempt_skip_still_authenticates_status_and_hash() -> None:
     reused = _case_row("reused-hash", HASH_ONE, [], status="retired")
     with pytest.raises(MetricsError, match="reuses one case hash"):
         _join([("core-confidence", _report(executed, reused))])
+
+
+def test_join_screens_secret_shaped_scenario_and_case_ids() -> None:
+    """F15: token-shaped identities are refused here exactly as the green
+    envelope refuses them; nothing secret reaches measurement.json."""
+    with pytest.raises(MetricsError, match="unsafe scenario identity"):
+        _join([("sk-" + "a" * 40, _report(_green_case()))])
+    with pytest.raises(MetricsError, match="unsafe scenario identity"):
+        _join([("core-Confidence!", _report(_green_case()))])
+    bad_case = _case_row("sk-" + "a" * 40, "e" * 64, [_attempt(i) for i in (1, 2, 3)])
+    with pytest.raises(MetricsError, match="unsafe case identity"):
+        _join([("core-confidence", _report(bad_case))])
+
+
+def test_join_authenticates_every_evidence_pin_sha() -> None:
+    """F16: a cohort measured on one commit is never published as another
+    commit's evidence, at report level or per case."""
+    foreign_report = _report(_green_case())
+    foreign_report["evidence_pin"]["sha"] = None
+    with pytest.raises(MetricsError, match="report pin belongs to another commit"):
+        _join([("core-confidence", foreign_report)])
+    foreign_report = _report(_green_case())
+    foreign_report["evidence_pin"]["sha"] = OTHER_SHA
+    with pytest.raises(MetricsError, match="report pin belongs to another commit"):
+        _join([("core-confidence", foreign_report)])
+    foreign_case = _green_case()
+    foreign_case["evidence_pin"]["sha"] = OTHER_SHA
+    with pytest.raises(MetricsError, match="case pin belongs to another commit"):
+        _join([("core-confidence", _report(foreign_case))])
+
+
+def test_validate_rejects_known_cost_without_pinned_price() -> None:
+    """F17: a re-staged payload cannot carry USD without the price-table pin
+    the join makes mandatory."""
+    payload = _join([("core-confidence", _report(_green_case()))])
+    key = "core-confidence/respond-once"
+    forged = deepcopy(payload)
+    for row in forged["cases"][key]["physical_attempts"]:
+        row["cost_usd"] = 1.23
+        row["price_revision"] = None
+    forged["price_revision"] = None
+    forged["cases"][key]["pins"]["price_revision"] = "none"
+    forged["cases"][key]["totals"]["cost_usd"] = 3.69
+    forged["cases"][key]["metrics"]["cost_usd"] = 1.23
+    with pytest.raises(MetricsError, match="missing_price_provenance"):
+        validate_measurement_payload(forged)
