@@ -60,7 +60,7 @@ capabilities:
         backend: openai-compat
     cases:
       - case: history-import-then-operate/synthetic-note
-        hash: dc96a72561cfee7d943e6b88d44e2cdcdc713f1c4b6c6d76d5bfdf96aa8d89c6
+        hash: 19b4c3c4b2723fb5c35efa359d408b649201f07a8ff38252f9e5674b5ad3b8fe
 
   - id: missions-lifecycle-restart
     title: Missions lifecycle restart mid-attempt
