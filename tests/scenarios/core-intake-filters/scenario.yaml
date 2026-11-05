@@ -1,0 +1,23 @@
+id: core-intake-filters
+title: An intake filter holds noise, never the user, and lifts with a reread
+goal: >
+  A user-set intake filter (ADR-0042, #1116) holds the app's noise events back before any
+  model call, while the user's own requests and questions always reach PPMA (spec §14 rule
+  1); lifting the filter on the user's word reads the held events it selected again. The
+  weekly edge coverage is #2047; the filter records and the model-free hold are proven
+  entry-level in tests/runtime/test_intake_filters.py and tests/core/test_filters.py.
+family: core
+feature_issue: 2047
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-05
+floor: weekly
+floor_reason: >-
+  Weekly edge coverage (#2047, delivery order 2, owner plan 2026-10-29): the nightly
+  budgets have no room for these rows — the nightly live minute reserve is 44 of its 45
+  minutes and the nightly fake job's admission sums tier: nightly cases only, so these
+  weekly-tier cases are never selected by the nightly lanes (the fake rows are rehearsed
+  offline in PR CI, zero calls, and the live rows gather their pinned receipts in the
+  Weekly lane's three repeats). Promotion to nightly tiers is a one-line tier change per
+  case once the M4 budget change (#2038 §13 D5) lands.
+hard_invariants: default

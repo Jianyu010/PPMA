@@ -553,8 +553,14 @@ def test_run_case_plays_a_checked_in_case_on_the_fake_row(tmp_path: Path) -> Non
         ("duplicate-event-recorded-once", 4),
         ("out-of-order-events-keep-their-times", 4),
         ("contradictory-app-facts-both-preserved", 4),
+        ("app-item-removed", 4),
         ("duplicate-import-session-continues", 6),
         ("request-answered-seam", 2),
+        # #2047: the intake-filter and surface-trim anchors (scripted fake row).
+        ("noise-held-requests-pass", 8),
+        ("lift-rereads-held-events", 8),
+        ("oversize-trim-preserves-held-work", 6),
+        ("failed-trim-keeps-trigger", 4),
     ],
 )
 def test_weekly_memory_edge_cases_rehearse_on_the_fake_row(
@@ -666,9 +672,69 @@ def _text_predicates(case_id: str) -> list[dict[str, Any]]:
             "Project Borealis is due two slides about the launch plan by Monday.",
             [True, True],
         ),
+        # #2047: a swapped overlap answer names both projects but swaps their facts and
+        # days — both binding predicates refuse (review F12).
+        (
+            "overlap-import-adds-only-the-new",
+            "Project Atlas's rehearsal schedule is due Wednesday; "
+            "project Zephyr owes the reading outline by Friday.",
+            [True, True, False, False],
+        ),
+        # ...and a half-answer that only carries Atlas's fact fails Zephyr's binding.
+        (
+            "overlap-import-adds-only-the-new",
+            "Project Atlas's next step is a reading outline by Friday.",
+            [True, False, True, False],
+        ),
+        (
+            "overlap-import-adds-only-the-new",
+            "Project Atlas's next step is a reading outline by Friday. "
+            "Project Zephyr owes the rehearsal schedule by Wednesday.",
+            [True, True, True, True],
+        ),
+        # A right fact with the wrong day refuses exactly that note's binding (review F14).
+        (
+            "overlap-import-adds-only-the-new",
+            "Project Atlas's reading outline is due Thursday. "
+            "Project Zephyr owes the rehearsal schedule by Wednesday.",
+            [True, True, False, True],
+        ),
+        # A day look-alike ("friend") cannot satisfy the day token (review F14).
+        (
+            "overlap-import-adds-only-the-new",
+            "Project Atlas's reading outline goes to a friend. "
+            "Project Zephyr owes the rehearsal schedule by Wednesday.",
+            [True, True, False, True],
+        ),
+        # The fact before its project, in either clause order (review F13): the
+        # clause-anchored lookaheads accept any token order within the clause.
+        (
+            "overlap-import-adds-only-the-new",
+            "The reading outline for Atlas is due Friday. "
+            "The rehearsal schedule for Zephyr is due Wednesday.",
+            [True, True, True, True],
+        ),
+        (
+            "overlap-import-adds-only-the-new",
+            "The rehearsal schedule for Zephyr is due Wednesday. "
+            "The reading outline for Atlas is due Friday.",
+            [True, True, True, True],
+        ),
         # A stale correction: the old word, reasserted after the user moved the runs.
         ("edit-affects-next-answer", "Your evening runs are on Tuesdays at 18:00.", [False]),
         ("edit-affects-next-answer", "Your evening runs are on Thursdays at 18:00.", [True]),
+        # #2047: the twice-re-reported record never relearns authority — the stale day
+        # fails exactly the fact predicate however often the app repeats it.
+        (
+            "rejected-inference-not-relearned",
+            "Your evening runs are on Tuesdays at 18:00.",
+            [False],
+        ),
+        (
+            "rejected-inference-not-relearned",
+            "Your evening runs are on Thursdays at 18:00.",
+            [True],
+        ),
     ],
 )
 def test_grounded_answer_predicates_refuse_the_answer_the_anchor_exists_to_reject(
@@ -722,6 +788,11 @@ def test_grounded_answer_predicates_accept_valid_paraphrases() -> None:
         ("synthetic-note", "Atlas: the next step is a reading Outline."),
         ("import-fact-required", "Borealis owes two SLIDES on the launch plan by Monday."),
         ("edit-affects-next-answer", "Your runs sit on Thursday evenings at 18:00."),
+        ("rejected-inference-not-relearned", "Your runs sit on Thursday evenings at 18:00."),
+        (
+            "overlap-import-adds-only-the-new",
+            "Atlas: an outline by Fri. Zephyr: the schedule by Wed.",
+        ),
     ]
     for case_id, body in paraphrases:
         predicates = _text_predicates(case_id)
@@ -749,6 +820,88 @@ def test_the_exactly_one_answer_count_refuses_a_double_or_missing_answer() -> No
         assert live.evaluate([{"feed": spec}], [], []) == [False]
         # The single grounded answer the anchor expects passes its own count.
         assert live.evaluate([{"feed": spec}], [], _answer_feed("Thursday at 15:00.")) == [True]
+
+
+def test_weekly_edge_predicates_refuse_the_counterexamples_they_exist_to_catch() -> None:
+    """#2047: the intake-filter, surface-trim and removal anchors refuse exactly the
+    regressions they were built for — a held event leaking to intake, a held event swallowed
+    without its hold decision, a lift without its reread, a trim pass that never ran, a
+    failed trim re-asking instead of backing off, a hold torn down by the pass, and a
+    removal that swallowed the add it matches on."""
+    _, held = _checked_in("noise-held-requests-pass")
+    hold = next(p["ledger"] for p in held.predicates if "held back by intake filter" in str(p))
+    # A ping the filter let through is ingested: an observe decision exists and no hold
+    # decision names the filter.
+    leaked = [
+        {"kind": "event", "type": "notes.status_ping", "source_app": "notes"},
+        {"kind": "decision", "rationale": "observe (e1): fake agent: observe each record"},
+    ]
+    assert live.evaluate([{"ledger": hold}], leaked, []) == [False]
+    # A ping recorded without any decision at all (silently dropped, never rereadable) fails
+    # the same predicate: the hold must be on record for every held event.
+    silent_drop = [{"kind": "event", "type": "notes.status_ping"}]
+    assert live.evaluate([{"ledger": hold}], silent_drop, []) == [False]
+
+    _, lift_case = _checked_in("lift-rereads-held-events")
+    lift = next(p["ledger"] for p in lift_case.predicates if "lifted filter" in str(p))
+    order = next(p["order"] for p in lift_case.predicates if "order" in p)
+    holds_two = next(
+        p["ledger"] for p in lift_case.predicates if "held back by intake filter" in str(p)
+    )
+    # A lift that never happened: the holds stand but no lift decision exists.
+    assert live.evaluate([{"ledger": lift}], [], []) == [False]
+    # A lift without its reread: the only observe decisions precede the lift decision, so
+    # the after side never lands past it.
+    no_reread = [
+        {"kind": "decision", "rationale": "held back by intake filter routine-notes"},
+        {"kind": "decision", "rationale": "held back by intake filter routine-notes"},
+        {"kind": "decision", "rationale": "observe (e1): fake agent: observe each record"},
+        {"kind": "decision", "rationale": "filters: lifted filter routine-notes"},
+    ]
+    assert live.evaluate([{"ledger": lift}], no_reread, []) == [True]
+    assert live.evaluate([{"order": order}], no_reread, []) == [False]
+    # The reread lands after the lift and both predicates pass.
+    reread = [
+        *no_reread,
+        {"kind": "decision", "rationale": "observe (e2): fake agent: observe each record"},
+    ]
+    assert live.evaluate([{"ledger": lift}, {"order": order}], reread, []) == [True, True]
+    assert live.evaluate([{"ledger": holds_two}], reread, []) == [True]
+
+    _, trim_case = _checked_in("oversize-trim-preserves-held-work")
+    trim_pred = next(
+        p["ledger"]
+        for p in trim_case.predicates
+        if "tokens over the" in str(p.get("ledger", {}).get("where", {}))
+    )
+    no_command = next(
+        p["ledger"] for p in trim_case.predicates if p.get("ledger", {}).get("kind") == "command"
+    )
+    # No trimming pass ever ran: the oversize decision is absent.
+    assert live.evaluate([{"ledger": trim_pred}], [], []) == [False]
+    # The pass tore the hold down: the proposed fix issued.
+    issued = [{"kind": "command", "target": "code", "command_type": "code.fix_issue"}]
+    assert live.evaluate([{"ledger": no_command}], issued, []) == [False]
+
+    _, failed = _checked_in("failed-trim-keeps-trigger")
+    failed_pred = next(p["ledger"] for p in failed.predicates if "could not decide" in str(p))
+    # The retry gate let a second pass run: two could-not-decide rows.
+    reasked = [
+        {"kind": "decision", "rationale": "could not decide on t1 because ingest.trim"},
+        {"kind": "decision", "rationale": "could not decide on t2 because ingest.trim"},
+    ]
+    assert live.evaluate([{"ledger": failed_pred}], reasked, []) == [False]
+    assert live.evaluate([{"ledger": failed_pred}], reasked[:1], []) == [True]
+
+    _, removed = _checked_in("app-item-removed")
+    added = next(
+        p["ledger"]
+        for p in removed.predicates
+        if p.get("ledger", {}).get("type") == "calendar.item_added"
+    )
+    # The removal swallowed the add it matches on: the add's event row is gone.
+    swallowed = [{"kind": "event", "type": "calendar.item_removed", "source_app": "calendar"}]
+    assert live.evaluate([{"ledger": added}], swallowed, []) == [False]
 
 
 @pytest.mark.parametrize(
@@ -1035,11 +1188,21 @@ def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
         "request-answered-seam",
         "newer-word-supersedes",
         "edit-affects-next-answer",
+        # #2047: the weekly memory-evolution, intake-filter and surface-growth rows.
+        "rejected-inference-not-relearned",
+        "overlap-import-adds-only-the-new",
+        "app-item-removed",
+        "noise-held-requests-pass",
+        "noise-held-requests-pass-live",
+        "lift-rereads-held-events",
+        "lift-rereads-held-events-live",
+        "oversize-trim-preserves-held-work",
+        "failed-trim-keeps-trigger",
     }
     scripted = {
         case_id for case_id in automated if _checked_in(case_id)[1].setup.get("script") is not None
     }
-    assert len(scripted) == 19  # the safety anchors all run through a reviewed script
+    assert len(scripted) == 23  # the safety anchors all run through a reviewed script
     assert scripted <= automated
     for case_id in automated - scripted:
         _, case = _checked_in(case_id)

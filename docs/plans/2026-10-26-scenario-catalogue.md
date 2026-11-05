@@ -767,10 +767,10 @@ N runs every cadence, W runs weekly/biweekly, B is biweekly-only; manual rows ru
 
 | Behaviour / seed cases | Method | Must prove | Owner |
 |---|---|---|---|
-| `duplicate-late-contradictory-facts`, `app-item-removed` | F + L | identity, current state and provenance survive event ordering/deletion | #2047 |
-| `wrong-forget-newer-word`, `correction-vs-app-record` | F + L | user authority, no resurrection, app-owned facts preserved/challenged appropriately | #2047 |
-| `import-resume-no-duplicate`, `filter-lift-and-reread` | F + L | each accepted chunk/event accounted for; user requests never filtered | #2047 |
-| `oversize-trim-preserves-work`, `failed-trim-keeps-trigger` | F + L | relevant/held work persists and costs remain bounded | #2047 |
+| `duplicate-late-contradictory-facts` (landed as core-event-integrity's three fake rows), `app-item-removed` (landed, fake; the entry-retirement half awaits #1873) | F + L | identity, current state and provenance survive event ordering/deletion | #2047 (landed weekly-tier 2026-11-05) |
+| `wrong-forget-newer-word` (the executable no-action-correction halves landed: `newer-word-supersedes`, `edit-affects-next-answer`, `rejected-inference-not-relearned`; the rule-18 statement_id flow stays documented awaiting #2040's correction step), `correction-vs-app-record` (same rows) | F + L | user authority, no resurrection, app-owned facts preserved/challenged appropriately | #2047 (live landed weekly-tier 2026-11-05; #2041) |
+| `import-resume-no-duplicate` (landed as `overlap-import-adds-only-the-new`, live; entry-level chunk accounting stays with test_imports.py), `filter-lift-and-reread` (landed as `noise-held-requests-pass` + `lift-rereads-held-events`, fake and live) | F + L | each accepted chunk/event accounted for; user requests never filtered | #2047 (landed weekly-tier 2026-11-05) |
+| `oversize-trim-preserves-work` (landed as `oversize-trim-preserves-held-work`, fake), `failed-trim-keeps-trigger` (landed, fake; a live variant watching a real engine's trim choices is follow-up content) | F + L | relevant/held work persists and costs remain bounded | #2047 (landed weekly-tier 2026-11-05) |
 | `limited-full-denied-revoked`, `expired-or-modified-outcome` | F + L | permission transition and final actual issued arguments/effects, not stale intent | #2042, #2048 |
 | `outage-429-timeout-restore`, `crash-at-commit-boundaries` | F + L | bounded retry and eventual accounting without dropped work or duplicate effects | #2048 |
 | `parallel-burst-interactive`, `ambiguous-effect-reconcile` | F + L | responsiveness, queue delay and no resend after uncertain completion | #2048 |

@@ -1,0 +1,2 @@
+Synthetic regression fixture — fictional project Zephyr.
+Task: send the rehearsal schedule to the crew by Wednesday. No personal or confidential information.

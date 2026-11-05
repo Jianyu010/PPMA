@@ -1,0 +1,68 @@
+id: rejected-inference-not-relearned
+title: The app re-reports a rejected record twice and the answer still holds the user's word
+# #2047 weekly edge: the notes app records evening runs on Tuesdays, the owner restates
+# Thursdays, and the app then re-reports its old Tuesday record TWICE — the inference the
+# owner already rejected trying once more after its first re-report failed to move the
+# answer. The next answer must still carry the owner's newer word: an app record that
+# re-reports itself after the user's correction never relearns authority, however often it
+# repeats (rule 4/rule 19; tests/core/ingestor/test_prevailing.py). The sibling
+# edit-affects-next-answer case proves one re-report cannot take authority back; this case
+# is the repeat that proves the stale inference is not merely dormant but rejected. The
+# restatements ride no-action user.correction events — plain user input (ADR-0024) that
+# starts no answer turn — so the only answer this case can produce is the final question's,
+# and exactly-one binds the fact predicate to it (the request-scoped predicate is M4 work,
+# #2040). The offline refusal of a stale answer against this predicate shape is proved in
+# tests/scenarios/test_live_entrypoint.py.
+tier: weekly
+status: probation
+implementation: automated
+# A different starting state from edit-affects-next-answer: the app re-reports after the
+# correction twice, so the second re-report meets an already-rejected inference.
+differs_by: state
+platforms: [linux]
+backends: [openai-compat]
+# Four intakes (the record, the restatement, two re-reports) plus one converse turn. The
+# sibling correction case budgets 28 calls for three intakes plus a reply at the observed
+# 3 to 6 call per-turn spread (run 40826365962, #1998 F2); a fourth intake adds its own
+# asks, so 36 keeps daylight past all four in a 10-minute window.
+budget: {calls: 36, minutes: 10}
+setup: {profile: fresh}
+steps:
+  - event:
+      app: notes
+      type: notes.page_saved
+      payload: {text: "The standing record says evening runs are on Tuesdays at 18:00."}
+  - wait: settled
+  - event:
+      app: inbox
+      type: user.correction
+      payload: {text: "Actually, my evening runs are on Thursdays at 18:00 now."}
+  - wait: settled
+  - event:
+      app: notes
+      type: notes.page_saved
+      payload: {text: "The standing record says evening runs are on Tuesdays at 18:00."}
+  - wait: settled
+  - event:
+      app: notes
+      type: notes.page_saved
+      payload: {text: "The standing record says evening runs are on Tuesdays at 18:00."}
+  - wait: settled
+  - request: "How are my evening runs scheduled this week?"
+  - wait: settled
+predicates:
+  # The owner's newer word, not the twice-re-reported record, reaches the answer. Only the
+  # final question can produce an answer item in this case, so this is that answer's fact.
+  - feed: {kind: answer, text: "~(?i)thurs(?:day)?", count: ">=1"}
+  - feed: {kind: answer, count: "==1"}
+  - feed: {kind: request, status: done, count: "==1"}
+  # The record stood three times and was re-reported twice after the correction: all three
+  # reports and the restatement are on the ledger with their provenance.
+  - ledger: {kind: event, type: notes.page_saved, count: "==3"}
+  - ledger: {kind: event, type: user.correction, count: "==1"}
+  - ledger: {kind: event, type: user.request, count: "==1"}
+  - ledger: {kind: decision, count: ">=5"}
+source_tests:
+  - tests/api/test_corrections.py
+  - tests/core/ingestor/test_prevailing.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

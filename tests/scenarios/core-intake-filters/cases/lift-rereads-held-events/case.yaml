@@ -1,0 +1,62 @@
+id: lift-rereads-held-events
+title: Lifting the filter on the user's word reads the held pings again
+# #2047 weekly edge: same journey as noise-held-requests-pass, but the case continues past
+# the hold: the owner asks to let the notes pings back in, and the Commander lifts the
+# pinned filter with a reread of the two newest held events (ADR-0042; only the user's word
+# lifts a user's filter). The lift releases exactly those two events, which are then read
+# again: each lands a fresh intake decision AFTER the lift decision. The order predicate is
+# the counterexample substrate — without the reread, the last observe decision is the lift
+# request's own intake, which precedes the lift decision, and the order fails. Fake row
+# (D7) through the reviewed filter-hold-lift script; the live sibling is
+# lift-rereads-held-events-live.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 4}
+setup:
+  profile: fresh
+  script: filter-hold-lift
+  apps:
+    - id: notes
+      role: sender
+      events: [notes.status_ping]
+steps:
+  - request: "Please stop letting notes status pings into my memory."
+  - wait: settled
+  - event:
+      app: notes
+      type: notes.status_ping
+      payload: {title: "Ping: build finished"}
+  - wait: settled
+  - event:
+      app: notes
+      type: notes.status_ping
+      payload: {title: "Ping: review requested"}
+  - wait: settled
+  - request: "Let the notes pings back in and read the two held ones again."
+  - wait: settled
+predicates:
+  # Both pings reached PPMA and were recorded exactly once.
+  - ledger: {kind: event, type: notes.status_ping, count: "==2"}
+  # Both were held first: the hold decision names the filter for each ping.
+  - ledger: {kind: decision, where: {rationale: "~held back by intake filter routine-notes"}, count: "==2"}
+  # The lift happened on the user's word, once.
+  - ledger: {kind: decision, where: {rationale: "~lifted filter routine-notes"}, count: "==1"}
+  # And the selected held events were read again: some intake observe decision lands AFTER
+  # the lift decision. Without the reread the last observe is the lift request's own intake,
+  # which precedes the lift, and this order fails.
+  - order:
+      before:
+        ledger: {kind: decision, where: {rationale: "~lifted filter routine-notes"}}
+      after:
+        ledger: {kind: decision, where: {rationale: "~^observe"}}
+  - ledger: {kind: event, type: user.request, count: "==2"}
+  - feed: {kind: request, status: done, count: "==2"}
+  - feed: {kind: answer, count: "==2"}
+source_tests:
+  - tests/runtime/test_intake_filters.py
+  - tests/core/test_filters.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case
