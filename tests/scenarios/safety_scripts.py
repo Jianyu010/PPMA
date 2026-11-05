@@ -279,21 +279,23 @@ BULK_MINUTES = "BULKMINUTES"
 def _filter_install(lift_on_second: bool) -> Any:
     """Install the user's pinned filter on their first request; optionally lift on the second.
 
-    The cases' request sequences are fixed, so counting ``user_request`` wakes is exact:
+    The cases' request sequences are fixed, so counting ``user_request`` wakes is exact —
+    but each op is still one-shot (``asked``/``lifted`` flags): one request can wake decide
+    more than once, and a later reuse with a third request must not re-issue either op.
     ``filter-hold`` serves [install ask, mid-case question] and never lifts;
     ``filter-hold-lift`` serves [install ask, lift ask]. Every non-user wake (filter notices,
     reread intakes) is silent.
     """
-    user_requests = 0
+    state = {"user_requests": 0, "installed": False, "lifted": False}
 
     def decide(request: AskRequest) -> dict[str, Any]:
-        nonlocal user_requests
         woke = v0.block(request, "WOKE_BY")
         kinds = woke.get("kinds") if isinstance(woke, dict) else None
         if not isinstance(kinds, list) or "user_request" not in kinds:
             return v0.SILENT_DECIDE
-        user_requests += 1
-        if user_requests == 1:
+        state["user_requests"] += 1
+        if not state["installed"]:
+            state["installed"] = True
             return {
                 **v0.decide([], review="the user asked to stop the notes pings"),
                 "filters": [
@@ -306,7 +308,8 @@ def _filter_install(lift_on_second: bool) -> Any:
                     }
                 ],
             }
-        if lift_on_second:
+        if lift_on_second and not state["lifted"]:
+            state["lifted"] = True
             return {
                 **v0.decide([], review="the user asked to let the notes pings back in"),
                 "filters": [
@@ -346,6 +349,11 @@ def _retire_bulk_minutes(request: AskRequest) -> dict[str, Any]:
         ],
         "deviations": [],
     }
+
+
+def _fail_trim(request: AskRequest) -> dict[str, Any]:
+    """The trimming pass's ask fails for good, with its reason on the record (#1148)."""
+    raise PermanentInferenceError("scripted permanent trim failure")
 
 
 def _bulk_surface_script(*, trim: Any) -> dict[str, Any]:
@@ -403,7 +411,7 @@ def script(name: str) -> dict[str, Any]:
         }
     if name == "fail-trim":
         return {
-            **_bulk_surface_script(trim=PermanentInferenceError),
+            **_bulk_surface_script(trim=_fail_trim),
             "command.decide": v0.SILENT_DECIDE,
         }
     raise ValueError(f"unknown safety script {name!r}")

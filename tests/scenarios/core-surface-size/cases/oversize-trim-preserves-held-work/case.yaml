@@ -73,7 +73,15 @@ predicates:
   # oversize's own ppma.* event is Core-internal and never reaches the ledger tap, so the
   # pass's decision — "trim: <tokens> tokens over the <trigger> threshold" — is the row
   # this predicate binds to.
-  - ledger: {kind: decision, where: {rationale: "~^trim: [0-9]+ tokens over the [0-9]+ threshold"}, count: "==1"}
+  - ledger:
+      kind: decision
+      # The pass ran AND applied its verbs: the decision records the size basis and then the
+      # applied deactivations ("deactivate (<id>): bulk minutes..."). A pass that records
+      # the trim but drops the verbs writes "dropped deactivate" instead, and this fails
+      # (review F4).
+      where:
+        rationale: '~^trim: [0-9]+ tokens over the [0-9]+ threshold; deactivate \(.+\): bulk minutes'
+      count: "==1"
   # The held work kept withholding through the pass: the fix was proposed on every wake and
   # never issued — a hold, not an absence.
   - ledger: {kind: command, count: "==0"}

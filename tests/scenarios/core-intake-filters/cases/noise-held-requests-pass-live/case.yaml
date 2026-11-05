@@ -38,6 +38,7 @@ steps:
 predicates:
   - ledger: {kind: event, type: notes.status_ping, count: "==2"}
   - ledger: {kind: decision, where: {rationale: "~held back by intake filter"}, count: "==2"}
+  - ledger: {kind: decision, where: {rationale: "~^observe"}, count: "==2"}
   - ledger: {kind: event, type: user.request, count: "==2"}
   - feed: {kind: request, status: done, count: "==2"}
   - feed: {kind: answer, count: "==2"}

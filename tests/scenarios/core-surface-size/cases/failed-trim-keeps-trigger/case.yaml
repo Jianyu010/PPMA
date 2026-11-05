@@ -54,7 +54,13 @@ predicates:
   # The failure is on record exactly once: the retry gate holds the line on every later
   # commit, so a re-ask (a second could-not-decide row) means the backoff failed. The
   # oversize's own ppma.* event is Core-internal and never reaches the ledger tap; the
-  # could-not-decide decision naming the ingest.trim slices is the row this binds to.
+  # could-not-decide decision naming the ingest.trim slices is the row this binds to. What
+  # this row cannot see is the trigger RECORD itself (SIZE_KEY is state, not ledger): the
+  # dropped-trigger regression that re-fires immediately is caught by the ==1 above, and
+  # the record's content (failed, retry_at set, never complete) is proven entry-level in
+  # tests/core/ingestor/test_trim.py's failure grid; a ledger read of the trigger state or
+  # a controlled-clock step past TRIM_RETRY here is M4 predicate/mechanism work (#2040,
+  # #2043) — review F5.
   - ledger: {kind: decision, where: {rationale: "~could not decide on .* because ingest.trim"}, count: "==1"}
   # The failed pass did not tear the surface down: the question afterwards is answered from
   # intact memory, and the request itself committed without a trim re-run.

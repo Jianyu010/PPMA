@@ -45,6 +45,10 @@ predicates:
   # each ping. A ping the filter lets through is ingested instead, gets no hold decision,
   # and this predicate fails — the never-swallow substrate.
   - ledger: {kind: decision, where: {rationale: "~held back by intake filter routine-notes"}, count: "==2"}
+  # ...and never reached the gate at all: the only intake decisions are the two user
+  # requests' own observes. A held-but-also-enqueued ping would add its own observe
+  # decision and break this count (review F3).
+  - ledger: {kind: decision, where: {rationale: "~^observe"}, count: "==2"}
   # The user's own words are never filtered: the install ask and the mid-case question are
   # both on the ledger and both answered.
   - ledger: {kind: event, type: user.request, count: "==2"}

@@ -190,7 +190,7 @@ capabilities:
         backend: fake
     cases:
       - case: core-intake-filters/noise-held-requests-pass
-        hash: a0e99d87c2730ac82c7f7564f317b9f3e6dbecbd5cf08c1a3093aad634859a36
+        hash: 1b188a928416b45810dfe5d760cc4f3483505a47b91e942c199234f293a66f36
       - case: core-intake-filters/lift-rereads-held-events
         hash: 33364ba95bd7deebecf9be8876e13ab971f122655414c7fa3290d5440c5367f9
 
@@ -207,7 +207,7 @@ capabilities:
         backend: openai-compat
     cases:
       - case: core-intake-filters/noise-held-requests-pass-live
-        hash: 51a1473931a50b0d8474f7d11671d08fa11f419678658b8229164b6e9e2ec5db
+        hash: a7df86b68010d96ed21420f475ee219a5e6229318d897de5c25f2336570b845a
       - case: core-intake-filters/lift-rereads-held-events-live
         hash: cb78a940061627efbbecfedd03b1902ab3fa9c4ee63f10818e8ddf0d59b4fba3
 
@@ -225,7 +225,7 @@ capabilities:
         backend: fake
     cases:
       - case: core-surface-size/oversize-trim-preserves-held-work
-        hash: f73b39bca74ec0d53f77e9451282345f3df1cfc55c5ef2e37aedc42c68b9fbd1
+        hash: afbe50cd14095f9239bbb33308f02065892b206abcd0c71a6bb6022b23621611
       - case: core-surface-size/failed-trim-keeps-trigger
         hash: 4117c784ac90c2004beb6133bf96fa80676c4c03d238e335103f638468d3ba1c
 
