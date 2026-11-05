@@ -1657,6 +1657,16 @@ async def _verified_evidence(
             await asyncio.sleep(POLL_SECONDS)
             continue
         evidence_failures = 0
+        # The outbox probe needs no HTTP, so it runs before the awaited confirmation
+        # reads; its failure is carried as a cause below, not an early return (#2330 F4,
+        # F11): the snapshot is kept on a probe error only when nothing else is wrong.
+        probe_error: str | None = None
+        still = True
+        if quiescent is not None:
+            try:
+                still = quiescent()
+            except sqlite3.Error as exc:
+                probe_error = type(exc).__name__
         try:
             confirm = await _status(owner)
             answer = await owner.get("/_local/feed")
@@ -1671,33 +1681,23 @@ async def _verified_evidence(
             # briefly, then keep the taken snapshot with the failure named.
             confirm_failures += 1
             taken = evidence["status.json"]
-            still = True
-            if quiescent is not None:
-                try:
-                    still = quiescent()
-                except sqlite3.Error as probe_exc:
-                    notes.append(
-                        f"outbox probe failed: {type(probe_exc).__name__};"
-                        " keeping the taken snapshot"
-                    )
-                    return evidence, policy
-            if taken.get("state") == "idle" and still:
+            detail = f"confirmation read failed: {type(exc).__name__}"
+            if probe_error is not None:
+                detail = f"outbox probe failed: {probe_error} and {detail}"
+            if taken.get("state") == "idle" and still and probe_error is None:
                 notes.append(
-                    f"evidence confirmation read failed: {type(exc).__name__};"
-                    " keeping the idle, quiescent-outbox taken snapshot"
+                    f"evidence {detail}; keeping the idle, quiescent-outbox taken snapshot"
                 )
                 return evidence, policy
             if confirm_failures >= 3 or time.monotonic() >= deadline:
                 notes.append(
-                    f"evidence confirmation read kept failing: {type(exc).__name__}"
-                    f" ({confirm_failures} attempts), taken {taken.get('state')};"
-                    " keeping the taken snapshot"
+                    f"evidence {detail} ({confirm_failures} attempts),"
+                    f" taken {taken.get('state')}; keeping the taken snapshot"
                 )
                 return evidence, policy
             note = (
-                f"evidence confirmation read failed: {type(exc).__name__}, taken"
-                f" {taken.get('state')} waiting for {taken.get('waiting_for')};"
-                " retrying"
+                f"evidence {detail}, taken {taken.get('state')} waiting for"
+                f" {taken.get('waiting_for')}; retrying"
             )
             if note != last_note:
                 notes.append(note)
@@ -1715,16 +1715,18 @@ async def _verified_evidence(
             causes.append(f"head moved to {confirm.get('head')}")
         if [item.get("id") for item in fresh] != [item.get("id") for item in evidence["feed.json"]]:
             causes.append("feed changed")
-        if quiescent is not None:
-            try:
-                still = quiescent()
-            except sqlite3.Error as exc:
+        if probe_error is not None:
+            if not causes:
+                # Otherwise clean: an idle, same-head/same-feed snapshot with a broken
+                # probe is kept promptly rather than burning the bound (F4).
                 notes.append(
-                    f"outbox probe failed: {type(exc).__name__}; keeping the taken snapshot"
+                    f"outbox probe failed: {probe_error};"
+                    " keeping the otherwise-clean taken snapshot"
                 )
                 return evidence, policy
-            if not still:
-                causes.append("outbox not quiescent")
+            causes.append(f"outbox probe failed: {probe_error}")
+        elif quiescent is not None and not still:
+            causes.append("outbox not quiescent")
         if not causes:
             return evidence, policy
         note = "evidence snapshot caught a wake (" + "; ".join(causes) + "); waiting to re-snapshot"
