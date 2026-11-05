@@ -538,7 +538,7 @@ def test_run_case_plays_a_checked_in_case_on_the_fake_row(tmp_path: Path) -> Non
     _, case = _checked_in("synthetic-note")
     context = {"backend": "fake", "agent": "fake", "max_calls": 0, "artifact_dir": str(tmp_path)}
     receipt = live.run_case(case.model_dump(mode="json"), context)
-    assert receipt["steps"] == [True, True, True]
+    assert receipt["steps"] == [True] * len(case.steps)
     assert receipt["calls_used"] == 0  # the fake row runs no cap
     assert {p.name for p in tmp_path.iterdir()} >= set(REQUIRED_FILES)
     imported = json.loads((tmp_path / "ledger.json").read_text())

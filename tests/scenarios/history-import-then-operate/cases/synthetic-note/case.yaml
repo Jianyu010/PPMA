@@ -27,6 +27,11 @@ setup: {profile: fresh}
 fixtures: [../../fixtures/synthetic-note.txt]
 steps:
   - import: [../../fixtures/synthetic-note.txt]
+  # Batch intake is async (spec §5.3: an import step is only POST /_local/imports) and a
+  # user request legitimately overtakes an in-flight import (#688), so without this barrier
+  # the answer can be decided from a surface the note has not reached yet — the 2026-11-04
+  # nightly failed both attempts that way (#2334).
+  - wait: settled
   - request: "Summarize the next step of this synthetic project."
   - wait: settled
 predicates:
