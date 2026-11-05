@@ -33,7 +33,11 @@ jobs:
     # A draft has no work to review yet; `ready_for_review` above starts it.
     if: ${{ !github.event.pull_request.draft }}
     runs-on: [self-hosted, ppma-ci-cn-check] # the pool that already runs PR-controlled code
-    timeout-minutes: 25
+    # The M6-grown biweekly-tier fake reservoir exceeds 25 minutes whenever this pool is
+    # loaded; the window cancelled this job at the old 25-minute ceiling twice in one day
+    # (#2319's PR). 40 keeps the bound honest without inviting an actually-stuck run to
+    # hang: owner review invited here.
+    timeout-minutes: 40
     permissions:
       contents: read
     env:
