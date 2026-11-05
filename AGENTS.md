@@ -30,6 +30,17 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-11-05 — **Since the last nightly** (10 changes, in `docs/status-log.md`): Required-capability
+  gates now enforce tests/scenarios/coverage.yaml obligations and fail closed across
+  ci_nightly_tag.py, ci_weekly_proof.py, and ci_cadence_checkpoint.py (#2039). New weekly fake-row
+  scenarios cover connector calendar/mail/code/confirmed writes via
+  tests/scenarios/connector_entrypoint.py, adding perturb and answer step kinds (#2050), while
+  plans/proactivity cases use tests/scenarios/plans_entrypoint.py with clock/pin/poll/assert and a
+  140-minute nightly budget (#2043). scripts/ci_regression_measurement.py joins trusted measurement
+  history with export-archive/restore-archive (#2052). wait: settled now holds on the same idle poll
+  (#2319), and synthetic-note/import-fact-required settle after import (#2334). The rollback
+  catalogue is complete but BLOCKED (#2049); #2047 adds weekly memory/intake/surface cases.
+
 - 2026-11-04 — **Since the last nightly** (28 changes, in `docs/status-log.md`): Checkpoint releases
   now publish and offline-verify durable manifests: Weekly PASSes attach <tag>.json, and
   scripts/ci_release prepare builds biweekly-candidate-YYYY-MM-DD.json before the PR, with
@@ -141,18 +152,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   The Weekly `release-matrix` publishes report-only `BLOCKED` evidence (#1288), release scripts
   fetch import closures (#2168), and #1284 repairs nightly guards and adds a read-only GraphQL
   preflight.
-
-- 2026-10-31 — **Since the last nightly** (5 changes, in `docs/status-log.md`): Weekly
-  runtime-recovery cases now cover runtime-engine-outage and runtime-delivery-recovery via
-  runtime_entrypoint.py::run_case, including gateway-429-retries-connected,
-  crash-mid-ingest-loses-nothing, and outage-pending-then-restored (#2048). Gate queue auto and
-  merge now wake only from posted PR comments carrying <!-- ppma-gate:evaluate -->; edits and
-  deletions start no run (#2150). test_a_moved_reminder_follows_the_commitment captures Friday
-  before the move request and accepts both Friday readings, pending a fresh make live run (#2154).
-  ci_weekly_proof.main() returns zero after publishing valid FAIL/BLOCKED observations, leaving
-  verdicts in proof.json (#2155). core.artifacts.MissionArtifacts.recent matches stored
-  workspace-relative paths then file names, so brief.md resolves beyond recency and update.md does
-  not match date.md (#1388).
 
 ## 3. Read before working
 

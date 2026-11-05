@@ -7785,6 +7785,17 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   even when a case passes 2/3 repeats, without changing its BLOCKED verdict;
   the Weekly summary reports bounded wall/CPU seconds for each failed scenario, not raw installer logs.
   Environmental timeout classification remains an owner decision; no checkpoint or release gate changed.
+- 2026-10-31 — **Since the last nightly** (5 changes, in `docs/status-log.md`): Weekly
+  runtime-recovery cases now cover runtime-engine-outage and runtime-delivery-recovery via
+  runtime_entrypoint.py::run_case, including gateway-429-retries-connected,
+  crash-mid-ingest-loses-nothing, and outage-pending-then-restored (#2048). Gate queue auto and
+  merge now wake only from posted PR comments carrying <!-- ppma-gate:evaluate -->; edits and
+  deletions start no run (#2150). test_a_moved_reminder_follows_the_commitment captures Friday
+  before the move request and accepts both Friday readings, pending a fresh make live run (#2154).
+  ci_weekly_proof.main() returns zero after publishing valid FAIL/BLOCKED observations, leaving
+  verdicts in proof.json (#2155). core.artifacts.MissionArtifacts.recent matches stored
+  workspace-relative paths then file names, so brief.md resolves beyond recency and update.md does
+  not match date.md (#1388).
 - 2026-11-01 — **#2054 ledger and token completeness follow-up**: the read-only complete-cadence consumer now requires a separate independently authenticated physical-attempt ledger verifier, refuses self-asserted retry completeness, and BLOCKs sharp (>20%) input/output token drops with explicit redacted completeness warnings; synthetic offline negatives cover omitted retries, token boundaries and verifier failures; verifier exceptions now report the fixed `unverified_physical_ledger` reason without leaking exception details. No production verifier, policy activation, release authorization or physical E2E is claimed.
 - 2026-11-01 — **OpenCode F2/F3 follow-up (candidate, pending remote CI)**: provenance authenticator exceptions now return the redacted `unverified_provenance` reason, and previously detected token completeness warnings survive a later required-case refusal. Added synthetic tests for candidate/reference authenticator outages and a multi-case warning-then-error path. Neither result authorizes promotion or proves cross-runner physical evidence.
 - 2026-11-01 — **#2054 report-only performance consumer now accepts optional measured cases without hiding missing required cases, and stabilizes 5%/20% threshold boundaries**: PR #2221 adds nine zero-network test cases for subset selection and lower/higher metric boundaries. This is candidate code pending remote `make check` and OpenCode review, not authenticated physical evidence or release authorization; `promotion_authorized` remains false (#1287).
@@ -8125,7 +8136,6 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   `source_completed_at`, and the `cadence-evidence.yml` weekly receipt now carries the resolved
   candidate version and model. This release asset is the only publication: the release path still
   ignores the verifier and no manifest exists until the next Weekly PASS runs this code.
-
 - 2026-11-03 — **Checkpoint tree digests come from the API, and the fixture pin now covers
   fixtures (#2100)**: Two defects in that publisher. The publish step fetched the checkpoint tag
   into a scratch repository, but the ppma-gate runners cannot reach github.com for git (#518), so
@@ -8187,10 +8197,20 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   stay tested where they now live, in the status/control handling cases; no production behavior,
   audit record or Core commit boundary changed.
 - 2026-11-03 — **Weekly checkpoint row-token hardening covers unknown labels (#1284)**: OpenCode F1 follow-up in existing PR #2282 adds strict zero-network negative fixtures for embedded `sk-live`/`sk-test` after unlisted prefixes and short boundary-anchored tokens, while preserving valid `disk-test`/`disk-live`/`task-live` row IDs. The observer remains fail-closed for credential-shaped rows; no release tags, promotion policy or production gate were changed. Exact-HEAD remote CI, review and Gate Queue still required.
-
 - 2026-11-03 — **OpenCode F2 follow-up on #2282**: Tighten the embedded `sk-live`/`sk-test` receipt filter to exempt only word-boundary `disk`/`task` names, not arbitrary labels ending in `di`/`ta`. Restore the 10-character suspicious-token threshold for unknown labels and add no-socket regressions for `datask`, `medisk`, and short unknown-prefix tokens, while retaining valid `disk`/`task` receipts. No production ref, release decision or gate change; exact-HEAD CI and review are pending.
 - 2026-11-03 — **Weekly checkpoint observer preserves normal disk-test/live row IDs (#1284)**: Follow-up to merged PR #2280 OpenCode F5; ambiguous embedded `sk-test`/`sk-live` matches now require a boundary or known executor/row prefix and a plausible credential length. Strong `sk-proj`/`sk-ant`/service credential segments remain rejected even when embedded. Strict offline positive and negative fixtures guard both paths. No production ref/tag, candidate selection, release authorization or gate changed; exact-HEAD CI and review still required.
 - 2026-11-03 — **Weekly checkpoint receipt fallback preserves underscore-joined disk/task rows (#1284, OpenCode #2282 F3)**: The credential screen now exempts `disk`/`task` when their `di`/`ta` label starts at the beginning or after `-`/`_`, without allowing unrelated `medisk`/`datask` credential-shaped rows. Strict zero-network subprocess regressions cover underscore-joined valid rows. This is receipt validation only; no checkpoint, candidate, release, or performance gate is authorized by this change.
+- 2026-11-03 — **Required capability manifest and promotion checks implemented (#2039)**:
+  `tests/scenarios/coverage.yaml` and its offline validator now enforce required capability
+  obligations, exact case hashes, and nightly critical anchors independently of probation,
+  quarantine, retirement, or voting lifecycle; runner and report execution state independently
+  separate functional, required-coverage, recovery, performance, and legacy-rollout verdicts;
+  nightly repeat-aware reservation reserves `(r + 1) * budget` for valid performance-pack cases
+  (`r = 3`) and ordinary functional anchors (`r = 1`), leaving invalid bindings `NO_BASELINE`
+  or `BLOCKED`; `ci_nightly_tag.py` blocks tagging when required GUI evidence is absent, skipped,
+  or red; and `ci_weekly_proof.py` and `ci_cadence_checkpoint.py` bind `coverage_manifest_sha256`
+  into the candidate proof and require complete required coverage, recovery, and performance
+  evidence before a Weekly checkpoint can claim the full cadence contract.
 - 2026-11-04 — **connector-smoke nightly rows exist (#2045)**: the new `connector-smoke`
   scenario gives every Linux-capable shipped connector one required-row nightly sense or
   effect smoke through its real connector code and its checked-in stub upstream — gcal,
@@ -8334,3 +8354,127 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   (`watch-authority-fencing`). The nightly fake budget is untouched (all six rows are weekly,
   zero-model); the real-engine delegation/review rows stay the live-labelled coverage of the
   deterministic-Commander-plus-real-engine acceptance line.
+- 2026-11-04 — **connector fake rows settle deterministically (#2319)**: every `wait:
+  settled` barrier in `connector_entrypoint.py` and `connector_smoke_entrypoint.py` now holds
+  quiescence *on the same poll* that finds PPMA idle with a still ledger head: the
+  connector's SDK outbox must hold nothing to flush, checked every poll, not once before
+  the loop (a one-shot drain still let an enqueue-during-settle slip under the barrier —
+  review F1 on #2320). A queued command outcome or reconcile echo can no longer let a
+  barrier pass before its lagging flush wakes PPMA after the evidence snapshot — the
+  `ends_idle False` flake that red-ed three unrelated runs (#2305, #2315, main @ e9417586).
+  The probe reads a transient DB failure as not-quiescent (the settle deadline bounds the
+  wait) instead of crashing the worker. Test-oracle fix only, no product behaviour.
+- 2026-11-04 — **Weekly connector edge rows across calendar, mail/code and confirmed writes (#2050)**:
+  nine new weekly fake-row cases through `tests/scenarios/connector_entrypoint.py`, now
+  generalized from gcal to all seven Linux-row connectors: `connector-calendar` gains
+  `gcal-conflict-freebusy-recheck` (the engine reads `gcal://freebusy`, sees the busy window
+  and notifies instead of issuing the conflicting add — zero upstream inserts) and
+  `gcal-move-block-scope-refused` (a block tagged by another install is not moved: rejected
+  before any PATCH); the new `connector-mail-and-code` scenario covers `gmail-read-only-cursor`
+  (GET-only sync, UNREAD preserved, expired history answers 404 and the cursor reset
+  re-imports without duplicates), `outlook-import-resync` (one import session, then only the
+  diff of a late add and edit), `code-claim-release` (owner-asked claim by PPMA's own account,
+  holder reports `ppma`, release hands back) and `code-holder-race` (a competitor's earlier
+  marker wins; the claim is undone upstream and the asked-path receipt is the honest
+  `failed: handler refused`); the new `connector-confirmed-writes` scenario covers
+  `obsidian-lifecycle-confirm` (`verified_on_disk` on the created note, then rename/delete
+  sensed across double scans), `anki-deck-confirm` (per-deck cursors, stale-cursor re-read
+  suppressed by the seen set, `verified_in_anki`) and `feishu-ambiguous-send` (the provider
+  accepts, the connector dies mid-send, and the restarted SDK runtime reconciles the command
+  to `executed` with the provider message_id — exactly one send upstream, uuid dedup). Asked
+  tools (code claims, anki writes, feishu sends) link by address: the wiring serves the
+  connector's pairing routes in the attempt's loop and the owner's `POST /_local/apps` answer
+  rides the confirmation port. New step kinds: `perturb` (a registered stub/vault mutation
+  between syncs); `answer` also closes app confirmations. All rows are weekly-floor, zero
+  model calls, probation; `coverage.yaml` registration follows once #2300 lands.
+- 2026-11-04 — **Plans and proactivity nightly/weekly scenarios exist (#2043)**: the
+  `core-plans-and-time` and `core-proactivity` scenario families joined the reservoir with
+  eleven fake-row cases driven by the new `tests/scenarios/plans_entrypoint.py`: a daily
+  reminder that fires once on a bounded live wall-clock timer (the nightly anchor), a
+  cancellation before the due time that prevents the effect, and weekly controlled-clock
+  variants for moved, recurring, missed-while-down (one recovered wake), quiet-hour and
+  DST-fold boundaries; the proactivity dial's Off/Quiet holds are proven by scripted-engine
+  call counts, including a plan step held while Off with the plan kept. The reservoir gained
+  the `clock`/`pin`/`poll`/`assert` step kinds and `restart: {advance: N}`, and
+  `ppma.bootstrap.build` accepts a `clock` (the controlled clock the stores, Core and
+  scheduler read). The nightly fake lane's admission budget moved 45 → 120 (#2045's PR,
+  owner review there) and, the same day, 120 → 140 as the remaining M6 nightly rows filled
+  the headroom (#2043's PR, owner review there); this issue's four nightly fake cases
+  reserve 16 of those minutes, and the spec text in
+  `docs/specs/regression-scenarios.md` records the 140 value.
+- 2026-11-04 — Required-coverage gates fail closed and receipts are lane-bound (#2039)
+
+  - 2026-11-04 — **Round-2 review fixes for the required-capability coverage mechanism (#2039)**:
+    a scenario lane's receipt now evaluates only the capabilities whose declared
+    platform/backend row that lane can prove, so a mixed live/fake manifest no longer
+    reports BLOCKED on every lane; the weekly proof and the checkpoint writer require
+    `required_coverage_verdict` to be exactly `PASS` on both the live and the fake lane
+    receipts (a missing or null verdict is missing evidence, never a pass); the nightly
+    tag job downloads the scenarios-live receipt and refuses a tag unless the receipt
+    names the tagged SHA and reports PASS, with a malformed or unreadable receipt failing
+    closed; `advance()` initializes `legacy_rollout_state` so a legitimate biweekly
+    SKIPPED checkpoint survives the workflow fallback instead of being rewritten as
+    BLOCKED; the evaluator prefers a reviewed active replacement when the inactive
+    original also ran, honors a capability's declared `expected_outcome`, and
+    `load_coverage` now rejects a hashless case binding, an unpinned replacement hash
+    and an invalid populated performance-pack declaration.
+- 2026-11-04 — Round-3 coverage-gate fixes: lane `any`-rows, tag ordering, fallback verdicts (#2039)
+
+  - 2026-11-04 — **Round-3 review fixes for the required-coverage promotion gates (#2039)**:
+    lane matching now mirrors `backend_applies` (an `any`-backend row is live-only, so
+    the Weekly fake lane is not permanently BLOCKED); the nightly tag job lists
+    `scenarios-live` in its needs, resolves the scenario receipt across attempts and
+    fails closed when the lane concluded without an artifact; a non-OBSERVED_PASS
+    weekly proof names no counted-case verdict, so a coverage refusal keeps its reason
+    and separated verdicts through the weekly-proof fallback; the checkpoint writer
+    keeps `legacy_rollout_state` fallback-valid on early blocks; and the nightly
+    predicate retry is one per case, matching the r+1 reservation and the selector's
+    budget table.
+- 2026-11-05 — Status entry
+
+  - 2026-11-05 — **The rollback drill's catalogue rows are complete and the lane stays honestly BLOCKED (#2049)**: the `install-upgrade-rollback` capability in `tests/scenarios/coverage.yaml` now pins `install-clean/linux-rollback` (hash `2abf23a9…`) alongside `linux-upgrade`, and `tests/scenarios/impact.yaml` maps the drill's helper module `scripts/ci_upgrade.py` to `install-clean` (the entrypoint `tests/scenarios/install_entrypoint.py` stays under the blanket `tests/scenarios/*` reservoir entry, which selects every scenario for it by design). The trusted-main physical receipt remains BLOCKED: the 2026-11-03 Weekly run declined all scenario execution (`required scenario execution is not implemented`, documented-only cases in the selected weekly set), so no gate-box upgrade/rollback attempt has executed yet; the report-only lane is unchanged. The protected index #1370 is not hand-edited per its update contract — its regeneration from a recorded main SHA stays with the trusted weekly publisher (#1284). The pre-existing red scenarios-check on main (stale `connector-calendar-sync` hash from #2317) is fixed separately in #2325.
+- 2026-11-05 — **history-import-then-operate's import cases settle between import and request (#2334)**: `synthetic-note` and `import-fact-required` insert `wait: settled` between the `import` and `request` steps. Batch intake is async (spec §5.3) and a user request legitimately overtakes an in-flight import (#688), so the 2026-11-04 nightly's strengthened #2041 predicates failed both `synthetic-note` attempts with an "empty memory" answer that never saw the note; the barrier makes the import commit before the request is answered (verified offline with the fake agent), and the nightly re-verifies live.
+- 2026-11-05 — Status 2026-11-05 — trusted per-task measurement join (#2052)
+
+  - 2026-11-05 — **Measurement join and durable benchmark history (#2052)**:
+    new `scripts/ci_regression_measurement.py` joins trusted per-scenario
+    reports into the per-task measurement payload `assess_complete_cadence`
+    (#2054) verifies, authenticating run/attempt, candidate SHA, case/fixture,
+    backend, model, environment, measurement-source and price/rubric identities
+    before publishing. Per-case physical ledgers account every attempt —
+    retries, failures and repairs — with exact totals; judge/CI overhead stays
+    separate from product cost; cache subsets are never added to input totals;
+    only complete quality-qualified cohorts yield metrics or #2053 reference
+    input, and missing/truncated/mismatched evidence is BLOCKED, never zero.
+    `export-archive`/`restore-archive` retain digest-sealed authenticated
+    history beyond 30-day artifacts with idempotent, tamper-refusing
+    cross-runner restore; `ci_regression_evidence --restored-history` consumes
+    it as ARCHIVE_VERIFIED. The scenario runner measures `queue_seconds`;
+    `vote.Attempt`/reports carry nullable cache and provider-latency fields;
+    the producer's `--measurement-out` writes the ledger even when the green
+    envelope refuses, and publish stages a validated `measurement.json`.
+    Mechanism only (M4): no new scenario cases, no coverage.yaml rows (M6
+    #2061 registers benchmark workloads), no gate enabled.
+- 2026-11-05 — Weekly memory-evolution, intake-filter and surface-growth scenarios (#2047)
+
+  - 2026-11-05 — **The weekly memory-edge scenario rows for #2047 are checked in (#2047)**:
+    core-corrections gains `rejected-inference-not-relearned` (live: the app re-reports its
+    rejected Tuesday record twice after the owner's Thursday restatement and the answer still
+    carries the user's word); core-event-integrity gains `app-item-removed` (fake: an add and
+    its removal both stay on the ledger with the same item id and their own provenance — the
+    entry-retirement half awaits #1873 and the case says so); history-import-then-operate gains
+    `overlap-import-adds-only-the-new` (live: a resumed export overlapping the first import
+    closes both sessions and answers from both unique notes); the new core-intake-filters
+    scenario holds `noise-held-requests-pass` and `lift-rereads-held-events` (fake through the
+    reviewed `filter-hold`/`filter-hold-lift` scripts, plus live siblings — a user filter holds
+    the app's pings model-free with a hold decision each, the user's question is still
+    answered, and the lift reads the two held events again with an intake decision after the
+    lift decision); the new core-surface-size scenario holds `oversize-trim-preserves-held-work`
+    and `failed-trim-keeps-trigger` (fake through `trim-junk`/`fail-trim` — 24 bulk events cross
+    the 64k-token trigger once, the pass retires the bulk while a held fix keeps withholding,
+    and a pass whose ask fails for good is on record once, backs off and leaves the surface
+    intact). All rows are weekly-tier probation; impact.yaml and coverage.yaml (six new
+    capability bindings, #2041's two correction anchors registered) carry them; the offline
+    counterexample oracles live in tests/scenarios/test_live_entrypoint.py. how: new case
+    directories under tests/scenarios/, three new reviewed scripts in safety_scripts.py, no
+    nightly budget spent.
