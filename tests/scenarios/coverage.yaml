@@ -174,7 +174,7 @@ capabilities:
         backend: openai-compat
     cases:
       - case: history-import-then-operate/overlap-import-adds-only-the-new
-        hash: c08a6a1039d9cb58f4d0dac45274edb86e366949bc11d899caaf90cfd00dafff
+        hash: 3d30917a0b2871cd9e82b6835c82e9f3522dee3e36ce5ef1f26545f6470fcd0d
 
   - id: core-intake-filtering
     title: A user filter holds noise and lifts with a reread

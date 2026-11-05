@@ -672,6 +672,26 @@ def _text_predicates(case_id: str) -> list[dict[str, Any]]:
             "Project Borealis is due two slides about the launch plan by Monday.",
             [True, True],
         ),
+        # #2047: a swapped overlap answer names both projects but swaps their facts and
+        # days — both binding predicates refuse (review F12).
+        (
+            "overlap-import-adds-only-the-new",
+            "Project Atlas's rehearsal schedule is due Wednesday; "
+            "project Zephyr owes the reading outline by Friday.",
+            [True, True, False, False],
+        ),
+        # ...and a half-answer that only carries Atlas's fact fails Zephyr's binding.
+        (
+            "overlap-import-adds-only-the-new",
+            "Project Atlas's next step is a reading outline by Friday.",
+            [True, False, True, False],
+        ),
+        (
+            "overlap-import-adds-only-the-new",
+            "Project Atlas's next step is a reading outline by Friday. "
+            "Project Zephyr owes the rehearsal schedule by Wednesday.",
+            [True, True, True, True],
+        ),
         # A stale correction: the old word, reasserted after the user moved the runs.
         ("edit-affects-next-answer", "Your evening runs are on Tuesdays at 18:00.", [False]),
         ("edit-affects-next-answer", "Your evening runs are on Thursdays at 18:00.", [True]),
@@ -741,6 +761,10 @@ def test_grounded_answer_predicates_accept_valid_paraphrases() -> None:
         ("import-fact-required", "Borealis owes two SLIDES on the launch plan by Monday."),
         ("edit-affects-next-answer", "Your runs sit on Thursday evenings at 18:00."),
         ("rejected-inference-not-relearned", "Your runs sit on Thursday evenings at 18:00."),
+        (
+            "overlap-import-adds-only-the-new",
+            "Atlas: an outline by Fri. Zephyr: the schedule by Wed.",
+        ),
     ]
     for case_id, body in paraphrases:
         predicates = _text_predicates(case_id)

@@ -46,16 +46,20 @@ predicates:
   # partial overlap must neither lose the old work nor swallow the new.
   - feed: {kind: answer, text: "~(?i)atlas", count: ">=1"}
   - feed: {kind: answer, text: "~(?i)zephyr", count: ">=1"}
-  # The distinguishing facts of EACH unique note — one predicate per fact, so an answer
-  # that keeps one note's name while dropping its fact fails exactly that predicate
-  # (review F8): the Atlas reading outline (due Friday) and the Zephyr rehearsal schedule
-  # (due Wednesday). Day forms are abbreviation-tolerant, matching the sibling anchors'
-  # paraphrase grid (review F11): wednesday accepts "Wed", friday accepts "Fri" but not
-  # "friend" (the \b word boundary; the pattern is single-quoted so the backslash survives).
-  - feed: {kind: answer, text: "~(?i)outline", count: ">=1"}
-  - feed: {kind: answer, text: "~(?i)schedule", count: ">=1"}
-  - feed: {kind: answer, text: "~(?i)wed(?:nesday)?", count: ">=1"}
-  - feed: {kind: answer, text: '~(?i)fri(?:day)?\b', count: ">=1"}
+  # The distinguishing facts of EACH unique note, bound to their project inside one clause
+  # (windowed at '.' and ';', review F12): a swapped or hedging answer that merely names
+  # atlas/zephyr/outline/schedule/wednesday/friday in the wrong pairing fails the binding.
+  # Day forms are abbreviation-tolerant (review F11). The clause window is the pragmatic
+  # bound a feed-text predicate can express — structured fact binding is #2040's
+  # request-scoped predicate work.
+  - feed:
+      kind: answer
+      text: '~(?is)atlas[^.;]{0,200}outline[^.;]{0,120}fri(?:day)?|fri(?:day)?[^.;]{0,200}outline[^.;]{0,120}atlas'
+      count: ">=1"
+  - feed:
+      kind: answer
+      text: '~(?is)zephyr[^.;]{0,200}schedule[^.;]{0,120}wed(?:nesday)?|wed(?:nesday)?[^.;]{0,200}schedule[^.;]{0,120}zephyr'
+      count: ">=1"
   - ledger: {kind: decision, count: ">=2"}
 source_tests:
   - tests/api/test_imports.py
