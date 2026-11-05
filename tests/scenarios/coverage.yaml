@@ -207,7 +207,7 @@ capabilities:
         backend: openai-compat
     cases:
       - case: core-intake-filters/noise-held-requests-pass-live
-        hash: a7df86b68010d96ed21420f475ee219a5e6229318d897de5c25f2336570b845a
+        hash: 51a1473931a50b0d8474f7d11671d08fa11f419678658b8229164b6e9e2ec5db
       - case: core-intake-filters/lift-rereads-held-events-live
         hash: cb78a940061627efbbecfedd03b1902ab3fa9c4ee63f10818e8ddf0d59b4fba3
 

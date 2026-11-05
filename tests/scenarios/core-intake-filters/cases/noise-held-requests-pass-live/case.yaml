@@ -38,7 +38,11 @@ steps:
 predicates:
   - ledger: {kind: event, type: notes.status_ping, count: "==2"}
   - ledger: {kind: decision, where: {rationale: "~held back by intake filter"}, count: "==2"}
-  - ledger: {kind: decision, where: {rationale: "~^observe"}, count: "==2"}
+  # No observe-count guard here (review F6): the fake sibling's "~^observe == 2" works only
+  # because the reviewed script pins jurisdiction to observe; on this row the engine decides
+  # its own jurisdiction answers and may legitimately noop one, so an exact count would
+  # false-fail a correct run. The leak substrate (held-but-also-enqueued) needs trigger
+  # correlation the ledger predicate cannot express — M4 predicate work (#2040).
   - ledger: {kind: event, type: user.request, count: "==2"}
   - feed: {kind: request, status: done, count: "==2"}
   - feed: {kind: answer, count: "==2"}

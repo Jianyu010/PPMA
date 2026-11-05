@@ -14,9 +14,12 @@ status: active
 activated_at: 2026-11-05
 floor: weekly
 floor_reason: >-
-  Weekly edge coverage (#2047, delivery order 2, owner plan 2026-10-29), fake row (D7):
-  the nightly fake job runs these cases in its parallel lane, and the nightly live budgets
-  have no room for the surface-seeding intakes (#2041's floor_reason). A live variant that
-  watches a real engine's own trim choices is follow-up content for the Weekly lane, once
-  these rows hold pinned receipts.
+  Weekly edge coverage (#2047, delivery order 2, owner plan 2026-10-29), fake rows:
+  the nightly budgets have no room for these cases — the nightly live minute reserve is
+  44 of its 45 minutes and the nightly fake job's admission sums tier: nightly cases only,
+  so these weekly-tier cases are never selected by the nightly lanes (they are rehearsed
+  offline in PR CI, zero calls). Promotion to nightly tiers is a one-line tier change per
+  case once the M4 budget change (#2038 §13 D5) lands. A live variant that watches a real
+  engine's own trim choices is follow-up content for the Weekly lane, once these rows hold
+  pinned receipts.
 hard_invariants: default
