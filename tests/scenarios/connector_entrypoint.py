@@ -1720,9 +1720,9 @@ async def _verified_evidence(
                 )
             if confirm_busy:
                 detail = f"{confirm_desc} and {detail}"
-            feed_changed = fresh is not None and [item.get("id") for item in fresh] != [
-                item.get("id") for item in evidence["feed.json"]
-            ]
+            # Full-item equality, not ids: an in-place change (a pending question
+            # answered, a status/digest updated) keeps the ids identical (#2330 F16).
+            feed_changed = fresh is not None and fresh != evidence["feed.json"]
             if feed_changed:
                 detail = f"confirmation feed changed and {detail}"
             if (
@@ -1762,7 +1762,7 @@ async def _verified_evidence(
             causes.append(f"now {confirm.get('state')} waiting for {confirm.get('waiting_for')}")
         if confirm.get("head") != evidence["ledger.json"].get("head"):
             causes.append(f"head moved to {confirm.get('head')}")
-        if [item.get("id") for item in fresh] != [item.get("id") for item in evidence["feed.json"]]:
+        if fresh != evidence["feed.json"]:
             causes.append("feed changed")
         # The returning poll's last observation, with no await after it (#2330 F12).
         still_after, probe_error_after = probe_outbox()
