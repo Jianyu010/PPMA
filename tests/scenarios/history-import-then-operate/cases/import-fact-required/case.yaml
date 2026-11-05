@@ -24,6 +24,8 @@ setup: {profile: fresh}
 fixtures: [../../fixtures/second-synthetic-note.txt]
 steps:
   - import: [../../fixtures/second-synthetic-note.txt]
+  # Same barrier as synthetic-note (#2334): intake is async and a request can overtake it.
+  - wait: settled
   - request: "What is due next for project Borealis?"
   - wait: settled
 predicates:
