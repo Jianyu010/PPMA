@@ -37,6 +37,8 @@ jobs:
     steps:
       - uses: actions/github-script@v7
         with:
+          # Transient GitHub API 5xx (edge regions) must not fail the run (#2321).
+          retries: 3
           script: |
             const {owner, repo} = context.repo;
             const GATE_LABELS = ['lint','types','arch','test','conformance','contracts','hygiene',

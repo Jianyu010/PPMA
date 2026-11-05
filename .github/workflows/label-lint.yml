@@ -27,6 +27,7 @@ jobs:
     steps:
       - uses: actions/github-script@v7
         with:
+          retries: 3
           script: |
             const marker = '<!-- label-lint -->';
             const {owner, repo} = context.repo;
@@ -81,6 +82,7 @@ jobs:
     steps:
       - uses: actions/github-script@v7
         with:
+          retries: 3
           script: |
             const {owner, repo} = context.repo;
             const name = 'pr/still-relevant';
