@@ -171,7 +171,38 @@ async def test_the_evidence_snapshot_waits_out_a_trailing_wake() -> None:
         evidence, _policy = await connector._verified_evidence(owner, notes)
     assert evidence is not None
     assert evidence["status.json"]["state"] == "idle"
-    assert any("raced a wake" in note and "taken waiting" in note for note in notes)
+    assert any("caught a wake" in note and "taken waiting" in note for note in notes)
+
+
+@pytest.mark.anyio
+async def test_a_failed_confirmation_keeps_the_taken_snapshot() -> None:
+    """A transient confirmation failure must not discard a passing snapshot (#2330 review F1)."""
+    calls = {"status": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/_local/feed":
+            return httpx.Response(200, json=[])
+        if path == "/_local/status":
+            calls["status"] += 1
+            if calls["status"] == 2:  # the confirmation read fails
+                return httpx.Response(503)
+            return httpx.Response(200, json={"state": "idle", "head": 5})
+        if path.startswith("/_local/ledger"):
+            return httpx.Response(200, json={"entries": [], "head": 5})
+        if path == "/v0/spaces/me/flow":
+            return httpx.Response(200, json={"policy": "general"})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        base_url="http://ppma.test", transport=transport, trust_env=False
+    ) as owner:
+        notes: list[str] = []
+        evidence, _policy = await connector._verified_evidence(owner, notes)
+    assert evidence is not None
+    assert evidence["status.json"]["state"] == "idle"
+    assert any("confirmation read failed" in note for note in notes)
 
 
 @pytest.mark.anyio

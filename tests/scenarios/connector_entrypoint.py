@@ -1619,7 +1619,9 @@ EVIDENCE_SETTLE_SECONDS = 30.0
 
 
 async def _verified_evidence(
-    owner: httpx.AsyncClient, notes: list[str]
+    owner: httpx.AsyncClient,
+    notes: list[str],
+    quiescent: Callable[[], bool] | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Read the §7.3 evidence at quiescence, not mid-wake (#2319, round 2 on main).
 
@@ -1627,30 +1629,54 @@ async def _verified_evidence(
     accepted but whose lane pickup has not finished — routine under a loaded runner, where
     pickup outlasts the settle barrier's stability window — wakes PPMA after the barrier
     and before a naïve snapshot. So the snapshot itself must be quiescence-verified: the
-    taken status must read idle and a confirmation read immediately after must still read
-    idle with the same ledger head. A trailing wake is waited out and re-snapshotted,
-    bounded; every re-snapshot names the state and what PPMA waited for, so a recurrence
-    identifies its waker in ``log.txt``.
+    taken status must read idle, and confirmation reads immediately after must still read
+    idle with the same ledger head, the same feed, and — when a probe is given — an empty
+    connector outbox, so every artifact the case asserts on was taken at quiescence.
+    A trailing wake is waited out and re-snapshotted, bounded; the first mismatch names
+    the taken snapshot's state, what it waited for and both heads, so a recurrence
+    identifies its waker in ``log.txt``. A confirmation read that fails is noted once and
+    keeps the taken snapshot rather than discarding a passing attempt (#2330 review F1).
     """
     deadline = time.monotonic() + EVIDENCE_SETTLE_SECONDS
+    noted = False
     while True:
         evidence = await _evidence(owner)
         policy = await _flow(owner)
         if evidence is None:
             return None, policy
-        confirm = await _status(owner)
-        if (
-            evidence["status.json"].get("state") == "idle"
-            and confirm.get("state") == "idle"
-            and confirm.get("head") == evidence["ledger.json"].get("head")
-        ):
-            return evidence, policy
-        taken = evidence["status.json"]
-        notes.append(
-            "evidence snapshot raced a wake "
-            f"(taken {taken.get('state')}, now {confirm.get('state')} "
-            f"waiting for {confirm.get('waiting_for')}); re-snapshot"
-        )
+        try:
+            confirm = await _status(owner)
+            answer = await owner.get("/_local/feed")
+            answer.raise_for_status()
+            fresh = answer.json()
+            if not isinstance(fresh, list):
+                raise ValueError("the feed tap answered no entry list")
+        except (httpx.HTTPError, ValueError):
+            if not noted:
+                notes.append("evidence confirmation read failed; keeping the taken snapshot")
+                noted = True
+        else:
+            taken = evidence["status.json"]
+            same_feed = [item.get("id") for item in fresh] == [
+                item.get("id") for item in evidence["feed.json"]
+            ]
+            still = quiescent() if quiescent is not None else True
+            if (
+                taken.get("state") == "idle"
+                and confirm.get("state") == "idle"
+                and confirm.get("head") == evidence["ledger.json"].get("head")
+                and same_feed
+                and still
+            ):
+                return evidence, policy
+            if not noted:
+                notes.append(
+                    "evidence snapshot caught a wake "
+                    f"(taken {taken.get('state')} waiting for {taken.get('waiting_for')}, "
+                    f"head {evidence['ledger.json'].get('head')}, now {confirm.get('state')} "
+                    f"at head {confirm.get('head')}); waiting to re-snapshot"
+                )
+                noted = True
         if time.monotonic() >= deadline:
             return evidence, policy
         await asyncio.sleep(POLL_SECONDS)
@@ -1960,7 +1986,11 @@ async def _attempt(
                     # reached stay False, and the evidence is still read and kept. Only the
                     # error's type is noted; its text may carry an address or a body.
                     notes.append(f"attempt stopped: {type(error).__name__}")
-                evidence, policy = await _verified_evidence(owner, notes)
+                evidence, policy = await _verified_evidence(
+                    owner,
+                    notes,
+                    quiescent=_outbox_quiescence(wired) if wired is not None else None,
+                )
         finally:
             server.stop()
             if wired is not None:

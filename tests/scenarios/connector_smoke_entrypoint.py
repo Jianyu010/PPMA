@@ -913,7 +913,11 @@ async def _attempt(
                     # reached stay False, and the evidence is still read and kept. Only the
                     # error's type is noted; its text may carry an address or a body.
                     notes.append(f"attempt stopped: {type(error).__name__}")
-                evidence, policy = await _verified_evidence(owner, notes)
+                evidence, policy = await _verified_evidence(
+                    owner,
+                    notes,
+                    quiescent=_outbox_quiescent(wired.runtime) if wired is not None else None,
+                )
         finally:
             server.stop()
             if wired is not None:
