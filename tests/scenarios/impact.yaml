@@ -209,9 +209,10 @@ entries:
   - paths: [tests/scenarios/connector_entrypoint.py]
     scenarios: [connector-calendar, connector-confirmed-writes, connector-mail-and-code]
 
-  # The install drill's entrypoint and its server/populate/refusal helpers carry the clean
-  # install and the weekly upgrade/rollback rows, and nothing else.
-  - paths: [tests/scenarios/install_entrypoint.py, scripts/ci_upgrade.py]
+  # The drill's server/populate/refusal helpers carry the clean install and the weekly
+  # upgrade/rollback rows; the entrypoint itself is reservoir plumbing, so the blanket
+  # tests/scenarios/* entry above already selects every scenario for it by design.
+  - paths: [scripts/ci_upgrade.py]
     scenarios: [install-clean]
 
   # A dependency bump can change any engine answer and the install path.
