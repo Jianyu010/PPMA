@@ -274,7 +274,7 @@ def test_cost_without_pinned_price_is_blocked() -> None:
 
 
 def test_forged_or_stale_report_identity_is_blocked() -> None:
-    with pytest.raises(MetricsError, match="stale measurement report SHA"):
+    with pytest.raises(MetricsError, match="stale measurement report identity"):
         _join([("core-confidence", _report(_green_case(), sha=OTHER_SHA))])
     foreign_pin = _report(_green_case())
     foreign_pin["cases"][0]["evidence_pin"]["backend"] = "other-backend"
@@ -575,3 +575,131 @@ def shutil_copytree_filtered(source: Path, destination: Path, *, skip: set[str])
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(member.read_bytes())
+
+
+def test_non_active_or_case_failed_rows_never_qualify() -> None:
+    """F2: lifecycle-excluded cases cannot feed a reference even when all
+    three physical attempts passed."""
+    for status in ("probation", "quarantined", "retired"):
+        row = _case_row("respond-once", HASH_ONE, [_attempt(i) for i in (1, 2, 3)], status=status)
+        payload = _join([("core-confidence", _report(row))])
+        case = payload["cases"]["core-confidence/respond-once"]
+        assert case["qualified"] is False
+        assert case["metrics"] == {}
+        assert eligible_cohorts(payload) == []
+    failed = _case_row("respond-once", HASH_ONE, [_attempt(i) for i in (1, 2, 3)], verdict="FAIL")
+    payload = _join([("core-confidence", _report(failed))])
+    case = payload["cases"]["core-confidence/respond-once"]
+    assert case["state"] == "FAIL"
+    assert case["qualified"] is False
+
+
+def test_join_authenticates_report_run_identity_and_tier() -> None:
+    """F3: a report from another run/attempt or tier of the same commit is foreign."""
+    foreign_run = _report(_green_case())
+    foreign_run["run_id"] = "actions-9-2"
+    with pytest.raises(MetricsError, match="stale measurement report identity"):
+        _join([("core-confidence", foreign_run)])
+    foreign_tier = _report(_green_case())
+    foreign_tier["tier"] = "nightly"
+    with pytest.raises(MetricsError, match="stale measurement report identity"):
+        _join([("core-confidence", foreign_tier)])
+
+
+def test_per_case_judge_pins_validate_when_run_judge_unpinned() -> None:
+    """F6: multi-case judged reports carry per-case rubric pins; each case is
+    authenticated independently instead of being read as 'no judge'."""
+    judged_pin_one = {**_pin(HASH_ONE), "judge_model": "judge-A", "rubric_version": "rubric-A"}
+    judged_pin_two = {**_pin(HASH_TWO), "judge_model": "judge-A", "rubric_version": "rubric-A"}
+    run_pin = {**judged_pin_one, "case_hash": None, "judge_model": None, "rubric_version": None}
+    report = _report(_green_case("one", HASH_ONE), _green_case("two", HASH_TWO))
+    report["evidence_pin"] = run_pin
+    report["cases"][0]["evidence_pin"] = judged_pin_one
+    report["cases"][1]["evidence_pin"] = judged_pin_two
+    payload = _join([("core-confidence", report)])
+    validate_measurement_payload(payload)
+    one = payload["cases"]["core-confidence/one"]
+    assert one["pins"]["rubric_revision"] == "rubric-A"
+    assert len(eligible_cohorts(payload)) == 2
+    # A case whose own judge pin is partial is refused even unpinned at run level.
+    bad = _report(_green_case("one", HASH_ONE))
+    bad["evidence_pin"] = run_pin
+    partial = {**judged_pin_one, "rubric_version": None}
+    bad["cases"][0]["evidence_pin"] = partial
+    with pytest.raises(MetricsError, match="partial judge/rubric pin"):
+        _join([("core-confidence", bad)])
+
+
+def test_unknown_cost_or_wall_stays_unknown_in_totals() -> None:
+    """F5: any attempt with unknown cost/wall makes the class total unknown,
+    never a silent partial sum."""
+    attempts = [
+        _attempt(1),
+        _attempt(2, cost_usd=None),
+        _attempt(3),
+    ]
+    payload = _join([("core-confidence", _report(_case_row("respond-once", HASH_ONE, attempts)))])
+    case = payload["cases"]["core-confidence/respond-once"]
+    assert case["totals"]["cost_usd"] is None
+    assert case["totals"]["wall_seconds"] == pytest.approx(6.0)
+    # Counters stay exact: every attempt reported them.
+    assert case["totals"]["model_calls"] == 3
+    validate_measurement_payload(payload)
+    # The partially observed cost also keeps the cohort median absent.
+    assert "cost_usd" not in case["metrics"]
+
+
+def test_validate_rejects_forged_metrics_and_overhead() -> None:
+    """F1: a caller-supplied payload cannot claim medians its ledger does not
+    support, and overhead must reconcile like product totals."""
+    payload = _join([("core-confidence", _report(_green_case()))])
+    key = "core-confidence/respond-once"
+    forged_metrics = deepcopy(payload)
+    forged_metrics["cases"][key]["metrics"]["input_tokens"] = 0
+    with pytest.raises(MetricsError, match="metrics disagree"):
+        validate_measurement_payload(forged_metrics)
+    forged_overhead = deepcopy(payload)
+    forged_overhead["cases"][key]["overhead"] = {
+        "state": "MEASURED",
+        "totals": {
+            "judge": {"attempts": 1, "cost_usd": 99.0},
+            "ci": {"attempts": 0},
+        },
+    }
+    with pytest.raises(MetricsError, match="overhead disagrees"):
+        validate_measurement_payload(forged_overhead)
+
+
+def test_validate_rejects_duplicate_attempt_slots() -> None:
+    """F7: the re-validation path must refuse what the join refuses."""
+    payload = _join([("core-confidence", _report(_green_case()))])
+    key = "core-confidence/respond-once"
+    duplicate = deepcopy(payload)
+    duplicate["cases"][key]["physical_attempts"].append(
+        deepcopy(duplicate["cases"][key]["physical_attempts"][0])
+    )
+    with pytest.raises(MetricsError, match="duplicate or invalid physical attempt"):
+        validate_measurement_payload(duplicate)
+
+
+def test_restore_refuses_symlinked_destination_subtree(tmp_path: Path) -> None:
+    """F8: a symlinked records subtree or marker is never followed."""
+    history = tmp_path / "history"
+    _seed_history(history, tmp_path)
+    archive = tmp_path / "archive"
+    export_history_archive(history, archive)
+    trapped = tmp_path / "trapped"
+    trapped.mkdir()
+    destination = tmp_path / "restore-target"
+    (destination / "records").mkdir(parents=True)
+    secret = tmp_path / "outside.txt"
+    secret.write_text("outside the history", encoding="utf-8")
+    (destination / "records" / "evil.json").symlink_to(secret)
+    with pytest.raises(MetricsError, match="unsafe metric history restore path"):
+        restore_history_archive(archive, destination)
+    # A broken symlink marker is caught too, even though exists() is False.
+    other = tmp_path / "restore-other"
+    other.mkdir()
+    (other / ".actions-workflow.json").symlink_to(tmp_path / "missing-target.json")
+    with pytest.raises(MetricsError, match="unsafe metric history restore path"):
+        restore_history_archive(archive, other)

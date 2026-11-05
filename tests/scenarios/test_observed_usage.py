@@ -150,7 +150,7 @@ def test_provider_latencies_are_observed_when_reported(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "value",
-    [None, True, "fast", -1.0, float("nan"), float("inf"), 90_000.0],
+    [None, True, "fast", -1.0, float("nan"), float("inf"), 90_000.0, 10**400],
 )
 def test_malformed_provider_latency_stays_an_explicit_unknown(
     tmp_path: Path, value: object

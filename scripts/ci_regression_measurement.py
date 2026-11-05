@@ -38,6 +38,7 @@ from scripts.ci_regression_metrics import (
     _history_lock,
     _identifier,
     _load_history,
+    _load_history_unlocked,
     _metric,
     _nonempty,
     _read_json,
@@ -117,13 +118,24 @@ def _ledger_number(value: Any, name: str) -> float | None:
     return number
 
 
-def _common_identity(report: Mapping[str, Any], sha: str) -> dict[str, str]:
-    """Authenticate the run-level identity one scenario report claims."""
-    if report.get("sha") != sha:
-        raise MetricsError("stale measurement report SHA: evidence belongs to another commit")
+def _common_identity(
+    report: Mapping[str, Any], sha: str, *, run_id: str, tier: str
+) -> dict[str, str]:
+    """Authenticate the run-level identity one scenario report claims.
+
+    The report must belong to the pinned candidate SHA and the pinned
+    Actions run/attempt and cadence: a report from another attempt of the
+    same commit, or another tier's run, is foreign evidence and is refused.
+    """
+    if report.get("sha") != sha or report.get("run_id") != run_id or report.get("tier") != tier:
+        raise MetricsError(
+            "stale measurement report identity: evidence belongs to another run or commit"
+        )
     pin = report.get("evidence_pin")
     if not isinstance(pin, Mapping):
         raise MetricsError("measurement report row has no evidence pin")
+    if pin.get("sha") is not None and pin.get("sha") != sha:
+        raise MetricsError("measurement report pin belongs to another commit")
     identity = {
         field: _identifier(pin.get(field), field)
         for field in ("platform", "backend", "agent", "model")
@@ -140,7 +152,13 @@ def _common_identity(report: Mapping[str, Any], sha: str) -> dict[str, str]:
 def _case_identity(
     case_row: Mapping[str, Any], *, scenario_id: str, common: Mapping[str, str]
 ) -> tuple[str, dict[str, str]]:
-    """Authenticate one case's fixture hash and per-case pin agreement."""
+    """Authenticate one case's fixture hash and per-case pin agreement.
+
+    When the run pins a judge, every case must carry the same judge/rubric
+    identity. When the run leaves the judge unpinned (multi-case reports
+    carry per-case judge pins and a nulled run-level judge), each case's own
+    judge pin is validated independently instead of being read as "no judge".
+    """
     case_id = _nonempty(case_row.get("id"), "case.id")
     pin = case_row.get("evidence_pin")
     if not isinstance(pin, Mapping):
@@ -148,11 +166,16 @@ def _case_identity(
     for field in ("platform", "backend", "agent", "model"):
         if pin.get(field) != common.get(field):
             raise MetricsError("measurement case pin disagrees with the run identity")
-    if (pin.get("judge_model") is None) != (common.get("judge_model") is None):
-        raise MetricsError("measurement case judge pin disagrees with the run identity")
-    for field in ("judge_model", "rubric_version"):
-        if common.get(field) is not None and pin.get(field) != common.get(field):
-            raise MetricsError("measurement case rubric pin disagrees with the run identity")
+    case_judge, case_rubric = pin.get("judge_model"), pin.get("rubric_version")
+    if (case_judge is None) != (case_rubric is None):
+        raise MetricsError("measurement case row has a partial judge/rubric pin")
+    if case_judge is not None:
+        case_judge = _identifier(case_judge, "judge_model")
+        case_rubric = _identifier(case_rubric, "rubric_version")
+    if common.get("judge_model") is not None and (
+        case_judge != common.get("judge_model") or case_rubric != common.get("rubric_revision")
+    ):
+        raise MetricsError("measurement case rubric pin disagrees with the run identity")
     case_hash = pin.get("case_hash")
     if not isinstance(case_hash, str) or not HASH_RE.fullmatch(case_hash):
         raise MetricsError("case_hash must be SHA-256 of executable case and fixtures")
@@ -160,7 +183,7 @@ def _case_identity(
         "case_hash": case_hash,
         "backend": common["backend"],
         "model": common["model"],
-        "rubric_revision": common.get("rubric_revision") or "none",
+        "rubric_revision": case_rubric or "none",
     }
     return case_id, identity
 
@@ -207,24 +230,26 @@ def _ledger_totals(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
     Product and overhead classes are totaled separately: judge/CI overhead is
     never folded into product cost. Cache subsets are never added into input
-    or output token totals.
+    or output token totals. A field any attempt left unknown stays ``None``
+    for the whole class: a partial total would read as exact and understate
+    the run's real spend.
     """
     totals: dict[str, Any] = {}
     for usage_class in USAGE_CLASSES:
         class_rows = [row for row in rows if row["usage_class"] == usage_class]
-        block: dict[str, Any] = {
-            "attempts": len(class_rows),
-            **{
-                name: sum(cast(int, row[name]) for row in class_rows if row[name] is not None)
-                for name in LEDGER_COUNTER_FIELDS
-            },
-            "wall_seconds": math.fsum(
-                cast(float, row["wall_seconds"]) for row in class_rows if row["wall_seconds"]
-            ),
-            LEDGER_COST_FIELD: math.fsum(
-                cast(float, row[LEDGER_COST_FIELD]) for row in class_rows if row[LEDGER_COST_FIELD]
-            ),
-        }
+        block: dict[str, Any] = {"attempts": len(class_rows)}
+        for name in LEDGER_COUNTER_FIELDS:
+            block[name] = (
+                sum(cast(int, row[name]) for row in class_rows)
+                if all(row[name] is not None for row in class_rows)
+                else None
+            )
+        for name in (LEDGER_COST_FIELD, "wall_seconds"):
+            block[name] = (
+                math.fsum(cast(float, row[name]) for row in class_rows)
+                if all(row[name] is not None for row in class_rows)
+                else None
+            )
         totals[usage_class] = block
     return totals
 
@@ -232,14 +257,20 @@ def _ledger_totals(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 def qualified_cohort(case_measurement: Mapping[str, Any]) -> dict[str, Any] | None:
     """The quality-qualified cohort, or ``None`` when incomplete.
 
-    Qualification requires exactly the three planned first attempts (retry=0,
-    repeats 1-3), every one PASS with every required measurement present.
-    A correctness-majority PASS with a missing, failed or truncated
-    measurement does not qualify: missing stays missing, never zero, and an
-    unqualified cohort can never establish or improve a reference.
+    Qualification requires an active, PASS case and exactly the three planned
+    first attempts (retry=0, repeats 1-3), every one PASS with every required
+    measurement present. A correctness-majority PASS with a missing, failed or
+    truncated measurement does not qualify, and neither does a probation,
+    quarantined, retired or case-failed row: missing stays missing, never
+    zero, and an unqualified cohort can never establish or improve a
+    reference.
     """
     ledger = case_measurement.get("physical_attempts")
     if not isinstance(ledger, list) or case_measurement.get("hard_invariants") != "PASS":
+        return None
+    if case_measurement.get("status") != "active":
+        return None
+    if case_measurement.get("state") != "PASS":
         return None
     first: dict[int, Mapping[str, Any]] = {}
     for row in ledger:
@@ -406,7 +437,7 @@ def join_task_measurements(
     common: dict[str, str] | None = None
     seen_hashes: set[str] = set()
     for scenario_id, report in reports:
-        identity = _common_identity(report, sha)
+        identity = _common_identity(report, sha, run_id=run_id, tier=tier)
         if common is None:
             common = identity
         elif identity != common:
@@ -532,9 +563,22 @@ def validate_measurement_payload(payload: Any) -> dict[str, Any]:
         ledger = case_measurement.get("physical_attempts")
         if not isinstance(ledger, list) or not ledger:
             raise MetricsError("measurement case has no physical attempt ledger")
+        slots: set[tuple[Any, Any]] = set()
         for row in ledger:
             if not isinstance(row, Mapping):
                 raise MetricsError("invalid ledger row in measurement payload")
+            slot = (row.get("repeat"), row.get("retry"))
+            if (
+                type(slot[0]) is not int
+                or not 1 <= slot[0] <= PLANNED_REPEATS
+                or type(slot[1]) is not int
+                or not 0 <= slot[1] <= 1
+                or slot in slots
+            ):
+                raise MetricsError("duplicate or invalid physical attempt identity")
+            slots.add(slot)
+            if row.get("state") not in LEDGER_STATES:
+                raise MetricsError("unknown attempt state in measurement evidence")
             if row.get("measurement_source") != measurement_source:
                 raise MetricsError("mixed measurement sources in one case; refusing comparison")
             if (row.get("price_revision") or "none") != pins["price_revision"]:
@@ -545,44 +589,31 @@ def validate_measurement_payload(payload: Any) -> dict[str, Any]:
                 _ledger_counter(row.get(name), name)
             for name in (*LEDGER_LATENCY_FIELDS, LEDGER_COST_FIELD):
                 _ledger_number(row.get(name), name)
+        recomputed = _ledger_totals([dict(row) for row in ledger if isinstance(row, Mapping)])
         totals = case_measurement.get("totals")
-        product_rows = [
-            row
-            for row in ledger
-            if isinstance(row, Mapping) and row.get("usage_class") == "product"
-        ]
-        if isinstance(totals, Mapping):
-            for name in LEDGER_COUNTER_FIELDS:
-                declared, observed = totals.get(name), 0
-                for row in product_rows:
-                    if row.get(name) is not None:
-                        observed += cast(int, row[name])
-                if declared is not None and declared != observed:
-                    raise MetricsError("measurement totals disagree with the physical ledger")
-            declared_cost, declared_wall = totals.get(LEDGER_COST_FIELD), totals.get("wall_seconds")
-            if declared_cost is not None and not math.isclose(
-                float(declared_cost),
-                math.fsum(
-                    cast(float, row[LEDGER_COST_FIELD])
-                    for row in product_rows
-                    if row[LEDGER_COST_FIELD] is not None
-                ),
-                rel_tol=0.0,
-                abs_tol=max(1e-12, 8 * math.ulp(float(declared_cost) or 1.0)),
-            ):
-                raise MetricsError("measurement cost total disagrees with the physical ledger")
-            if declared_wall is not None and not math.isclose(
-                float(declared_wall),
-                math.fsum(
-                    cast(float, row["wall_seconds"]) for row in product_rows if row["wall_seconds"]
-                ),
-                rel_tol=0.0,
-                abs_tol=max(1e-12, 8 * math.ulp(float(declared_wall) or 1.0)),
-            ):
-                raise MetricsError("measurement wall total disagrees with the physical ledger")
+        if not isinstance(totals, Mapping) or dict(totals) != recomputed["product"]:
+            raise MetricsError("measurement totals disagree with the physical ledger")
+        overhead = case_measurement.get("overhead")
+        expected_overhead_totals = (
+            None
+            if recomputed["judge"]["attempts"] == 0 and recomputed["ci"]["attempts"] == 0
+            else {name: recomputed[name] for name in ("judge", "ci")}
+        )
+        expected_overhead_state = (
+            "NOT_SEPARATELY_MEASURED" if expected_overhead_totals is None else "MEASURED"
+        )
+        if not isinstance(overhead, Mapping):
+            raise MetricsError("measurement overhead block is missing")
+        if overhead.get("state") != expected_overhead_state or (
+            overhead.get("totals") != expected_overhead_totals
+        ):
+            raise MetricsError("measurement overhead disagrees with the physical ledger")
         cohort = qualified_cohort(case_measurement)
         if (cohort is not None) != (case_measurement.get("qualified") is True):
             raise MetricsError("measurement qualification flag disagrees with the ledger")
+        expected_metrics = cohort["medians"] if cohort is not None else {}
+        if case_measurement.get("metrics") != expected_metrics:
+            raise MetricsError("measurement metrics disagree with the physical ledger")
     json.dumps(payload, allow_nan=False)
     return dict(payload)
 
@@ -705,6 +736,25 @@ def _verify_manifest(archive: Path) -> dict[str, Any]:
     return manifest
 
 
+def _reject_unsafe_restore_destination(history: Path) -> None:
+    """Reject symlinked or junction-backed restore targets, links included.
+
+    A broken symlink fails ``exists()`` checks elsewhere, so the destination
+    scan must look at the link itself before any read or write follows it.
+    Member files inside the subtrees are checked too: a linked record would
+    otherwise only fail later, at first read.
+    """
+    paths = [history, *(history / name for name in (*ARCHIVE_SUBDIRS, ARCHIVE_MARKER))]
+    if any(path.is_symlink() or path.is_junction() for path in paths):
+        raise MetricsError("unsafe metric history restore path")
+    for name in ARCHIVE_SUBDIRS:
+        directory = history / name
+        if directory.is_dir():
+            for file in directory.glob("*.json"):
+                if file.is_symlink() or file.is_junction():
+                    raise MetricsError("unsafe metric history restore path")
+
+
 def restore_history_archive(archive_dir: Path, history: Path) -> dict[str, Any]:
     """Restore a durable archive on this runner, verifying every byte first.
 
@@ -712,6 +762,8 @@ def restore_history_archive(archive_dir: Path, history: Path) -> dict[str, Any]:
     conflicting copy is BLOCKED, never merged into existing evidence. The
     destination may only contain byte-identical content from the same
     archive: mixing archives would mix provenance without a paired bridge.
+    The destination scan and write run under the history lock, and symlinked
+    roots, subtrees or markers are refused before anything is followed.
     """
     manifest = _verify_manifest(archive_dir)
     expected = cast(Mapping[str, str], manifest["digests"])
@@ -726,12 +778,11 @@ def restore_history_archive(archive_dir: Path, history: Path) -> dict[str, Any]:
     # Content shape is validated through the history readers, not the manifest:
     # the manifest proves the bytes, the readers prove they are metric evidence.
     records = _load_history(archive_dir)
-    if history.is_symlink():
-        raise MetricsError("unsafe metric history path")
-    preexisting = set()
-    if history.exists():
-        if not history.is_dir():
-            raise MetricsError("metric history destination is not a directory")
+    _reject_unsafe_restore_destination(history)
+    with _history_lock(history):
+        # The history may have been swapped while we waited for the lock.
+        _reject_unsafe_restore_destination(history)
+        preexisting = set()
         for name in (*ARCHIVE_SUBDIRS, ARCHIVE_MARKER):
             path = history / name
             if name == ARCHIVE_MARKER:
@@ -743,37 +794,41 @@ def restore_history_archive(archive_dir: Path, history: Path) -> dict[str, Any]:
                     preexisting.add(file)
             elif path.exists():
                 raise MetricsError("metric history destination has unexpected content")
-    conflicting = [
-        member for member in members if (history / member.relative_to(archive_dir)) in preexisting
-    ]
-    for member in conflicting:
-        relative = member.relative_to(archive_dir).as_posix()
-        destination = history / member.relative_to(archive_dir)
-        if (
-            destination.is_symlink()
-            or hashlib.sha256(destination.read_bytes()).hexdigest() != (expected[relative])
-        ):
-            raise MetricsError("metric history already holds conflicting evidence")
-    inserted = 0
-    for member in members:
-        destination = history / member.relative_to(archive_dir)
-        if destination in preexisting:
-            continue
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(member.read_bytes())
-        inserted += 1
-    # Fail closed after writing: any reader-level rejection rolls the restore
-    # back so a partial history is never left consumable.
-    try:
-        _load_history(history)
-    except BaseException:
+        conflicting = [
+            member
+            for member in members
+            if (history / member.relative_to(archive_dir)) in preexisting
+        ]
+        for member in conflicting:
+            relative = member.relative_to(archive_dir).as_posix()
+            destination = history / member.relative_to(archive_dir)
+            if (
+                destination.is_symlink()
+                or hashlib.sha256(destination.read_bytes()).hexdigest() != (expected[relative])
+            ):
+                raise MetricsError("metric history already holds conflicting evidence")
+        inserted = 0
         for member in members:
             destination = history / member.relative_to(archive_dir)
             if destination in preexisting:
                 continue
-            with contextlib.suppress(OSError):
-                destination.unlink()
-        raise
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(member.read_bytes())
+            inserted += 1
+        # Fail closed after writing: any reader-level rejection rolls the
+        # restore back so a partial history is never left consumable. The
+        # unlocked reader is used deliberately: this thread already holds the
+        # history lock, and a nested shared flock would self-conflict.
+        try:
+            _load_history_unlocked(history)
+        except BaseException:
+            for member in members:
+                destination = history / member.relative_to(archive_dir)
+                if destination in preexisting:
+                    continue
+                with contextlib.suppress(OSError):
+                    destination.unlink()
+            raise
     return {
         "state": "ARCHIVE_RESTORED",
         "verified": True,

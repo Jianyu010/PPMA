@@ -38,7 +38,10 @@ def _latency_seconds(live: dict[str, Any], key: str) -> float | None:
     value = live.get(key)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if not math.isfinite(value) or not 0 <= value <= 86_400:
+    # The range test comes first: `math.isfinite` converts to a C double, so
+    # an int beyond float range raises OverflowError instead of returning
+    # False (the #1287 F1 cost fix; a huge latency stays an unknown).
+    if not 0 <= value <= 86_400 or not math.isfinite(value):
         return None
     return float(value)
 
