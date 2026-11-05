@@ -909,19 +909,47 @@ def restore_history_archive(archive_dir: Path, history: Path) -> dict[str, Any]:
         # Fail closed while writing: any write, reader-level rejection or
         # receipt failure unlinks every newly written member, so a failed
         # restore never leaves partial evidence behind and the destination
-        # stays retryable.
+        # stays retryable. Members are published from a staged sibling with a
+        # hard link (atomic create-only): a kill between staging and linking
+        # leaves only a private temp name, never a truncated member. The
+        # receipt is published with os.replace (atomic rename) so a failed
+        # re-import can never truncate the previous valid receipt.
         try:
             for member in members:
                 destination = history / member.relative_to(archive_dir)
                 if destination in preexisting:
                     continue
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_bytes(member.read_bytes())
+                fd, staged_name = tempfile.mkstemp(
+                    prefix=f".{destination.name}.", dir=destination.parent
+                )
+                staged = Path(staged_name)
+                try:
+                    with os.fdopen(fd, "wb") as stream:
+                        stream.write(member.read_bytes())
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    # link is atomic and refuses an existing destination, so
+                    # no reader can ever observe a partially written member.
+                    os.link(staged, destination)
+                finally:
+                    with contextlib.suppress(OSError):
+                        staged.unlink()
             _load_history_unlocked(history)
-            receipt_path.write_text(
-                json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False) + "\n",
-                encoding="utf-8",
-            )
+            fd, staged_name = tempfile.mkstemp(prefix=f".{receipt_path.name}.", dir=history)
+            staged = Path(staged_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    stream.write(
+                        json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False) + "\n"
+                    )
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.chmod(staged, 0o644)
+                os.replace(staged, receipt_path)
+            finally:
+                with contextlib.suppress(OSError):
+                    staged.unlink()
         except BaseException:
             for member in members:
                 destination = history / member.relative_to(archive_dir)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import socket
 import tempfile
 from copy import deepcopy
@@ -885,25 +886,54 @@ def test_restore_refuses_preexisting_evidence_outside_the_archive(tmp_path: Path
 def test_restore_rolls_back_when_a_member_write_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """F20: a mid-write failure unlinks every newly written member, leaving
-    no partial evidence and a retryable destination."""
+    """F20/F21: a mid-restore failure unlinks every newly published member,
+    leaves no staged temp or receipt behind, and the destination stays
+    retryable."""
     history = tmp_path / "history"
     _seed_history(history, tmp_path, runs=2)
     archive = tmp_path / "archive"
     export_history_archive(history, archive)
     restored = tmp_path / "restored"
-    real_write_bytes = Path.write_bytes
+    real_link = os.link
+    calls = {"count": 0}
 
-    def explode(self: Path, data: bytes) -> int:
-        if self.parent.name == "records":
-            raise OSError(errno.ENOSPC, "no space")
-        return real_write_bytes(self, data)
+    def flaky_link(source: str, destination: str, *args: Any, **kwargs: Any) -> None:
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise OSError(errno.EIO, "i/o error")
+        real_link(source, destination, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "write_bytes", explode)
-    with pytest.raises(OSError, match="no space"):
+    monkeypatch.setattr(os, "link", flaky_link)
+    with pytest.raises(OSError, match="i/o error"):
         restore_history_archive(archive, restored)
-    assert list((restored / "records").glob("*.json")) == []
+    records = restored / "records"
+    published = list(records.glob("*.json")) if records.is_dir() else []
+    assert published == []  # the first member was rolled back
+    staged = list(records.glob(".*.tmp")) if records.is_dir() else []
+    assert staged == []  # staged temporaries are always cleaned up
     assert not (restored / ".archive-restore.json").exists()
     monkeypatch.undo()
     result = restore_history_archive(archive, restored)
     assert result["records"] == 2
+
+
+def test_receipt_publish_never_truncates_the_previous_valid_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F22: a failed re-import keeps the previous valid receipt intact."""
+    history = tmp_path / "history"
+    _seed_history(history, tmp_path)
+    archive = tmp_path / "archive"
+    export_history_archive(history, archive)
+    restored = tmp_path / "restored"
+    restore_history_archive(archive, restored)
+    receipt_before = (restored / ".archive-restore.json").read_bytes()
+    def explode(source: str, destination: str) -> None:
+        raise OSError(errno.ENOSPC, "no space")
+
+    monkeypatch.setattr(os, "replace", explode)
+    with pytest.raises(OSError, match="no space"):
+        restore_history_archive(archive, restored)
+    assert (restored / ".archive-restore.json").read_bytes() == receipt_before
+    monkeypatch.undo()
+    assert restore_history_archive(archive, restored)["records"] == 1
