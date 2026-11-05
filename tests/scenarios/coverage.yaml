@@ -126,6 +126,8 @@ capabilities:
     cases:
       - case: install-clean/linux-upgrade
         hash: 9778b69bff04c6e3d9a16aab1752b5872a2e5040691e978e5129c3aac4317615
+      - case: install-clean/linux-rollback
+        hash: 2abf23a9abc642e94b38152c03ef41693a54466e0f74f7f0c0992658bdc3e74f
 
   - id: connector-calendar-sync
     title: Calendar connector upstream sync
