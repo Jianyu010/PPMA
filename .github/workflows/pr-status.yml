@@ -55,6 +55,19 @@ jobs:
             }
             let {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: number});
             if (pr.state !== 'open') return;
+            // A read in a write's in-flight window (the PR's first minutes, or a
+            // body edit racing this run) can return an empty body (#2316); never
+            // let one drive pr/no-issue or the mirrored labels. Re-read a bounded
+            // number of times while it is empty, logging each touch.
+            let bodyReads = 1;
+            for (; !(pr.body || '').trim() && bodyReads < 3; bodyReads++) {
+              core.info(`PR #${number}: body read empty (attempt ${bodyReads}/2); re-reading in 3s`);
+              await new Promise(r => setTimeout(r, 3000));
+              pr = (await github.rest.pulls.get({owner, repo, pull_number: number})).data;
+            }
+            if (bodyReads > 1 || !(pr.body || '').trim()) {
+              core.info(`PR #${number}: body ${(pr.body || '').length} char(s) after ${bodyReads} read(s)`);
+            }
             // Re-read once if mergeability is still being computed.
             for (let i = 0; i < 4 && pr.mergeable === null; i++) {
               await new Promise(r => setTimeout(r, 5000));

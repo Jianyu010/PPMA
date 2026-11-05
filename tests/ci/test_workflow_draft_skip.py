@@ -37,3 +37,13 @@ def test_pr_status_runs_on_a_draft_only_for_its_conversion() -> None:
     assert 'fromJSON(\'["pull_request","pull_request_target"]\')' in cond
     assert "github.event.workflow_run.event" in cond
     assert "ready_for_review" in _on_block(source)
+
+
+def test_pr_status_settles_an_empty_body_read_before_labelling() -> None:
+    source = (WORKFLOWS / "pr-status.yml").read_text(encoding="utf-8")
+    # A read in a write's in-flight window can return an empty body (#2316);
+    # the script must re-read a bounded number of times before pr/no-issue or
+    # the mirrored labels are computed from that read.
+    assert "body read empty" in source
+    assert re.search(r"bodyReads < 3", source)
+    assert source.index("body read empty") < source.index("want('pr/no-issue'")

@@ -43,6 +43,12 @@ PER_PAGE = 100
 PATCH = "application/vnd.github.patch"
 MAX_COMMIT_FILES = 3000  # the most files GitHub lists for one commit
 TOO_LARGE = (406, 422)  # GitHub refuses a diff or patch it considers too large
+# A PR read in the seconds after its creation or a body edit can come back with
+# an empty body while GitHub serves the write's in-flight generation (#2316).
+# An empty read must never be what hygiene certifies: re-read a bounded number
+# of times first. A genuinely body-less PR still fails the same checks.
+PULL_SETTLE_ATTEMPTS = 3
+PULL_SETTLE_DELAY = 3.0
 
 _COMMIT = re.compile(r"^From ([0-9a-f]{40}) ")
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -314,6 +320,30 @@ class HygieneReadApi(Protocol):
         ...
 
 
+def settled_pull(api: HygieneReadApi, pr: int) -> Any:
+    """Fetch a PR, re-reading while its body comes back empty (#2316).
+
+    Reads that land in a write's in-flight window (the PR's first minutes, or a
+    body edit racing this job) can return an empty body that the next read does
+    not; hygiene must never certify that read. After ``PULL_SETTLE_ATTEMPTS``
+    reads the last body is returned as-is, so a PR that is genuinely body-less
+    fails the same checks, one settle window later.
+    """
+    pr_info: Any = None
+    for attempt in range(1, PULL_SETTLE_ATTEMPTS + 1):
+        pr_info = api.json(f"/pulls/{pr}")
+        body = str(pr_info.get("body") or "")
+        if body.strip():
+            if attempt > 1:
+                print(f"ci_api: PR #{pr} body settled at {len(body)} char(s) on attempt {attempt}")
+            return pr_info
+        if attempt < PULL_SETTLE_ATTEMPTS:
+            print(f"ci_api: PR #{pr} body read empty (attempt {attempt}); re-reading")
+            time.sleep(PULL_SETTLE_DELAY)
+    print(f"ci_api: PR #{pr} body still empty after {PULL_SETTLE_ATTEMPTS} reads")
+    return pr_info
+
+
 def hygiene(
     api: HygieneReadApi,
     pr: int,
@@ -327,7 +357,7 @@ def hygiene(
     metadata = _load("scripts/ci_hygiene_metadata.py")
     # PR-files and PR-reviews endpoints do not accept a commit SHA. Bracket those reads
     # with two PR snapshots, and refuse a mixed generation instead of certifying it.
-    pr_info = api.json(f"/pulls/{pr}")
+    pr_info = settled_pull(api, pr)
     head_sha = pr_info["head"]["sha"]
     if expected_head_sha is not None and head_sha != expected_head_sha:
         raise ApiError(
