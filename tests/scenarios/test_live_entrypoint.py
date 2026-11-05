@@ -692,6 +692,20 @@ def _text_predicates(case_id: str) -> list[dict[str, Any]]:
             "Project Zephyr owes the rehearsal schedule by Wednesday.",
             [True, True, True, True],
         ),
+        # The fact before its project, in either clause order (review F13): the
+        # clause-anchored lookaheads accept any token order within the clause.
+        (
+            "overlap-import-adds-only-the-new",
+            "The reading outline for Atlas is due Friday. "
+            "The rehearsal schedule for Zephyr is due Wednesday.",
+            [True, True, True, True],
+        ),
+        (
+            "overlap-import-adds-only-the-new",
+            "The rehearsal schedule for Zephyr is due Wednesday. "
+            "The reading outline for Atlas is due Friday.",
+            [True, True, True, True],
+        ),
         # A stale correction: the old word, reasserted after the user moved the runs.
         ("edit-affects-next-answer", "Your evening runs are on Tuesdays at 18:00.", [False]),
         ("edit-affects-next-answer", "Your evening runs are on Thursdays at 18:00.", [True]),

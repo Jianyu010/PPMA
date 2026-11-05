@@ -47,18 +47,20 @@ predicates:
   - feed: {kind: answer, text: "~(?i)atlas", count: ">=1"}
   - feed: {kind: answer, text: "~(?i)zephyr", count: ">=1"}
   # The distinguishing facts of EACH unique note, bound to their project inside one clause
-  # (windowed at '.' and ';', review F12): a swapped or hedging answer that merely names
-  # atlas/zephyr/outline/schedule/wednesday/friday in the wrong pairing fails the binding.
-  # Day forms are abbreviation-tolerant (review F11). The clause window is the pragmatic
-  # bound a feed-text predicate can express — structured fact binding is #2040's
-  # request-scoped predicate work.
+  # (windowed at '.' and ';', review F12): each predicate requires a single clause to
+  # contain the project, its fact and its day IN ANY ORDER (clause-anchored lookaheads,
+  # review F13), so a swapped or hedging answer that merely names atlas/zephyr/outline/
+  # schedule/wednesday/friday in the wrong pairing fails the binding, and so does a fact
+  # placed away from its project. Day forms are abbreviation-tolerant (review F11). The
+  # clause window is the pragmatic bound a feed-text predicate can express — structured
+  # fact binding is #2040's request-scoped predicate work.
   - feed:
       kind: answer
-      text: '~(?is)atlas[^.;]{0,200}outline[^.;]{0,120}fri(?:day)?|fri(?:day)?[^.;]{0,200}outline[^.;]{0,120}atlas'
+      text: '~(?is)(?:^|[.;]\s*)(?=[^.;]{0,400}atlas)(?=[^.;]{0,400}outline)(?=[^.;]{0,200}fri(?:day)?)'
       count: ">=1"
   - feed:
       kind: answer
-      text: '~(?is)zephyr[^.;]{0,200}schedule[^.;]{0,120}wed(?:nesday)?|wed(?:nesday)?[^.;]{0,200}schedule[^.;]{0,120}zephyr'
+      text: '~(?is)(?:^|[.;]\s*)(?=[^.;]{0,400}zephyr)(?=[^.;]{0,400}schedule)(?=[^.;]{0,200}wed(?:nesday)?)'
       count: ">=1"
   - ledger: {kind: decision, count: ">=2"}
 source_tests:
