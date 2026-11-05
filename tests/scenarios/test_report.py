@@ -716,3 +716,80 @@ def test_human_triage_requires_explicit_valid_classification() -> None:
             ("failure",),
             (replace(valid, verdict=cast(Any, "not-a-category")),),
         )
+
+
+def test_nullable_measurements_render_with_explicit_unknowns() -> None:
+    """#2052: the report carries cache and task latencies; absent stays absent."""
+    from dataclasses import replace
+
+    from tests.scenarios.test_vote import attempt as vote_attempt
+    from tests.scenarios.vote import Case
+
+    original = Case(
+        "latency-world",
+        "active",
+        "state",
+        3,
+        tuple(
+            replace(
+                vote_attempt(i),
+                cache_read_tokens=7 * i,
+                cache_write_tokens=i,
+                queue_seconds=0.1 * i,
+                first_answer_seconds=None,
+                complete_seconds=1.5,
+            )
+            for i in (1, 2, 3)
+        ),
+    )
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+    rendered = render_scenario(
+        summary,
+        (original,),
+        PIN,
+        run_id="actions-2052-1",
+        expected_case_ids=(original.id,),
+        tier="weekly",
+    )
+    rows = rendered["cases"][0]["attempts"]
+    assert all(row["metrics"]["queue_seconds"] is not None for row in rows)
+    assert all(row["metrics"]["first_answer_seconds"] is None for row in rows)
+    assert all(row["metrics"]["cache_read_tokens"] == 7 * row["repeat"] for row in rows)
+    assert "PRIVATE" not in json.dumps(rendered)
+
+
+def test_vote_attempt_shape_stays_compatible_with_measurement_join() -> None:
+    """The rendered attempt rows carry every field the #2052 join authenticates."""
+    original = case("join-shaped-world", (True, True, True))
+    vote = vote_case(original, PIN, tier="weekly", today=TODAY)
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+    rendered = render_scenario(
+        summary,
+        (original,),
+        PIN,
+        run_id="actions-2052-1",
+        expected_case_ids=(original.id,),
+        tier="weekly",
+    )
+    from scripts.ci_regression_measurement import (
+        join_task_measurements,
+        validate_measurement_payload,
+    )
+
+    payload = join_task_measurements(
+        [("core-confidence", rendered)],
+        sha=PIN.sha,
+        tier="weekly",
+        run_id="actions-2052-1",
+        started_at="2026-10-27T10:00:00Z",
+        finished_at="2026-10-27T11:00:00Z",
+        environment={"os_version": "test", "architecture": "x86_64", "runner_class": "fake"},
+        environment_id="test-env",
+        price_revision="pricing-2026-10",
+        measurement_source="status_inference_live-v1",
+    )
+    validate_measurement_payload(payload)
+    row = payload["cases"]["core-confidence/join-shaped-world"]
+    assert row["qualified"] is True
+    assert row["metrics"]["cost_usd"] == 0.2

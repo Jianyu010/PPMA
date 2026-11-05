@@ -829,3 +829,74 @@ class CaseVoteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_nullable_measurements_stay_unknown_and_median_only_when_complete() -> None:
+    """#2052: cache/provider latencies validate as explicit unknowns; partial
+    series never produce a median that reads as measured."""
+    from dataclasses import replace
+
+    def measured(repeat: int) -> Attempt:
+        return replace(
+            attempt(repeat),
+            cache_read_tokens=10 * repeat,
+            cache_write_tokens=repeat,
+            queue_seconds=0.1 * repeat,
+            first_answer_seconds=0.5,
+            complete_seconds=1.5,
+        )
+
+    full = case("measured-world", (True, True, True))
+    full = Case(
+        full.id,
+        full.status,
+        full.differs_by,
+        full.repeats,
+        tuple(measured(a.repeat) for a in full.attempts),
+    )
+    vote = vote_case(full, PIN, tier="weekly", today=TODAY)
+    assert vote.verdict == "PASS"
+    assert vote.medians["cache_read_tokens"] == 20.0
+    assert vote.medians["queue_seconds"] == 0.2
+    assert vote.medians["first_answer_seconds"] == 0.5
+    assert vote.medians["complete_seconds"] == 1.5
+
+    # One unobserved repeat keeps the whole optional series an explicit unknown.
+    partial = Case(
+        full.id,
+        full.status,
+        full.differs_by,
+        full.repeats,
+        (measured(1), replace(measured(2), first_answer_seconds=None), measured(3)),
+    )
+    vote = vote_case(partial, PIN, tier="weekly", today=TODAY)
+    assert vote.verdict == "PASS"
+    assert "first_answer_seconds" not in vote.medians
+    assert vote.medians["queue_seconds"] == 0.2
+
+
+def test_malformed_nullable_measurements_block_the_attempt() -> None:
+    """A corrupt cache/latency value is partial evidence, never a silent zero."""
+    from dataclasses import replace
+
+    for field, value in (
+        ("cache_read_tokens", -1),
+        ("cache_read_tokens", 1.5),
+        ("cache_write_tokens", True),
+        ("queue_seconds", -0.1),
+        ("first_answer_seconds", float("nan")),
+        ("complete_seconds", "fast"),
+    ):
+        changes: dict[str, Any] = {field: value}
+        broken = replace(attempt(1), **changes)
+        row = case("broken-world", (True, True, True))
+        row = Case(
+            row.id,
+            row.status,
+            row.differs_by,
+            row.repeats,
+            (broken, row.attempts[1], row.attempts[2]),
+        )
+        vote = vote_case(row, PIN, tier="weekly", today=TODAY)
+        assert vote.verdict == "BLOCKED", field
+        assert vote.reason == "partial_evidence"

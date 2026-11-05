@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
+from scripts.ci_regression_measurement import join_task_measurements
 from scripts.ci_regression_metrics import MetricsError
 from scripts.ci_regression_publish import main, stage_records
 
@@ -573,3 +574,101 @@ def test_failed_final_move_removes_reserved_output(tmp_path: Path) -> None:
         stage_records(run_file, output, expected_sha=SHA, actions_run_id=42, attempt=2)
     assert not output.exists()
     assert not list(tmp_path.glob(".regression-stage-*"))
+
+
+def _measurement_payload(run_id: str = "actions-42-2", sha: str = SHA) -> dict[str, Any]:
+    """A joined #2052 ledger matching example_run's identity."""
+    pin = {
+        "sha": sha,
+        "case_hash": HASH,
+        "platform": "linux",
+        "backend": "fake",
+        "agent": "fake",
+        "model": "fixed-test-model",
+        "prompt_version": "v1",
+        "judge_model": None,
+        "rubric_version": None,
+        "judge_prompt_version": None,
+        "judge_min_score": None,
+    }
+    report = {
+        "run_id": run_id,
+        "sha": sha,
+        "tier": "weekly",
+        "evidence_pin": pin,
+        "verdict": "PASS",
+        "cases": [
+            {
+                "id": "respond-once",
+                "evidence_pin": dict(pin),
+                "status": "active",
+                "verdict": "PASS",
+                "attempts": [
+                    {
+                        "repeat": repeat,
+                        "retry": 0,
+                        "verdict": "PASS",
+                        "hard_failure": False,
+                        "metrics": {
+                            "model_calls": 1,
+                            "input_tokens": 100,
+                            "output_tokens": 20,
+                            "wall_seconds": 1.2,
+                        },
+                    }
+                    for repeat in (1, 2, 3)
+                ],
+            }
+        ],
+    }
+    return join_task_measurements(
+        [("core-confidence", report)],
+        sha=sha,
+        tier="weekly",
+        run_id=run_id,
+        started_at="2026-10-23T10:00:00Z",
+        finished_at="2026-10-23T11:00:00Z",
+        environment={
+            "os_version": "test-linux",
+            "architecture": "x86_64",
+            "runner_class": "fake-runner",
+        },
+        environment_id="synthetic-linux-1",
+        price_revision=None,
+        measurement_source="status_inference_live-v1",
+    )
+
+
+def test_stage_records_carries_the_measurement_ledger(tmp_path: Path) -> None:
+    run = _write(tmp_path, example_run())
+    measurement = tmp_path / "measurement.json"
+    measurement.write_text(json.dumps(_measurement_payload()))
+    out = tmp_path / "staged"
+    result = stage_records(
+        run,
+        out,
+        expected_sha=SHA,
+        actions_run_id=42,
+        attempt=2,
+        measurement_file=measurement,
+    )
+    assert result["measurement_staged"] is True
+    staged = json.loads((out / "measurement.json").read_text(encoding="utf-8"))
+    assert staged["cases"]["core-confidence/respond-once"]["qualified"] is True
+    # The staged artifact keeps sanitized evidence only.
+    assert "PRIVATE" not in json.dumps(staged)
+
+
+def test_stage_records_refuses_a_mismatched_measurement_ledger(tmp_path: Path) -> None:
+    run = _write(tmp_path, example_run())
+    measurement = tmp_path / "measurement.json"
+    measurement.write_text(json.dumps(_measurement_payload(run_id="actions-99-1")))
+    with pytest.raises(MetricsError, match="does not match this Actions run"):
+        stage_records(
+            run,
+            tmp_path / "staged",
+            expected_sha=SHA,
+            actions_run_id=42,
+            attempt=2,
+            measurement_file=measurement,
+        )

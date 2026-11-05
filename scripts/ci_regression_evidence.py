@@ -3,6 +3,12 @@
 Fetch exact main-lane Actions artifacts from the GitHub API, not a runner's
 local $HOME or an untrusted downloaded JSON file. All comparisons are advisory.
 This command never invokes a model, creates a release, or changes a CI gate.
+
+A durable archive restored with ``scripts.ci_regression_measurement
+restore-archive`` (#2052) may seed the fresh history: its bytes are
+digest-verified and reader-validated, and its records stay labeled
+ARCHIVE_VERIFIED — never AUTHENTICATED — because expired Actions artifacts
+cannot be re-authenticated after the fact.
 """
 
 from __future__ import annotations
@@ -22,8 +28,12 @@ from typing import Any
 from scripts.ci_regression_actions import _WORKFLOW, WORKFLOWS, collect
 from scripts.ci_regression_metrics import (
     MetricsError,
+    _envelope,
+    _identity,
     _load_history,
+    _read_json,
     _timestamp,
+    _write_once,
     compare,
     markdown_summary,
 )
@@ -148,6 +158,61 @@ def discover_prior_run_ids(
     }
 
 
+def _seed_restored_history(restored_history: Path, history: Path) -> int:
+    """Copy a digest-verified archive restore into the fresh history (#2052).
+
+    The restore directory must carry the restore receipt that
+    ``restore_history_archive`` writes: the receipt is what distinguishes a
+    digest-verified archive restore from any directory that merely passes the
+    record readers. ``_load_history`` re-validates every stored record
+    (schema, digests, medians) before anything is copied, and the lane
+    binding travels with the archive so ``collect()`` still refuses to mix
+    lanes. Returns the number of restored records.
+    """
+    from scripts.ci_regression_measurement import (
+        RESTORE_RECEIPT,
+        RESTORE_RECEIPT_MODE,
+    )
+
+    receipt_path = restored_history / RESTORE_RECEIPT
+    if receipt_path.is_symlink() or not receipt_path.is_file():
+        raise MetricsError("restored metric history has no archive receipt")
+    receipt = _read_json(receipt_path)
+    manifest_digest = receipt.get("archive_manifest_sha256")
+    if (
+        receipt.get("format") != 1
+        or not isinstance(manifest_digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}\Z", manifest_digest)
+        or receipt.get("mode") != RESTORE_RECEIPT_MODE
+    ):
+        raise MetricsError("restored metric history has an invalid archive receipt")
+    restored = _load_history(restored_history)
+    marker = restored_history / ".actions-workflow.json"
+    if marker.is_symlink():
+        raise MetricsError("unsafe restored metric history workflow marker")
+    if not restored and not marker.exists():
+        raise MetricsError("restored metric history is empty; refusing seed")
+    for record in restored:
+        destination = history / "records" / f"{_identity(record)}.json"
+        _write_once(destination, _envelope(record))
+    if marker.exists():
+        lane = _read_json(marker)
+        _write_once(history / ".actions-workflow.json", lane)
+    # The archive's audited reset markers, best-verified references and
+    # paired bridges travel with the records: compare() decides baseline
+    # eligibility from the history's reset markers, and dropping them could
+    # resurrect evidence a reset explicitly excluded.
+    for name in ("resets", "references", "bridges"):
+        directory = restored_history / name
+        if not directory.is_dir():
+            continue
+        for file in sorted(directory.glob("*.json")):
+            if file.is_symlink() or not file.is_file():
+                raise MetricsError(f"unsafe restored metric history {name} member")
+            _write_once(history / name / file.name, _read_json(file))
+    return len(restored)
+
+
 def authenticated_report(
     gh: Any,
     download: Callable[[int], bytes],
@@ -157,8 +222,15 @@ def authenticated_report(
     prior_run_ids: list[int],
     case_id: str,
     workflow: str = _WORKFLOW,
+    restored_history: Path | None = None,
 ) -> dict[str, Any]:
-    """Build a fresh, provenance-verified history; never trust cached local records."""
+    """Build a fresh, provenance-verified history; never trust cached local records.
+
+    ``restored_history`` is an optional durable-archive restore (#2052): it
+    seeds the fresh temporary history with retention-expired evidence whose
+    bytes verified against the archive manifest. Restored records are labeled
+    ARCHIVE_VERIFIED in the report, never AUTHENTICATED.
+    """
     if (
         type(candidate_run_id) is not int
         or candidate_run_id <= 0
@@ -169,6 +241,7 @@ def authenticated_report(
         or not case_id
         or len(prior_run_ids) > _MAX_SOURCE_RUNS
         or any(type(run_id) is not int or run_id <= 0 for run_id in prior_run_ids)
+        or (restored_history is not None and restored_history.is_symlink())
     ):
         raise MetricsError("invalid authenticated comparison request")
     # Duplicate input IDs must not manufacture additional baseline observations.
@@ -178,6 +251,9 @@ def authenticated_report(
 
     with tempfile.TemporaryDirectory(prefix="ppma-auth-metrics-") as directory:
         history = Path(directory) / "verified-history"
+        restored_count = 0
+        if restored_history is not None:
+            restored_count = _seed_restored_history(restored_history, history)
         sources: list[dict[str, Any]] = []
         for run_id in [*previous, candidate_run_id]:
             if run_id == candidate_run_id:
@@ -270,6 +346,8 @@ def authenticated_report(
             "workflow": workflow,
             "sources": sources,
             "source_count": len(sources),
+            "restored_records": restored_count if restored_count else None,
+            "restored_state": "ARCHIVE_VERIFIED" if restored_count else None,
             "retention": "Actions artifacts may expire; absent evidence is BLOCKED",
             "best_verified": report.get("best_verified"),
         }
@@ -350,6 +428,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--discover-prior", action="store_true")
     parser.add_argument("--case", required=True)
     parser.add_argument("--workflow", choices=sorted(WORKFLOWS), default=_WORKFLOW)
+    parser.add_argument(
+        "--restored-history",
+        type=Path,
+        help="#2052 durable-archive restore seeding the fresh history (ARCHIVE_VERIFIED)",
+    )
     parser.add_argument("--out", type=Path)
     parser.add_argument("--markdown-out", type=Path)
     args = parser.parse_args(argv)
@@ -382,6 +465,7 @@ def main(argv: list[str] | None = None) -> int:
             prior_run_ids=prior_run_ids,
             case_id=args.case,
             workflow=args.workflow,
+            restored_history=args.restored_history,
         )
         if discovered is not None:
             report["evidence"]["discovery"] = discovered

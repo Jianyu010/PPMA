@@ -28,6 +28,11 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from scripts.ci_regression_measurement import (
+    join_task_measurements,
+    validate_measurement_payload,
+    write_measurement,
+)
 from scripts.ci_regression_metrics import (
     FORMAT,
     HASH_RE,
@@ -110,9 +115,13 @@ def _validated_attempts(row: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     ):
         raise MetricsError("invalid retry marker in scenario report")
     # Every physical attempt costs usage, including attempts of cases that
-    # are not eligible for the baseline. Never silently drop a retry.
+    # are not eligible for the baseline. Never silently drop a retry: the
+    # green envelope refuses it, and --measurement-out accounts it in the
+    # #2052 ledger so the cost stays visible.
     if any(attempt["retry"] == 1 for attempt in attempts):
-        raise MetricsError("physical retry requires authenticated retry-inclusive usage")
+        raise MetricsError(
+            "physical retry stays out of the green envelope; account it via --measurement-out"
+        )
     return attempts
 
 
@@ -166,11 +175,13 @@ def _case_row(row: Any, base: Mapping[str, str], sha: str, revision: str | None)
     # A quarantined/probation/retired case is not baseline-eligible, but its
     # retry costs must not disappear from an otherwise green report.
     observed_attempts = _validated_attempts(row)
-    # A non-active case is omitted from the published envelope. Until the
-    # trusted all-attempt ledger exists, even its first physical attempt
-    # would silently disappear from total usage/cost, not only its retries.
+    # A non-active case is omitted from the published envelope. Its physical
+    # attempts are refused here and accounted in the #2052 measurement ledger
+    # (--measurement-out), never silently dropped from run-wide usage.
     if status != "active" and observed_attempts:
-        raise MetricsError("non-active physical attempts require authenticated all-attempt usage")
+        raise MetricsError(
+            "non-active physical attempts are ledger-accounted, not envelope-eligible"
+        )
     attempts: list[dict[str, Any]] = []
     if status == "active":
         if verdict != "PASS":
@@ -384,6 +395,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--runner-class", required=True)
     parser.add_argument("--cost-model-revision")
     parser.add_argument(
+        "--measurement-out",
+        type=Path,
+        help="also join the reports into #2052's measurement ledger payload",
+    )
+    parser.add_argument(
+        "--measurement-source",
+        help="pinned measurement-source revision every ledger attempt must carry",
+    )
+    parser.add_argument(
         "--scenario",
         nargs=2,
         action="append",
@@ -392,24 +412,58 @@ def main(argv: list[str] | None = None) -> int:
         help="scenario slug and its render_scenario JSON file; repeatable",
     )
     args = parser.parse_args(argv)
+    measurement: dict[str, Any] | None = None
+    envelope_error: MetricsError | None = None
+    run: dict[str, Any] = {}
+    records = 0
     try:
         reports = [(scenario_id, _read_json(Path(path))) for scenario_id, path in args.scenario]
-        run, records = build_run(
-            reports,
-            sha=args.expected_sha,
-            tier=args.tier,
-            actions_run_id=args.actions_run_id,
-            attempt=args.attempt,
-            started_at=args.started_at,
-            finished_at=args.finished_at,
-            environment={
-                "id": args.environment_id,
-                "os_version": args.os_version,
-                "architecture": args.architecture,
-                "runner_class": args.runner_class,
-            },
-            cost_model_revision=args.cost_model_revision,
-        )
+        if args.measurement_out is not None:
+            if not args.measurement_source:
+                raise MetricsError("--measurement-out requires a pinned --measurement-source")
+            measurement = join_task_measurements(
+                reports,
+                sha=args.expected_sha,
+                tier=args.tier,
+                run_id=_run_identity(args.actions_run_id, args.attempt),
+                started_at=args.started_at,
+                finished_at=args.finished_at,
+                environment={
+                    "os_version": args.os_version,
+                    "architecture": args.architecture,
+                    "runner_class": args.runner_class,
+                },
+                environment_id=args.environment_id,
+                price_revision=args.cost_model_revision,
+                measurement_source=args.measurement_source,
+            )
+            validate_measurement_payload(measurement)
+        try:
+            run, records = build_run(
+                reports,
+                sha=args.expected_sha,
+                tier=args.tier,
+                actions_run_id=args.actions_run_id,
+                attempt=args.attempt,
+                started_at=args.started_at,
+                finished_at=args.finished_at,
+                environment={
+                    "id": args.environment_id,
+                    "os_version": args.os_version,
+                    "architecture": args.architecture,
+                    "runner_class": args.runner_class,
+                },
+                cost_model_revision=args.cost_model_revision,
+            )
+        except MetricsError as exc:
+            # The green envelope stays strict: retries and failed repeats are
+            # accounted in the #2052 measurement ledger instead of silently
+            # dropped, so a refusal here no longer hides their cost.
+            envelope_error = exc
+        if measurement is not None:
+            write_measurement(args.measurement_out, measurement)
+        if envelope_error is not None:
+            raise envelope_error
         write_run(run, args.out)
     except (MetricsError, TypeError, KeyError, ValueError, OSError, AttributeError) as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
@@ -422,6 +476,7 @@ def main(argv: list[str] | None = None) -> int:
                 "sha": run["sha"],
                 "scenario_count": len(run["scenarios"]),
                 "record_count": records,
+                "measurement_cases": (None if measurement is None else len(measurement["cases"])),
                 "mode": "advisory",
             },
             sort_keys=True,

@@ -549,6 +549,7 @@ def _case_result(
 
     # The manifest loader has already statically validated the repo-local path
     # and function selector. The child is bounded by the case's own time budget.
+    queued_ns = monotonic_ns()
     with tempfile.TemporaryDirectory(prefix="ppma-case-") as directory:
         location = Path(directory)
         artifact_dir = (
@@ -637,6 +638,10 @@ def _case_result(
         except OSError:
             result["reason"] = "entrypoint process unavailable"
             return result
+        # Queue latency: parent-measured time from attempt admission to a
+        # spawned child. Unobserved when no child starts, never zero-filled.
+        result["queue_seconds"] = round(max(0, monotonic_ns() - queued_ns) / 1_000_000_000, 6)
+        result["queue_measurement_source"] = "parent_monotonic_ns"
         timed_out = False
         try:
             returncode, resources = wait_with_child_usage(process, timeout=case.budget.minutes * 60)
