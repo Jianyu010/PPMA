@@ -243,8 +243,8 @@ class Connector:
         """Read Strava once and return how many new activities were reported."""
         async with self.lock:
             self.last_attempt_at = datetime.now(UTC).isoformat()
-            token = self.token_provider()
             try:
+                token = self.token_provider()
                 if self.athlete_id is None:
                     athlete = await self.client.get_athlete(token)
                     self.athlete_id = athlete.get("athlete_id")
@@ -284,10 +284,8 @@ class Connector:
                         "Strava rate limit (%s attempts); next in %.1fs", failures, delay
                     )
             except StravaTokenExpired:
-                failures += 1
-                delay = min(self.poll_seconds * (2 ** min(failures, 5)), 300.0)
-                if failures == 1 or failures & (failures - 1) == 0:
-                    logger.warning("Strava token expired (%s attempts); refresh needed", failures)
+                logger.error("Strava token expired; exiting so the host can refresh and restart")
+                raise SystemExit(1) from None
             except Exception:
                 failures += 1
                 delay = min(self.poll_seconds * (2 ** min(failures, 5)), 60.0)
