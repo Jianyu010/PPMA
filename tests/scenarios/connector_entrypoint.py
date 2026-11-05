@@ -1635,21 +1635,28 @@ async def _verified_evidence(
     A trailing wake is waited out and re-snapshotted, bounded; each distinct cause (taken
     state, head moved, feed changed, outbox not quiescent) is named with its detail, so a
     recurrence identifies its waker in ``log.txt``. Nothing here raises: a confirmation
-    read or outbox probe that fails keeps the taken snapshot with its error type noted,
-    and an evidence read that transiently fails is retried within the bound (#2330
-    reviews F1, F4, F5, F7, F8).
+    read or outbox probe that fails keeps the taken snapshot only when the guarantees that
+    need no HTTP (an idle taken status, an empty outbox) still hold, after a short bounded
+    retry; an evidence read that fails is retried only a few times, so a permanent tap
+    shape error declines fast instead of burning the bound (#2330 reviews F1, F4, F5, F7,
+    F8, F9, F10).
     """
     deadline = time.monotonic() + EVIDENCE_SETTLE_SECONDS
     last_note: str | None = None
+    evidence_failures = 0
+    confirm_failures = 0
     while True:
         evidence = await _evidence(owner)
         policy = await _flow(owner)
         if evidence is None:
-            # A transient tap failure is retried within the bound, then declines as before.
-            if time.monotonic() >= deadline:
+            # Retry a transient tap failure a few times; a permanent shape error declines
+            # fast instead of burning the whole bound (#2330 review F10).
+            evidence_failures += 1
+            if evidence_failures >= 3 or time.monotonic() >= deadline:
                 return None, policy
             await asyncio.sleep(POLL_SECONDS)
             continue
+        evidence_failures = 0
         try:
             confirm = await _status(owner)
             answer = await owner.get("/_local/feed")
@@ -1658,13 +1665,46 @@ async def _verified_evidence(
             if not isinstance(fresh, list) or not all(isinstance(item, dict) for item in fresh):
                 raise ValueError("the feed tap answered no entry list")
         except (httpx.HTTPError, ValueError) as exc:
-            # A failed confirmation keeps the taken snapshot, as documented: it must not
-            # discard a passing attempt, nor re-snapshot for the full bound (#2330 F1/F7).
-            notes.append(
-                f"evidence confirmation read failed: {type(exc).__name__};"
-                " keeping the taken snapshot"
+            # The confirmation reads failed; what needs no HTTP is still checked (#2330
+            # F9): an idle taken status and an empty outbox make the snapshot verifiable
+            # enough to keep without discarding a passing attempt (F1/F7). Otherwise retry
+            # briefly, then keep the taken snapshot with the failure named.
+            confirm_failures += 1
+            taken = evidence["status.json"]
+            still = True
+            if quiescent is not None:
+                try:
+                    still = quiescent()
+                except sqlite3.Error as probe_exc:
+                    notes.append(
+                        f"outbox probe failed: {type(probe_exc).__name__};"
+                        " keeping the taken snapshot"
+                    )
+                    return evidence, policy
+            if taken.get("state") == "idle" and still:
+                notes.append(
+                    f"evidence confirmation read failed: {type(exc).__name__};"
+                    " keeping the idle, quiescent-outbox taken snapshot"
+                )
+                return evidence, policy
+            if confirm_failures >= 3 or time.monotonic() >= deadline:
+                notes.append(
+                    f"evidence confirmation read kept failing: {type(exc).__name__}"
+                    f" ({confirm_failures} attempts), taken {taken.get('state')};"
+                    " keeping the taken snapshot"
+                )
+                return evidence, policy
+            note = (
+                f"evidence confirmation read failed: {type(exc).__name__}, taken"
+                f" {taken.get('state')} waiting for {taken.get('waiting_for')};"
+                " retrying"
             )
-            return evidence, policy
+            if note != last_note:
+                notes.append(note)
+                last_note = note
+            await asyncio.sleep(POLL_SECONDS)
+            continue
+        confirm_failures = 0
         causes: list[str] = []
         taken = evidence["status.json"]
         if taken.get("state") != "idle":
