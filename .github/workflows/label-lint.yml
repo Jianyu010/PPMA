@@ -44,13 +44,19 @@ jobs:
             if (count('size') > 1) problems.push('at most one `size/*` label');
             if (count('agent') > 1) problems.push('at most one `agent/*` label');
 
+            const findMine = cs => cs.find(c => c.body && c.body.startsWith(marker));
             const comments = await github.paginate(github.rest.issues.listComments,
               {owner, repo, issue_number: number, per_page: 100});
-            const mine = comments.find(c => c.body && c.body.startsWith(marker));
+            const mine = findMine(comments);
+            // Retried createComment could commit twice if the first response died behind
+            // a 5xx; re-list before creating so the write stays idempotent.
             const write = async body => {
-              if (mine) {
-                if (mine.body !== body) {
-                  await github.rest.issues.updateComment({owner, repo, comment_id: mine.id, body});
+              let target = mine;
+              if (!target) target = findMine(await github.paginate(github.rest.issues.listComments,
+                {owner, repo, issue_number: number, per_page: 100}));
+              if (target) {
+                if (target.body !== body) {
+                  await github.rest.issues.updateComment({owner, repo, comment_id: target.id, body});
                 }
               } else if (problems.length) {
                 await github.rest.issues.createComment({owner, repo, issue_number: number, body});
