@@ -89,15 +89,12 @@ def check_options(
     *,
     poll_seconds: float = DEFAULT_POLL_SECONDS,
     backfill_days: int = DEFAULT_BACKFILL_DAYS,
-    max_activities: int = 50,
 ) -> None:
     """Refuse bounds this connector cannot honour, before any durable state is created."""
     if poll_seconds <= 0:
         raise ValueError("--poll must be positive")
     if backfill_days < 1:
         raise ValueError("--backfill-days must be positive")
-    if max_activities < 1:
-        raise ValueError("--max-activities must be positive")
 
 
 class Connector:
@@ -111,19 +108,16 @@ class Connector:
         *,
         poll_seconds: float = DEFAULT_POLL_SECONDS,
         backfill_days: int = DEFAULT_BACKFILL_DAYS,
-        max_activities: int = 50,
     ) -> None:
         check_options(
             poll_seconds=poll_seconds,
             backfill_days=backfill_days,
-            max_activities=max_activities,
         )
         self.runtime = runtime
         self.client = client
         self.token_provider = token_provider
         self.poll_seconds = poll_seconds
         self.backfill_days = backfill_days
-        self.max_activities = max_activities
         self.lock = asyncio.Lock()
         self.last_attempt_at: str | None = None
         self.last_success_at: str | None = None
@@ -254,10 +248,12 @@ class Connector:
                 if self.athlete_id is None:
                     athlete = await self.client.get_athlete(token)
                     self.athlete_id = athlete.get("athlete_id")
+                # Fetch all activities newer than the cursor; pagination is handled by the
+                # client. We no longer cap at max_activities here, because truncating the
+                # newest page would advance the cursor past unread older activities.
                 activities_raw = await self.client.list_activities(
                     token,
                     after=self._start_time(),
-                    limit=self.max_activities,
                 )
             except StravaError as exc:
                 self._outage(exc)

@@ -33,7 +33,6 @@ from ppma_strava.tools import register as register_tools
 DEFAULT_PORT = 8795
 DEFAULT_POLL = 60.0
 DEFAULT_BACKFILL_DAYS = 30
-DEFAULT_MAX_ACTIVITIES = 50
 GUIDANCE = (
     "Connect your Strava account through the PPMA bridge; the vault holds the token. "
     "Pass --token to override for one run."
@@ -103,7 +102,6 @@ def build(
     base_url: str = "https://www.strava.com/api/v3",
     poll_seconds: float = DEFAULT_POLL,
     backfill_days: int = DEFAULT_BACKFILL_DAYS,
-    max_activities: int = DEFAULT_MAX_ACTIVITIES,
 ) -> FastAPI:
     """Build the loopback pairing app and its durable SDK runtime."""
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -124,7 +122,6 @@ def build(
         _StaticToken(token),
         poll_seconds=poll_seconds,
         backfill_days=backfill_days,
-        max_activities=max_activities,
     )
     register_tools(runtime, connector)
     pairing = NativePairing(
@@ -187,7 +184,6 @@ def main() -> None:
     parser.add_argument("--port", type=_port, default=DEFAULT_PORT)
     parser.add_argument("--poll", type=float, default=DEFAULT_POLL, help="seconds between reads")
     parser.add_argument("--backfill-days", type=int, default=DEFAULT_BACKFILL_DAYS)
-    parser.add_argument("--max-activities", type=int, default=DEFAULT_MAX_ACTIVITIES)
     parser.add_argument(
         "--check",
         action="store_true",
@@ -209,7 +205,6 @@ def main() -> None:
         check_options(
             poll_seconds=args.poll,
             backfill_days=args.backfill_days,
-            max_activities=args.max_activities,
         )
         app = build(
             args.token,
@@ -218,7 +213,6 @@ def main() -> None:
             base_url=args.strava_url,
             poll_seconds=args.poll,
             backfill_days=args.backfill_days,
-            max_activities=args.max_activities,
         )
         uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
     except OSError as exc:

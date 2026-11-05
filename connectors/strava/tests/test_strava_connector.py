@@ -112,10 +112,6 @@ class TestCheckOptions:
         with pytest.raises(ValueError, match="positive"):
             check_options(backfill_days=0)
 
-    def test_zero_max_activities_is_refused(self) -> None:
-        with pytest.raises(ValueError, match="positive"):
-            check_options(max_activities=0)
-
 
 class FakeRuntime:
     """A minimal AppRuntime stand-in for connector tests."""
