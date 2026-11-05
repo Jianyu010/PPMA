@@ -2,13 +2,11 @@
 
 The client speaks to ``www.strava.com/api/v3``. Every request carries the owner's bearer token;
 a 401 means the token is expired and must be refreshed through the bridge vault. The client
-never stores a token: it is passed in on each call and refreshed tokens are written back
-through the callback.
+never stores a token: it is passed in on each call.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -43,8 +41,8 @@ class StravaUnavailable(StravaError):
 class StravaClient:
     """Read-only Strava API client; the token is passed in, never stored.
 
-    The ``on_token_refreshed`` callback lets the bridge vault persist a new token after a
-    refresh. The client itself is stateless apart from the base URL and timeout.
+    The client itself is stateless apart from the base URL and timeout. Token refresh is
+    the bridge host's responsibility; the connector reports expiry and lets the host restart.
     """
 
     def __init__(
@@ -52,31 +50,47 @@ class StravaClient:
         *,
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = DEFAULT_TIMEOUT,
-        on_token_refreshed: Callable[[str, float], Any] | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
-        self._on_token_refreshed = on_token_refreshed
 
     async def list_activities(
         self,
         token: str,
         *,
         after: datetime | None = None,
-        limit: int = PAGE_SIZE,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Return up to ``limit`` activities, newest first, optionally after a timestamp.
+        """Return activities newer than ``after``, newest first, with pagination.
 
         The Strava API returns activities as JSON objects; the client extracts the fields
         the manifest declares and drops everything else (no GPS, no heart rate, no photos).
+        Pagination is handled transparently: the method fetches all pages until the API
+        returns fewer than ``per_page`` rows. If ``limit`` is set, at most that many
+        activities are returned.
         """
-        params: dict[str, Any] = {"per_page": min(limit, PAGE_SIZE)}
-        if after is not None:
-            params["after"] = int(after.timestamp())
-        answer = await self._get(token, "/athlete/activities", params=params)
-        if not isinstance(answer, list):
-            raise StravaUnavailable("Strava did not answer with an activity list.")
-        return [_normalise_activity(item) for item in answer if isinstance(item, dict)]
+        activities: list[dict[str, Any]] = []
+        page = 1
+        per_page = PAGE_SIZE
+        while True:
+            params: dict[str, Any] = {"per_page": per_page, "page": page}
+            if after is not None:
+                params["after"] = int(after.timestamp())
+            answer = await self._get(token, "/athlete/activities", params=params)
+            if not isinstance(answer, list):
+                raise StravaUnavailable("Strava did not answer with an activity list.")
+            page_activities = [
+                _normalise_activity(item) for item in answer if isinstance(item, dict)
+            ]
+            activities.extend(page_activities)
+            if len(page_activities) < per_page:
+                break
+            if limit is not None and len(activities) >= limit:
+                break
+            page += 1
+        if limit is not None:
+            activities = activities[:limit]
+        return activities
 
     async def get_activity(self, token: str, activity_id: int) -> dict[str, Any]:
         """Return one activity by id; used to fill in details the list omits."""
