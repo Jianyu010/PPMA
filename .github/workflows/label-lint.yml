@@ -118,8 +118,15 @@ jobs:
                 if (e.status !== 422) throw e;
                 try {
                   await github.rest.issues.getLabel({owner, repo, name});
-                } catch {
-                  throw e;
+                } catch (v) {
+                  // 404: the label is genuinely absent, so the 422 was a real validation
+                  // failure and must fail the step. Any other error is a failed check,
+                  // not a confirmed absence: warn instead of failing the job on a
+                  // transient verification error — the class of failure #2321 set out to
+                  // eliminate (review F6).
+                  if (v.status === 404) throw e;
+                  core.warning(`could not verify ${name} after a 422: ${v.message}`);
+                  return;
                 }
                 core.info(`${name} created by a retried attempt`);
               }
