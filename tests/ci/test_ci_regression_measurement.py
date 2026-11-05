@@ -7,6 +7,7 @@ zero or let an unqualified cohort mint a new best.
 
 from __future__ import annotations
 
+import errno
 import json
 import socket
 import tempfile
@@ -858,3 +859,51 @@ def test_validate_rejects_known_cost_without_pinned_price() -> None:
     forged["cases"][key]["metrics"]["cost_usd"] = 1.23
     with pytest.raises(MetricsError, match="missing_price_provenance"):
         validate_measurement_payload(forged)
+
+
+def test_restore_refuses_preexisting_evidence_outside_the_archive(tmp_path: Path) -> None:
+    """F18: a destination holding any file this archive does not contain is
+    refused — never merged, and its receipt is never overwritten."""
+    history = tmp_path / "history"
+    _seed_history(history, tmp_path)
+    archive = tmp_path / "archive"
+    export_history_archive(history, archive)
+    restored = tmp_path / "restored"
+    restore_history_archive(archive, restored)
+    receipt_before = (restored / ".archive-restore.json").read_bytes()
+    stranger = tmp_path / "stranger-history"
+    _seed_history(stranger, tmp_path, wall=9.9)
+    foreign = next((stranger / "records").glob("*.json"))
+    # An identity this archive does not contain: extra evidence, not a conflict.
+    (restored / "records" / ("f" * 64 + ".json")).write_bytes(foreign.read_bytes())
+    with pytest.raises(MetricsError, match="evidence outside this archive"):
+        restore_history_archive(archive, restored)
+    # Refused before any write: the receipt still attests the first archive.
+    assert (restored / ".archive-restore.json").read_bytes() == receipt_before
+
+
+def test_restore_rolls_back_when_a_member_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F20: a mid-write failure unlinks every newly written member, leaving
+    no partial evidence and a retryable destination."""
+    history = tmp_path / "history"
+    _seed_history(history, tmp_path, runs=2)
+    archive = tmp_path / "archive"
+    export_history_archive(history, archive)
+    restored = tmp_path / "restored"
+    real_write_bytes = Path.write_bytes
+
+    def explode(self: Path, data: bytes) -> int:
+        if self.parent.name == "records":
+            raise OSError(errno.ENOSPC, "no space")
+        return real_write_bytes(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", explode)
+    with pytest.raises(OSError, match="no space"):
+        restore_history_archive(archive, restored)
+    assert list((restored / "records").glob("*.json")) == []
+    assert not (restored / ".archive-restore.json").exists()
+    monkeypatch.undo()
+    result = restore_history_archive(archive, restored)
+    assert result["records"] == 2

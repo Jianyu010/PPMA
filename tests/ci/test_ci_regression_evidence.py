@@ -690,3 +690,32 @@ def test_restored_history_without_archive_receipt_is_refused(tmp_path: Path) -> 
             case_id=CASE,
             restored_history=history,
         )
+
+
+def test_seed_carries_reset_markers_references_and_bridges(tmp_path: Path) -> None:
+    """F19: audited reset markers and reference state travel with the seed;
+    compare() must see the same exclusions the archive recorded."""
+    from scripts.ci_regression_metrics import ingest as history_ingest
+    from scripts.ci_regression_metrics import reset as audited_reset
+
+    history = tmp_path / "lane-history"
+    run_file = tmp_path / "reset-run.json"
+    run_file.write_text(json.dumps(_run(9)))
+    history_ingest(history, run_file, SHA)
+    record = extract(_run(9), SHA)[0]
+    audited_reset(history, record, "runner image recalibrated", "maintainer-x")
+    (history / ".actions-workflow.json").write_text(
+        json.dumps({"workflow": ".github/workflows/nightly.yml"}), encoding="utf-8"
+    )
+    archive = tmp_path / "durable-archive"
+    export_history_archive(history, archive)
+    restored = tmp_path / "restored-history"
+    restore_history_archive(archive, restored)
+    seeded = tmp_path / "seeded"
+    seeded.mkdir()
+    from scripts.ci_regression_evidence import _seed_restored_history
+
+    count = _seed_restored_history(restored, seeded)
+    assert count == 1
+    assert list((seeded / "resets").glob("*.json")), "reset markers must travel with the seed"
+    assert (seeded / ".actions-workflow.json").exists()

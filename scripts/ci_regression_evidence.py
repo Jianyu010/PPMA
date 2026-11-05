@@ -198,6 +198,18 @@ def _seed_restored_history(restored_history: Path, history: Path) -> int:
     if marker.exists():
         lane = _read_json(marker)
         _write_once(history / ".actions-workflow.json", lane)
+    # The archive's audited reset markers, best-verified references and
+    # paired bridges travel with the records: compare() decides baseline
+    # eligibility from the history's reset markers, and dropping them could
+    # resurrect evidence a reset explicitly excluded.
+    for name in ("resets", "references", "bridges"):
+        directory = restored_history / name
+        if not directory.is_dir():
+            continue
+        for file in sorted(directory.glob("*.json")):
+            if file.is_symlink() or not file.is_file():
+                raise MetricsError(f"unsafe restored metric history {name} member")
+            _write_once(history / name / file.name, _read_json(file))
     return len(restored)
 
 

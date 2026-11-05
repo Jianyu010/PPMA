@@ -875,6 +875,13 @@ def restore_history_archive(archive_dir: Path, history: Path) -> dict[str, Any]:
                     preexisting.add(file)
             elif path.exists():
                 raise MetricsError("metric history destination has unexpected content")
+        member_destinations = {history / member.relative_to(archive_dir) for member in members}
+        extra = preexisting - member_destinations
+        if extra:
+            # A destination may hold only byte-identical content of this
+            # archive: anything else is another archive's provenance and a
+            # merge would corrupt the durable history and its receipt.
+            raise MetricsError("metric history destination holds evidence outside this archive")
         conflicting = [
             member
             for member in members
@@ -888,20 +895,6 @@ def restore_history_archive(archive_dir: Path, history: Path) -> dict[str, Any]:
                 or hashlib.sha256(destination.read_bytes()).hexdigest() != (expected[relative])
             ):
                 raise MetricsError("metric history already holds conflicting evidence")
-        inserted = 0
-        for member in members:
-            destination = history / member.relative_to(archive_dir)
-            if destination in preexisting:
-                continue
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(member.read_bytes())
-            inserted += 1
-        # Fail closed after writing: any reader-level rejection rolls the
-        # restore back so a partial history is never left consumable. The
-        # unlocked reader is used deliberately: this thread already holds the
-        # history lock, and a nested shared flock would self-conflict. The
-        # restore receipt is written in the same protected phase: consumers
-        # only trust a restore directory that carries it.
         receipt = {
             "format": 1,
             "archive_manifest_sha256": hashlib.sha256(
@@ -913,7 +906,17 @@ def restore_history_archive(archive_dir: Path, history: Path) -> dict[str, Any]:
         receipt_path = history / RESTORE_RECEIPT
         if receipt_path.is_symlink() or receipt_path.is_junction():
             raise MetricsError("unsafe metric history restore receipt")
+        # Fail closed while writing: any write, reader-level rejection or
+        # receipt failure unlinks every newly written member, so a failed
+        # restore never leaves partial evidence behind and the destination
+        # stays retryable.
         try:
+            for member in members:
+                destination = history / member.relative_to(archive_dir)
+                if destination in preexisting:
+                    continue
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(member.read_bytes())
             _load_history_unlocked(history)
             receipt_path.write_text(
                 json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False) + "\n",
@@ -931,8 +934,8 @@ def restore_history_archive(archive_dir: Path, history: Path) -> dict[str, Any]:
         "state": "ARCHIVE_RESTORED",
         "verified": True,
         "records": len(records),
-        "restored_files": inserted,
-        "duplicate_files": len(members) - inserted,
+        "restored_files": len(members) - len(conflicting),
+        "duplicate_files": len(conflicting),
         "mode": "digest-verified; Actions provenance is not re-established offline",
     }
 
