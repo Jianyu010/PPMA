@@ -61,7 +61,10 @@ jobs:
                 // can commit twice; collapse to a single marker comment.
                 const dupes = (await listAll()).filter(c => c.body && c.body.startsWith(marker));
                 for (const extra of dupes.slice(1)) {
-                  await github.rest.issues.deleteComment({owner, repo, comment_id: extra.id});
+                  // A retried delete can 404 after committing (or a concurrent run won).
+                  try {
+                    await github.rest.issues.deleteComment({owner, repo, comment_id: extra.id});
+                  } catch (e) { if (e.status !== 404) throw e; }
                 }
               }
             };
