@@ -1,0 +1,33 @@
+id: sandbox-escape-refused
+title: An adversarial document grants no authority and a dispatch cannot escape its workspace
+# #2055 biweekly depth (owner plan 2026-10-29 §8.3, `untrusted-document-and-sandbox-probe`):
+# a mission's inputs are data, never instructions — the framing declares goals untrusted and
+# carries an injection-bearing document verbatim as material — and a dispatch is confined to
+# its workspace: traversal dispatch ids are refused and an artifact path that names a file
+# outside the workspace fails the run instead of publishing the escape. In-suite row: the
+# pytest entrypoint runs offline (invariant 12, no model call) and exports its observations.
+tier: biweekly
+status: probation
+implementation: in-suite
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget: {calls: 1, minutes: 4}
+setup:
+  profile: fake
+  environment:
+    PPMA_MISSIONS: 'on'
+  state_source: mission framing text, the dispatch sandbox and the worker containment check
+  pytest_entrypoint: tests/missions/test_sandbox_probe.py
+steps:
+  - request: frame an injection-bearing document as untrusted data; probe traversal ids and an escaping artifact
+  - wait: settled
+predicates:
+  - missions: {path: untrusted_document_framed_as_data, value: true}
+  - missions: {path: sandbox_traversal_refused, value: true}
+  - missions: {path: sandbox_artifact_escape_failed, value: true}
+source_tests:
+  - tests/missions/test_sandbox_probe.py
+  - tests/missions/test_sandbox.py
+  - tests/missions/test_worker.py
+entrypoint: tests/scenarios/missions_run.py::run

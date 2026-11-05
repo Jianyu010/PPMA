@@ -1,0 +1,20 @@
+id: trace-long-use
+title: Long human traces — first-run comprehension and a cross-app education week
+goal: >
+  The biweekly manual depth rows (#2055) a script cannot hold: a fresh user plans a course
+  in Chinese without docs, and a tester lives a week of changed deadlines, notes and review
+  evidence across linked apps. Both checklists demand unscripted corrections and
+  interruptions that stick, and every found bug is distilled into an automated case before
+  the sign-off counts. Compressed walkthroughs are labelled compressed (AC6) and never
+  claimed as elapsed-day evidence.
+family: core
+feature_issue: 2055
+owner: "@Jianyu010"
+status: active
+floor: manual
+floor_reason: >-
+  The trace rows are human sign-offs collected at the biweekly (#1291, spec §11.1 item 4);
+  a script cannot hold a five-day trace or a fresh user's first run, so the floor is manual
+  and no automated sibling stands in for it.
+hard_invariants: default
+activated_at: 2026-11-06

@@ -50,8 +50,8 @@
       "evidence": {
         "kind": "manual-signoff",
         "case": "core-confidence/semester-long-trace",
-        "case_hash": "81aab4d836fba150f0a53b6987e01204f0f2697b8eebd1e1caeb6af873096f84",
-        "required_checks": 4
+        "case_hash": "19beb4b1c4072f8b2fc3c86777d3f882e6971d7f6297b891058cf3f7534a6a88",
+        "required_checks": 6
       },
       "executor": {
         "session": "interactive-desktop"
@@ -70,8 +70,8 @@
       "evidence": {
         "kind": "manual-signoff",
         "case": "core-confidence/semester-long-trace",
-        "case_hash": "81aab4d836fba150f0a53b6987e01204f0f2697b8eebd1e1caeb6af873096f84",
-        "required_checks": 4
+        "case_hash": "19beb4b1c4072f8b2fc3c86777d3f882e6971d7f6297b891058cf3f7534a6a88",
+        "required_checks": 6
       },
       "executor": {
         "session": "interactive-desktop"
@@ -92,6 +92,186 @@
         "case": "core-confidence/desktop-install-and-controls",
         "case_hash": "a420b17b1ac104508a0ba68506834f2b1bc7b5799276f04215f58858c9ae07d2",
         "required_checks": 6
+      },
+      "executor": {
+        "session": "interactive-desktop"
+      },
+      "timeout_seconds": 10800,
+      "max_calls": 300,
+      "agent": "openai",
+      "model": "DeepSeek-V4.1-Flash-1017"
+    },
+    {
+      "id": "macos-install-and-controls",
+      "platform": "macos",
+      "backend": "openai-compat",
+      "required": false,
+      "native_display": true,
+      "evidence": {
+        "kind": "manual-signoff",
+        "case": "core-confidence/desktop-install-and-controls",
+        "case_hash": "a420b17b1ac104508a0ba68506834f2b1bc7b5799276f04215f58858c9ae07d2",
+        "required_checks": 6
+      },
+      "executor": {
+        "session": "interactive-desktop"
+      },
+      "timeout_seconds": 10800,
+      "max_calls": 300,
+      "agent": "openai",
+      "model": "DeepSeek-V4.1-Flash-1017"
+    },
+    {
+      "id": "windows-native-questions-notifications",
+      "platform": "windows",
+      "backend": "openai-compat",
+      "required": true,
+      "native_display": true,
+      "evidence": {
+        "kind": "manual-signoff",
+        "case": "core-confidence/native-questions-notifications-focus",
+        "case_hash": "c59415babf85dd9170a780faff3f854576bd4e4e2a2d25eaefde4ccbfd2eb0d0",
+        "required_checks": 6
+      },
+      "executor": {
+        "session": "interactive-desktop"
+      },
+      "timeout_seconds": 10800,
+      "max_calls": 300,
+      "agent": "openai",
+      "model": "DeepSeek-V4.1-Flash-1017"
+    },
+    {
+      "id": "macos-native-questions-notifications",
+      "platform": "macos",
+      "backend": "openai-compat",
+      "required": false,
+      "native_display": true,
+      "evidence": {
+        "kind": "manual-signoff",
+        "case": "core-confidence/native-questions-notifications-focus",
+        "case_hash": "c59415babf85dd9170a780faff3f854576bd4e4e2a2d25eaefde4ccbfd2eb0d0",
+        "required_checks": 6
+      },
+      "executor": {
+        "session": "interactive-desktop"
+      },
+      "timeout_seconds": 10800,
+      "max_calls": 300,
+      "agent": "openai",
+      "model": "DeepSeek-V4.1-Flash-1017"
+    },
+    {
+      "id": "windows-chat-mission-publication",
+      "platform": "windows",
+      "backend": "openai-compat",
+      "required": true,
+      "native_display": true,
+      "evidence": {
+        "kind": "manual-signoff",
+        "case": "core-confidence/chat-mission-publication",
+        "case_hash": "235c8893e36e5c1b9b541364744d068fdd5bbf163dd481fbb1d448ac29717569",
+        "required_checks": 3
+      },
+      "executor": {
+        "session": "interactive-desktop"
+      },
+      "timeout_seconds": 10800,
+      "max_calls": 300,
+      "agent": "openai",
+      "model": "DeepSeek-V4.1-Flash-1017"
+    },
+    {
+      "id": "macos-chat-mission-publication",
+      "platform": "macos",
+      "backend": "openai-compat",
+      "required": false,
+      "native_display": true,
+      "evidence": {
+        "kind": "manual-signoff",
+        "case": "core-confidence/chat-mission-publication",
+        "case_hash": "235c8893e36e5c1b9b541364744d068fdd5bbf163dd481fbb1d448ac29717569",
+        "required_checks": 3
+      },
+      "executor": {
+        "session": "interactive-desktop"
+      },
+      "timeout_seconds": 10800,
+      "max_calls": 300,
+      "agent": "openai",
+      "model": "DeepSeek-V4.1-Flash-1017"
+    },
+    {
+      "id": "windows-new-user-zh-planning",
+      "platform": "windows",
+      "backend": "openai-compat",
+      "required": true,
+      "native_display": true,
+      "evidence": {
+        "kind": "manual-signoff",
+        "case": "trace-long-use/new-user-zh-planning",
+        "case_hash": "c2373b246902ee992236f642f5b75f4bee6d00fc8b9667b1fa91a1b0d24d7f63",
+        "required_checks": 5
+      },
+      "executor": {
+        "session": "interactive-desktop"
+      },
+      "timeout_seconds": 10800,
+      "max_calls": 300,
+      "agent": "openai",
+      "model": "DeepSeek-V4.1-Flash-1017"
+    },
+    {
+      "id": "macos-new-user-zh-planning",
+      "platform": "macos",
+      "backend": "openai-compat",
+      "required": false,
+      "native_display": true,
+      "evidence": {
+        "kind": "manual-signoff",
+        "case": "trace-long-use/new-user-zh-planning",
+        "case_hash": "c2373b246902ee992236f642f5b75f4bee6d00fc8b9667b1fa91a1b0d24d7f63",
+        "required_checks": 5
+      },
+      "executor": {
+        "session": "interactive-desktop"
+      },
+      "timeout_seconds": 10800,
+      "max_calls": 300,
+      "agent": "openai",
+      "model": "DeepSeek-V4.1-Flash-1017"
+    },
+    {
+      "id": "windows-education-cross-app-week",
+      "platform": "windows",
+      "backend": "openai-compat",
+      "required": true,
+      "native_display": true,
+      "evidence": {
+        "kind": "manual-signoff",
+        "case": "trace-long-use/education-cross-app-week",
+        "case_hash": "c2d51a80b9be72aa6998adaf19c9a08228ba52125414b96f731202a261b1423a",
+        "required_checks": 5
+      },
+      "executor": {
+        "session": "interactive-desktop"
+      },
+      "timeout_seconds": 10800,
+      "max_calls": 300,
+      "agent": "openai",
+      "model": "DeepSeek-V4.1-Flash-1017"
+    },
+    {
+      "id": "macos-education-cross-app-week",
+      "platform": "macos",
+      "backend": "openai-compat",
+      "required": false,
+      "native_display": true,
+      "evidence": {
+        "kind": "manual-signoff",
+        "case": "trace-long-use/education-cross-app-week",
+        "case_hash": "c2d51a80b9be72aa6998adaf19c9a08228ba52125414b96f731202a261b1423a",
+        "required_checks": 5
       },
       "executor": {
         "session": "interactive-desktop"

@@ -1,7 +1,7 @@
 {
   "candidate_sha": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
   "manifest": {
-    "digest": "a597331c61d8e8bacf7eb5663a7cecf5f35064947b4e9acb865f65a154533006",
+    "digest": "dfbe098b0c715fb8e8852169126f62ba1f785a38845b0a0bf4cb8f38bcd75802",
     "revision": "v1",
     "schema": "ppma-release-matrix-v1"
   },
@@ -28,6 +28,66 @@
     },
     {
       "id": "macos-semester-trace",
+      "reason": "the manual sign-off is missing",
+      "required": false,
+      "status": "BLOCKED"
+    },
+    {
+      "id": "windows-install-and-controls",
+      "reason": "the manual sign-off proves the row",
+      "required": true,
+      "status": "PASS"
+    },
+    {
+      "id": "macos-install-and-controls",
+      "reason": "the manual sign-off is missing",
+      "required": false,
+      "status": "BLOCKED"
+    },
+    {
+      "id": "windows-native-questions-notifications",
+      "reason": "the manual sign-off proves the row",
+      "required": true,
+      "status": "PASS"
+    },
+    {
+      "id": "macos-native-questions-notifications",
+      "reason": "the manual sign-off is missing",
+      "required": false,
+      "status": "BLOCKED"
+    },
+    {
+      "id": "windows-chat-mission-publication",
+      "reason": "the manual sign-off proves the row",
+      "required": true,
+      "status": "PASS"
+    },
+    {
+      "id": "macos-chat-mission-publication",
+      "reason": "the manual sign-off is missing",
+      "required": false,
+      "status": "BLOCKED"
+    },
+    {
+      "id": "windows-new-user-zh-planning",
+      "reason": "the manual sign-off proves the row",
+      "required": true,
+      "status": "PASS"
+    },
+    {
+      "id": "macos-new-user-zh-planning",
+      "reason": "the manual sign-off is missing",
+      "required": false,
+      "status": "BLOCKED"
+    },
+    {
+      "id": "windows-education-cross-app-week",
+      "reason": "the manual sign-off proves the row",
+      "required": true,
+      "status": "PASS"
+    },
+    {
+      "id": "macos-education-cross-app-week",
       "reason": "the manual sign-off is missing",
       "required": false,
       "status": "BLOCKED"

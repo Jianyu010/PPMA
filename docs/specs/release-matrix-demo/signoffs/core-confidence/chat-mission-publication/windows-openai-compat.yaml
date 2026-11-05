@@ -1,0 +1,15 @@
+case: core-confidence/chat-mission-publication
+case_hash: 235c8893e36e5c1b9b541364744d068fdd5bbf163dd481fbb1d448ac29717569
+candidate_sha: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+tester: '@demo-tester'
+platform: {os: windows, version: '11', build: ppma-0.1.2.dev37-synthetic}
+backend: openai-compat
+agent: openai
+model: DeepSeek-V4.1-Flash-1017
+verdict: PASS
+checked: [1, 2, 3]
+notes: >-
+  Synthetic demonstration sign-off. No person ran this checklist and no recording exists; it exists
+  so the matrix can be demonstrated end-to-end without inventing real evidence.
+recording: demo-publication-cassette.zip
+signed_at: 2026-11-03T15:20:00Z

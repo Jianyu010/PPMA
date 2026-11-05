@@ -1,0 +1,27 @@
+id: meal-photo-on-each-backend
+title: A meal photo reaches every vision-capable backend as an attachment
+# #2055 biweekly depth (owner plan 2026-10-29 §8.3, `vision-resource-delivered`, method R):
+# the same meal photo must arrive as an image attachment on every required vision-capable
+# backend row, and the pinned answer names what the image actually shows. A backend without
+# vision is BLOCKED (backend capability), never PASS. Documented row: no disposable provider
+# accounts or vision lane exist yet, so the real-provider round trip stays BLOCKED — this
+# checklist binds exactly what the live lane must record (account disposition, attachment
+# bytes received per backend, the pinned answer substance).
+tier: biweekly
+status: probation
+implementation: documented
+differs_by: route
+platforms: [linux, macos, windows]
+backends: [openai-compat, claude-code, jiuwenswarm]
+budget: {calls: 12, minutes: 20}
+setup:
+  profile: fresh
+steps:
+  - request: "What did I eat in this photo?"
+  - wait: settled
+predicates:
+  - ledger: {kind: decision, count: ">=1"}
+  - feed: {kind: answer, status: delivered, count: ">=1"}
+source_tests:
+  - tests/hyper_agent/adapters/agents/test_routing.py
+  - tests/api/test_engine_outage_recovery.py
