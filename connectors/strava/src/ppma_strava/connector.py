@@ -52,6 +52,7 @@ class Activity:
     elevation_m: float
     calories: float | None
     start_at: datetime
+    updated_at: datetime
     athlete_id: int | None
 
     def payload(self) -> dict[str, Any]:
@@ -72,6 +73,7 @@ class Activity:
 def _activity_from_dict(raw: dict[str, Any]) -> Activity:
     """Build an Activity from the normalised dict the client returns."""
     start = datetime.fromisoformat(raw["start_at"])
+    updated = datetime.fromisoformat(raw["updated_at"])
     return Activity(
         activity_id=raw["activity_id"],
         type=raw["type"],
@@ -81,6 +83,7 @@ def _activity_from_dict(raw: dict[str, Any]) -> Activity:
         elevation_m=raw["elevation_m"],
         calories=raw.get("calories"),
         start_at=start,
+        updated_at=updated,
         athlete_id=raw.get("athlete_id"),
     )
 
@@ -193,7 +196,7 @@ class Connector:
                     conn,
                     "strava.activity_recorded",
                     activity.payload(),
-                    occurred_at=activity.start_at,
+                    occurred_at=activity.updated_at,
                 )
             if newest is not None:
                 write_value(conn, CURSOR_KEY, newest.isoformat())
@@ -284,8 +287,8 @@ class Connector:
                         "Strava rate limit (%s attempts); next in %.1fs", failures, delay
                     )
             except StravaTokenExpired:
-                logger.error("Strava token expired; exiting so the host can refresh and restart")
-                raise SystemExit(1) from None
+                logger.error("Strava token expired; stopping poller so the host can refresh")
+                return
             except Exception:
                 failures += 1
                 delay = min(self.poll_seconds * (2 ** min(failures, 5)), 60.0)

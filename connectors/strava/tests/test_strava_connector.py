@@ -66,6 +66,7 @@ class TestNormaliseActivity:
             "total_elevation_gain": 50.0,
             "calories": 300,
             "start_date": "2026-11-05T08:00:00Z",
+            "updated_at": "2026-11-05T09:00:00Z",
             "athlete": {"id": 99},
         }
         base.update(overrides)
@@ -171,6 +172,7 @@ class FakeStravaClient:
 def _make_activity(activity_id: int, *, hours_ago: float = 0, type_: str = "Run") -> dict[str, Any]:
     """Build one raw Strava activity dict, ``hours_ago`` before now."""
     start = datetime.now(UTC) - timedelta(hours=hours_ago)
+    updated = datetime.now(UTC) - timedelta(hours=hours_ago - 1)
     return {
         "id": activity_id,
         "type": type_,
@@ -180,6 +182,7 @@ def _make_activity(activity_id: int, *, hours_ago: float = 0, type_: str = "Run"
         "total_elevation_gain": 50.0,
         "calories": 300,
         "start_date": start.isoformat(),
+        "updated_at": updated.isoformat(),
         "athlete": {"id": 42},
     }
 

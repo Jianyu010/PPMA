@@ -144,7 +144,7 @@ def _normalise_activity(raw: dict[str, Any]) -> dict[str, Any]:
     """Extract the fields the manifest declares from a raw Strava activity.
 
     Strava returns many fields; the connector keeps only what the event schema declares:
-    id, type, name, distance, duration, elevation, calories, start time.
+    id, type, name, distance, duration, elevation, calories, start time, updated time.
     """
     activity_id = raw.get("id")
     if not isinstance(activity_id, int):
@@ -158,6 +158,15 @@ def _normalise_activity(raw: dict[str, Any]) -> dict[str, Any]:
         raise StravaUnavailable(
             f"Strava activity {activity_id} has an unparseable start time."
         ) from exc
+    updated = raw.get("updated_at")
+    if not isinstance(updated, str):
+        raise StravaUnavailable(f"Strava activity {activity_id} has no updated time.")
+    try:
+        updated_at = datetime.fromisoformat(updated.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise StravaUnavailable(
+            f"Strava activity {activity_id} has an unparseable updated time."
+        ) from exc
     athlete = raw.get("athlete")
     athlete_id = athlete.get("id") if isinstance(athlete, dict) else None
     return {
@@ -169,5 +178,6 @@ def _normalise_activity(raw: dict[str, Any]) -> dict[str, Any]:
         "elevation_m": float(raw.get("total_elevation_gain") or 0),
         "calories": raw.get("calories"),
         "start_at": start_at.astimezone(UTC).isoformat(),
+        "updated_at": updated_at.astimezone(UTC).isoformat(),
         "athlete_id": athlete_id,
     }
