@@ -202,7 +202,42 @@ async def test_a_failed_confirmation_keeps_the_taken_snapshot() -> None:
         evidence, _policy = await connector._verified_evidence(owner, notes)
     assert evidence is not None
     assert evidence["status.json"]["state"] == "idle"
-    assert any("confirmation read failed" in note for note in notes)
+    assert any("status read failed" in note for note in notes)
+
+
+@pytest.mark.anyio
+async def test_a_busy_confirmation_forbids_keeping_the_snapshot() -> None:
+    """A confirm that read busy wins over a failed feed read: no keep (#2330 F13)."""
+    calls = {"feed": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/_local/feed":
+            calls["feed"] += 1
+            # Each round reads the feed twice: once inside `_evidence` (must succeed) and
+            # once as the confirmation read (fails, driving the F13 path).
+            if calls["feed"] % 2 == 0:
+                return httpx.Response(503)
+            return httpx.Response(200, json=[])
+        if path == "/_local/status":
+            return httpx.Response(
+                200, json={"state": "waiting", "waiting_for": [{"kind": "event"}], "head": 6}
+            )
+        if path.startswith("/_local/ledger"):
+            return httpx.Response(200, json={"entries": [], "head": 5})
+        if path == "/v0/spaces/me/flow":
+            return httpx.Response(200, json={"policy": "general"})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        base_url="http://ppma.test", transport=transport, trust_env=False
+    ) as owner:
+        notes: list[str] = []
+        evidence, _policy = await connector._verified_evidence(owner, notes)
+    assert evidence is not None
+    assert any("confirmation read busy" in note for note in notes)
+    assert not any("keeping the idle" in note for note in notes)
 
 
 @pytest.mark.anyio

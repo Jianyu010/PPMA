@@ -1675,24 +1675,52 @@ async def _verified_evidence(
         # cause, not an early return: the snapshot is kept on it only when nothing else
         # is wrong.
         still, probe_error = probe_outbox()
+        confirm_error: str | None
         try:
             confirm = await _status(owner)
+        except (httpx.HTTPError, ValueError) as exc:
+            confirm = None
+            confirm_error = f"status read failed: {type(exc).__name__}"
+        else:
+            confirm_error = None
+        feed_error: str | None
+        try:
             answer = await owner.get("/_local/feed")
             answer.raise_for_status()
             fresh = answer.json()
             if not isinstance(fresh, list) or not all(isinstance(item, dict) for item in fresh):
                 raise ValueError("the feed tap answered no entry list")
         except (httpx.HTTPError, ValueError) as exc:
-            # The confirmation reads failed; what needs no HTTP is still checked (#2330
+            fresh = None
+            feed_error = f"feed read failed: {type(exc).__name__}"
+        else:
+            feed_error = None
+        if confirm_error is not None or feed_error is not None:
+            # A confirmation read failed; what needs no HTTP is still checked (#2330
             # F9): an idle taken status and an empty outbox make the snapshot verifiable
-            # enough to keep without discarding a passing attempt (F1/F7). Otherwise retry
-            # briefly, then keep the taken snapshot with the failure named.
+            # enough to keep without discarding a passing attempt (F1/F7). A confirm that
+            # DID read counts too (F13): a non-idle or moved confirmation proves the
+            # snapshot was taken mid-wake even when the other read then failed, so it
+            # forbids the keep. Otherwise retry briefly, then keep the taken snapshot
+            # with the failure named.
             confirm_failures += 1
             taken = evidence["status.json"]
-            detail = f"confirmation read failed: {type(exc).__name__}"
+            parts = [part for part in (confirm_error, feed_error) if part is not None]
+            detail = " and ".join(parts)
             if probe_error is not None:
                 detail = f"outbox probe failed: {probe_error} and {detail}"
-            if taken.get("state") == "idle" and still and probe_error is None:
+            confirm_busy = False
+            confirm_desc = ""
+            if confirm is not None:
+                confirm_busy = confirm.get("state") != "idle" or confirm.get("head") != evidence[
+                    "ledger.json"
+                ].get("head")
+                confirm_desc = (
+                    f"confirmation read busy ({confirm.get('state')} at head {confirm.get('head')})"
+                )
+            if confirm_busy:
+                detail = f"{confirm_desc} and {detail}"
+            if taken.get("state") == "idle" and still and probe_error is None and not confirm_busy:
                 notes.append(
                     f"evidence {detail}; keeping the idle, quiescent-outbox taken snapshot"
                 )
@@ -1712,6 +1740,8 @@ async def _verified_evidence(
                 last_note = note
             await asyncio.sleep(POLL_SECONDS)
             continue
+        assert confirm is not None  # the failure block above always continues or returns
+        assert fresh is not None
         confirm_failures = 0
         causes: list[str] = []
         taken = evidence["status.json"]
