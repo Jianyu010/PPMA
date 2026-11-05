@@ -909,8 +909,14 @@ def test_restore_rolls_back_when_a_member_write_fails(
     records = restored / "records"
     published = list(records.glob("*.json")) if records.is_dir() else []
     assert published == []  # the first member was rolled back
-    staged = list(records.glob(".*.tmp")) if records.is_dir() else []
-    assert staged == []  # staged temporaries are always cleaned up
+    # Staged temporaries keep the member-name prefix in records/ and the
+    # receipt prefix in the history root; none may survive a failed restore.
+    leftover_members = (
+        [f for f in records.iterdir() if f.name.startswith(".")] if records.is_dir() else []
+    )
+    assert leftover_members == []
+    leftover_root = [f for f in restored.iterdir() if f.name.startswith(".")]
+    assert leftover_root == []
     assert not (restored / ".archive-restore.json").exists()
     monkeypatch.undo()
     result = restore_history_archive(archive, restored)

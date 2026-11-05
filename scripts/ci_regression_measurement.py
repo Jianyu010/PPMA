@@ -929,6 +929,10 @@ def restore_history_archive(archive_dir: Path, history: Path) -> dict[str, Any]:
                         stream.write(member.read_bytes())
                         stream.flush()
                         os.fsync(stream.fileno())
+                    # The staging inode starts 0600; publish it with the same
+                    # explicit readable mode write_measurement and export use,
+                    # so another runner UID can read the restored evidence.
+                    os.chmod(staged, 0o644)
                     # link is atomic and refuses an existing destination, so
                     # no reader can ever observe a partially written member.
                     os.link(staged, destination)
