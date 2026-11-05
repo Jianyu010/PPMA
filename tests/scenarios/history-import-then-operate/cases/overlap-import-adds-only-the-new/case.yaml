@@ -46,10 +46,16 @@ predicates:
   # partial overlap must neither lose the old work nor swallow the new.
   - feed: {kind: answer, text: "~(?i)atlas", count: ">=1"}
   - feed: {kind: answer, text: "~(?i)zephyr", count: ">=1"}
-  # The distinguishing facts of each unique note: the outline and the rehearsal schedule
-  # with their days (case-insensitive; review F2 of the sibling case).
-  - feed: {kind: answer, text: "~(?i)outline|schedule", count: ">=1"}
-  - feed: {kind: answer, text: "~(?i)wednesday", count: ">=1"}
+  # The distinguishing facts of EACH unique note — one predicate per fact, so an answer
+  # that keeps one note's name while dropping its fact fails exactly that predicate
+  # (review F8): the Atlas reading outline (due Friday) and the Zephyr rehearsal schedule
+  # (due Wednesday). Day forms are abbreviation-tolerant, matching the sibling anchors'
+  # paraphrase grid (review F11): wednesday accepts "Wed", friday accepts "Fri" but not
+  # "friend" (the \b word boundary; the pattern is single-quoted so the backslash survives).
+  - feed: {kind: answer, text: "~(?i)outline", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)schedule", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)wed(?:nesday)?", count: ">=1"}
+  - feed: {kind: answer, text: '~(?i)fri(?:day)?\b', count: ">=1"}
   - ledger: {kind: decision, count: ">=2"}
 source_tests:
   - tests/api/test_imports.py

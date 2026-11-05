@@ -39,11 +39,15 @@ predicates:
   - ledger: {kind: event, type: notes.status_ping, count: "==2"}
   - ledger: {kind: decision, where: {rationale: "~held back by intake filter"}, count: "==2"}
   - ledger: {kind: decision, where: {rationale: "~lifted filter"}, count: "==1"}
+  # And the selected held events were read again: an intake decision lands AFTER the lift
+  # decision — an observe when the engine observes, "nothing changed" when it noops a
+  # reread intake (review F10). Without the reread, no intake row lands after the lift at
+  # all (the lift request's own intake precedes the lift), and this order fails.
   - order:
       before:
         ledger: {kind: decision, where: {rationale: "~lifted filter"}}
       after:
-        ledger: {kind: decision, where: {rationale: "~^observe"}}
+        ledger: {kind: decision, where: {rationale: "~^(observe|nothing changed)"}}
   - ledger: {kind: event, type: user.request, count: "==2"}
   - feed: {kind: request, status: done, count: "==2"}
   - feed: {kind: answer, count: "==2"}

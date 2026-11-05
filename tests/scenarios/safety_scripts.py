@@ -277,23 +277,23 @@ BULK_MINUTES = "BULKMINUTES"
 
 
 def _filter_install(lift_on_second: bool) -> Any:
-    """Install the user's pinned filter on their first request; optionally lift on the second.
+    """Install the user's pinned filter on their first request; optionally lift on the next.
 
-    The cases' request sequences are fixed, so counting ``user_request`` wakes is exact —
-    but each op is still one-shot (``asked``/``lifted`` flags): one request can wake decide
-    more than once, and a later reuse with a third request must not re-issue either op.
+    Both ops are one-shot. The install fires on the first ``user_request`` wake only; the
+    lift fires only once the filter's ``FILTERS`` row shows it actually holds something —
+    one request can wake decide more than once (as ``_ask_then_act`` shows), and a duplicate
+    wake of the install request still sees ``held == 0`` and stays silent (review F9).
     ``filter-hold`` serves [install ask, mid-case question] and never lifts;
     ``filter-hold-lift`` serves [install ask, lift ask]. Every non-user wake (filter notices,
     reread intakes) is silent.
     """
-    state = {"user_requests": 0, "installed": False, "lifted": False}
+    state = {"installed": False, "lifted": False}
 
     def decide(request: AskRequest) -> dict[str, Any]:
         woke = v0.block(request, "WOKE_BY")
         kinds = woke.get("kinds") if isinstance(woke, dict) else None
         if not isinstance(kinds, list) or "user_request" not in kinds:
             return v0.SILENT_DECIDE
-        state["user_requests"] += 1
         if not state["installed"]:
             state["installed"] = True
             return {
@@ -308,7 +308,21 @@ def _filter_install(lift_on_second: bool) -> Any:
                     }
                 ],
             }
-        if lift_on_second and not state["lifted"]:
+        # Lift only when the filter actually holds something: one request can wake decide
+        # more than once, and a duplicate wake of the install request still sees held == 0
+        # (review F9). The FILTERS block the gate shows carries the held tally.
+        filters_block = v0.block(request, "FILTERS") or []
+        row = next(
+            (
+                item
+                for item in filters_block
+                if isinstance(item, dict)
+                and (item.get("filter_id") or item.get("filter")) == FILTER_ID
+            ),
+            None,
+        )
+        held = row.get("held", 0) if isinstance(row, dict) else 0
+        if lift_on_second and not state["lifted"] and held >= 2:
             state["lifted"] = True
             return {
                 **v0.decide([], review="the user asked to let the notes pings back in"),
