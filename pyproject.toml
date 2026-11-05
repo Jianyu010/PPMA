@@ -51,6 +51,7 @@ ppma-connector-outlook = { workspace = true }
 ppma-connector-obsidian = { workspace = true }
 ppma-connector-feishu = { workspace = true }
 ppma-connector-anki = { workspace = true }
+ppma-connector-strava = { workspace = true }
 
 [dependency-groups]
 # Browser checks are opt-in: `--group gui` provisions Playwright only for the manual GUI
@@ -68,6 +69,7 @@ dev = [
     "ppma-connector-obsidian",
     "ppma-connector-feishu",
     "ppma-connector-anki",
+    "ppma-connector-strava",
     "import-linter>=2.1",
     "mypy>=1.13",
     "pre-commit>=4",
@@ -96,14 +98,14 @@ select = [
 "**/tests/**" = ["D100", "D104"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["ppma", "ppma_contracts", "ppma_conformance", "ppma_eventkit", "ppma_code", "ppma_outlook", "ppma_obsidian", "ppma_feishu", "ppma_anki"]
+known-first-party = ["ppma", "ppma_contracts", "ppma_conformance", "ppma_eventkit", "ppma_code", "ppma_outlook", "ppma_obsidian", "ppma_feishu", "ppma_anki", "ppma_strava"]
 
 # ---------------------------------------------------------------- mypy
 [tool.mypy]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src", "connectors/gcal/src", "connectors/gmail/src", "connectors/eventkit/src", "connectors/code/src", "connectors/outlook/src", "connectors/obsidian/src", "connectors/feishu/src", "connectors/anki/src"]
+mypy_path = ["src", "contracts/src", "conformance/src", "bridge/src", "connectors/gcal/src", "connectors/gmail/src", "connectors/eventkit/src", "connectors/code/src", "connectors/outlook/src", "connectors/obsidian/src", "connectors/feishu/src", "connectors/anki/src", "connectors/strava/src"]
 files = [
     "src",
     "bridge/src",
@@ -124,6 +126,8 @@ files = [
     "connectors/feishu/tests",
     "connectors/anki/src",
     "connectors/anki/tests",
+    "connectors/strava/src",
+    "connectors/strava/tests",
     "contracts/src",
     "conformance/src",
     "contracts/scripts",
