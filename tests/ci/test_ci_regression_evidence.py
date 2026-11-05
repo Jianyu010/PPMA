@@ -662,3 +662,31 @@ def test_restored_archive_lane_mismatch_is_refused(tmp_path: Path) -> None:
             workflow=weekly,
             restored_history=restored,
         )
+
+
+def test_restored_history_without_archive_receipt_is_refused(tmp_path: Path) -> None:
+    """F12: a copied records tree is not ARCHIVE_VERIFIED without the receipt
+    only restore_history_archive writes."""
+    gh = FakeActions(range(1, 7))
+    history = tmp_path / "lane-history"
+    history.mkdir()
+    record = extract(_run(9), SHA)[0]
+    records_dir = history / "records"
+    records_dir.mkdir()
+    (records_dir / f"{_identity(record)}.json").write_text(json.dumps(_envelope(record)))
+    (history / ".actions-workflow.json").write_text(
+        json.dumps({"workflow": ".github/workflows/nightly.yml"}), encoding="utf-8"
+    )
+    with (
+        patch.object(socket, "socket", side_effect=AssertionError("network forbidden")),
+        pytest.raises(MetricsError, match="no archive receipt"),
+    ):
+        authenticated_report(
+            gh,
+            gh.download,
+            candidate_run_id=6,
+            candidate_sha=SHA,
+            prior_run_ids=[1, 2],
+            case_id=CASE,
+            restored_history=history,
+        )

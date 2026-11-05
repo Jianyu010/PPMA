@@ -53,6 +53,8 @@ ARCHIVE_MANIFEST = "manifest.json"
 # carry the best-verified reference state and its audited provenance.
 ARCHIVE_SUBDIRS = ("records", "references", "bridges", "resets")
 ARCHIVE_MARKER = ".actions-workflow.json"
+RESTORE_RECEIPT = ".archive-restore.json"
+RESTORE_RECEIPT_MODE = "digest-verified archive restore (#2052)"
 LEDGER_STATES = ("PASS", "FAIL", "BLOCKED")
 USAGE_CLASSES = ("product", "judge", "ci")
 # A reference-establishing cohort must measure every one of these on every
@@ -212,6 +214,7 @@ def _ledger_row(
         # Stale evidence is blocked evidence: both stay visible, neither passes.
         "state": "BLOCKED" if verdict == "STALE" else verdict,
         "usage_class": _usage_class(attempt.get("usage_class", "product")),
+        "hard_failure": attempt.get("hard_failure") is True,
         "price_revision": price_revision,
         "measurement_source": measurement_source,
     }
@@ -236,22 +239,27 @@ def _ledger_totals(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """
     totals: dict[str, Any] = {}
     for usage_class in USAGE_CLASSES:
-        class_rows = [row for row in rows if row["usage_class"] == usage_class]
+        class_rows = [row for row in rows if row.get("usage_class", "product") == usage_class]
         block: dict[str, Any] = {"attempts": len(class_rows)}
         for name in LEDGER_COUNTER_FIELDS:
             block[name] = (
-                sum(cast(int, row[name]) for row in class_rows)
-                if all(row[name] is not None for row in class_rows)
+                sum(cast(int, row.get(name)) for row in class_rows)
+                if all(row.get(name) is not None for row in class_rows)
                 else None
             )
         for name in (LEDGER_COST_FIELD, "wall_seconds"):
             block[name] = (
-                math.fsum(cast(float, row[name]) for row in class_rows)
-                if all(row[name] is not None for row in class_rows)
+                math.fsum(cast(float, row.get(name)) for row in class_rows)
+                if all(row.get(name) is not None for row in class_rows)
                 else None
             )
         totals[usage_class] = block
     return totals
+
+
+def _ledger_hard_failure(ledger: Sequence[Mapping[str, Any]]) -> str:
+    """The hard-invariant verdict re-derived from the ledger's own rows."""
+    return "FAIL" if any(row.get("hard_failure") is True for row in ledger) else "PASS"
 
 
 def qualified_cohort(case_measurement: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -259,14 +267,16 @@ def qualified_cohort(case_measurement: Mapping[str, Any]) -> dict[str, Any] | No
 
     Qualification requires an active, PASS case and exactly the three planned
     first attempts (retry=0, repeats 1-3), every one PASS with every required
-    measurement present. A correctness-majority PASS with a missing, failed or
+    measurement present, and no hard-invariant failure anywhere in the
+    physical ledger. A correctness-majority PASS with a missing, failed or
     truncated measurement does not qualify, and neither does a probation,
     quarantined, retired or case-failed row: missing stays missing, never
     zero, and an unqualified cohort can never establish or improve a
-    reference.
+    reference. The hard-invariant verdict is recomputed from the ledger rows
+    themselves, never taken from the payload's own claim.
     """
     ledger = case_measurement.get("physical_attempts")
-    if not isinstance(ledger, list) or case_measurement.get("hard_invariants") != "PASS":
+    if not isinstance(ledger, list) or _ledger_hard_failure(ledger) != "PASS":
         return None
     if case_measurement.get("status") != "active":
         return None
@@ -333,6 +343,10 @@ def _case_measurement(
     attempts = case_row.get("attempts")
     if not isinstance(attempts, list):
         raise MetricsError("measurement case has no attempt evidence")
+    if not attempts:
+        # Unexecuted non-active cases are skipped by the caller before this
+        # point; an active case with no physical attempts is incomplete.
+        raise MetricsError("active measurement case has no physical attempt evidence")
     ledger = [
         _ledger_row(
             attempt,
@@ -348,15 +362,9 @@ def _case_measurement(
     if len(slots) != len(ledger):
         raise MetricsError("duplicate physical attempt identity in measurement ledger")
     sources = {row["measurement_source"] for row in ledger}
-    prices = {row["price_revision"] for row in ledger if row[LEDGER_COST_FIELD] is not None}
     if len(sources) != 1:
         raise MetricsError("mixed measurement sources in one case; refusing comparison")
-    if len(prices) > 1:
-        raise MetricsError("mismatched price revisions in one case; refusing comparison")
-    hard = "PASS"
-    for attempt in attempts:
-        if isinstance(attempt, Mapping) and attempt.get("hard_failure") is True:
-            hard = "FAIL"
+    hard = _ledger_hard_failure(ledger)
     totals = _ledger_totals(ledger)
     pins = {
         "case_hash": identity["case_hash"],
@@ -448,6 +456,13 @@ def join_task_measurements(
         for row in rows:
             if not isinstance(row, Mapping):
                 raise MetricsError("invalid case row in measurement evidence")
+            attempts = row.get("attempts")
+            if attempts == [] and row.get("status") != "active":
+                # The green envelope legitimately excludes an unexecuted
+                # non-active case; with no physical usage there is nothing to
+                # account and nothing that can qualify, so it never blocks
+                # the join of the cases that did execute.
+                continue
             full_id, measurement = _case_measurement(
                 row,
                 scenario_id=scenario_id,
@@ -513,8 +528,12 @@ def validate_measurement_payload(payload: Any) -> dict[str, Any]:
     """Re-validate a joined payload without trusting its producer.
 
     Used before staging a measurement next to published records and before an
-    archive restore trusts restored content: shape, pins, ledger accounting
-    and qualification are recomputed from the payload's own rows.
+    archive restore trusts restored content: shape, pins, ledger accounting,
+    hard invariants, case state and qualification are recomputed from the
+    payload's own rows. Lifecycle status is the payload's own claim, checked
+    for shape and consistency but only the trusted join can authenticate it
+    against the scenario report; the qualification gate ensures only
+    claimed-active, internally consistent cases yield metrics.
     """
     if not isinstance(payload, Mapping):
         raise MetricsError("measurement payload must be a JSON object")
@@ -560,6 +579,8 @@ def validate_measurement_payload(payload: Any) -> dict[str, Any]:
         if pins["case_hash"] in seen_hashes:
             raise MetricsError("measurement evidence reuses one case hash under several IDs")
         seen_hashes.add(cast(str, pins["case_hash"]))
+        if case_measurement.get("status") not in ("active", "probation", "quarantined", "retired"):
+            raise MetricsError("unknown case status in measurement payload")
         ledger = case_measurement.get("physical_attempts")
         if not isinstance(ledger, list) or not ledger:
             raise MetricsError("measurement case has no physical attempt ledger")
@@ -585,10 +606,26 @@ def validate_measurement_payload(payload: Any) -> dict[str, Any]:
                 raise MetricsError("mismatched price revision in measurement ledger")
             if row.get("usage_class", "product") not in USAGE_CLASSES:
                 raise MetricsError("invalid usage class in measurement ledger")
+            if type(row.get("hard_failure")) is not bool:
+                raise MetricsError("invalid hard-failure marker in measurement ledger")
             for name in LEDGER_COUNTER_FIELDS:
                 _ledger_counter(row.get(name), name)
             for name in (*LEDGER_LATENCY_FIELDS, LEDGER_COST_FIELD):
                 _ledger_number(row.get(name), name)
+        recomputed_hard = _ledger_hard_failure([row for row in ledger if isinstance(row, Mapping)])
+        if case_measurement.get("hard_invariants") != recomputed_hard:
+            raise MetricsError("measurement hard invariants disagree with the physical ledger")
+        product_states = [
+            row.get("state")
+            for row in ledger
+            if isinstance(row, Mapping) and row.get("usage_class", "product") == "product"
+        ]
+        all_product_passed = bool(product_states) and all(
+            state == "PASS" for state in product_states
+        )
+        declared_state = case_measurement.get("state")
+        if all_product_passed != (declared_state == "PASS"):
+            raise MetricsError("measurement case state disagrees with the physical ledger")
         recomputed = _ledger_totals([dict(row) for row in ledger if isinstance(row, Mapping)])
         totals = case_measurement.get("totals")
         if not isinstance(totals, Mapping) or dict(totals) != recomputed["product"]:
@@ -744,7 +781,10 @@ def _reject_unsafe_restore_destination(history: Path) -> None:
     Member files inside the subtrees are checked too: a linked record would
     otherwise only fail later, at first read.
     """
-    paths = [history, *(history / name for name in (*ARCHIVE_SUBDIRS, ARCHIVE_MARKER))]
+    paths = [
+        history,
+        *(history / name for name in (*ARCHIVE_SUBDIRS, ARCHIVE_MARKER, RESTORE_RECEIPT)),
+    ]
     if any(path.is_symlink() or path.is_junction() for path in paths):
         raise MetricsError("unsafe metric history restore path")
     for name in ARCHIVE_SUBDIRS:
@@ -763,7 +803,10 @@ def restore_history_archive(archive_dir: Path, history: Path) -> dict[str, Any]:
     destination may only contain byte-identical content from the same
     archive: mixing archives would mix provenance without a paired bridge.
     The destination scan and write run under the history lock, and symlinked
-    roots, subtrees or markers are refused before anything is followed.
+    roots, subtrees, markers and member files (broken links included) are
+    refused before anything is followed. A successful restore writes a
+    receipt naming the archive manifest digest; consumers only treat a
+    restore as ARCHIVE_VERIFIED when the receipt is present and well-formed.
     """
     manifest = _verify_manifest(archive_dir)
     expected = cast(Mapping[str, str], manifest["digests"])
@@ -818,9 +861,26 @@ def restore_history_archive(archive_dir: Path, history: Path) -> dict[str, Any]:
         # Fail closed after writing: any reader-level rejection rolls the
         # restore back so a partial history is never left consumable. The
         # unlocked reader is used deliberately: this thread already holds the
-        # history lock, and a nested shared flock would self-conflict.
+        # history lock, and a nested shared flock would self-conflict. The
+        # restore receipt is written in the same protected phase: consumers
+        # only trust a restore directory that carries it.
+        receipt = {
+            "format": 1,
+            "archive_manifest_sha256": hashlib.sha256(
+                (archive_dir / ARCHIVE_MANIFEST).read_bytes()
+            ).hexdigest(),
+            "restored_files": len(members),
+            "mode": RESTORE_RECEIPT_MODE,
+        }
+        receipt_path = history / RESTORE_RECEIPT
+        if receipt_path.is_symlink() or receipt_path.is_junction():
+            raise MetricsError("unsafe metric history restore receipt")
         try:
             _load_history_unlocked(history)
+            receipt_path.write_text(
+                json.dumps(receipt, indent=2, sort_keys=True, allow_nan=False) + "\n",
+                encoding="utf-8",
+            )
         except BaseException:
             for member in members:
                 destination = history / member.relative_to(archive_dir)

@@ -703,3 +703,70 @@ def test_restore_refuses_symlinked_destination_subtree(tmp_path: Path) -> None:
     (other / ".actions-workflow.json").symlink_to(tmp_path / "missing-target.json")
     with pytest.raises(MetricsError, match="unsafe metric history restore path"):
         restore_history_archive(archive, other)
+
+
+def test_unexecuted_non_active_case_is_skipped_not_blocking() -> None:
+    """F9: an unexecuted probation/quarantined/retired case has no physical
+    usage and cannot qualify; it must not block the cases that did execute."""
+    idle = _case_row("idle-case", HASH_TWO, [], status="probation")
+    executed = _green_case("respond-once", HASH_ONE)
+    payload = _join([("core-confidence", _report(idle, executed))])
+    assert list(payload["cases"]) == ["core-confidence/respond-once"]
+    validate_measurement_payload(payload)
+    # An active case with no physical attempts is incomplete: refused.
+    empty_active = _case_row("empty-active", HASH_TWO, [])
+    with pytest.raises(MetricsError, match="no physical attempt evidence"):
+        _join([("core-confidence", _report(empty_active))])
+
+
+def test_validate_rejects_forged_hard_invariants_and_case_state() -> None:
+    """F10: hard invariants and case state are recomputed from the ledger's
+    own rows, never taken from the payload's claims."""
+    payload = _join([("core-confidence", _report(_green_case()))])
+    key = "core-confidence/respond-once"
+    forged_hard = deepcopy(payload)
+    forged_hard["cases"][key]["physical_attempts"][0]["hard_failure"] = True
+    with pytest.raises(MetricsError, match="hard invariants disagree"):
+        validate_measurement_payload(forged_hard)
+    forged_state = deepcopy(payload)
+    forged_state["cases"][key]["physical_attempts"][1]["state"] = "FAIL"
+    forged_state["cases"][key]["qualified"] = False
+    forged_state["cases"][key]["metrics"] = {}
+    with pytest.raises(MetricsError, match="case state disagrees"):
+        validate_measurement_payload(forged_state)
+    # A retry carrying a hard failure vetoes qualification at join time.
+    retry_hard = _case_row(
+        "respond-once",
+        HASH_ONE,
+        [
+            _attempt(1),
+            _attempt(2),
+            _attempt(3),
+            {**_attempt(2, retry=1, usage_class="judge"), "hard_failure": True},
+        ],
+    )
+    payload = _join([("core-confidence", _report(retry_hard))])
+    case = payload["cases"]["core-confidence/respond-once"]
+    assert case["hard_invariants"] == "FAIL"
+    assert case["qualified"] is False
+
+
+def test_validate_handles_missing_ledger_keys_without_keyerror() -> None:
+    """F11: a hand-edited row missing a key is refused with a bounded
+    MetricsError, never a raw KeyError from the totals pass."""
+    payload = _join([("core-confidence", _report(_green_case()))])
+    key = "core-confidence/respond-once"
+    broken = deepcopy(payload)
+    row = broken["cases"][key]["physical_attempts"][0]
+    del row["cost_usd"]
+    # Declared totals still claim the forged sums: the totals reconciliation
+    # must raise MetricsError, not KeyError.
+    with pytest.raises(MetricsError, match="totals disagree"):
+        validate_measurement_payload(broken)
+    # With totals recomputed to the same unknown-aware semantics it validates.
+    row["cost_usd"] = None
+    totals = broken["cases"][key]["totals"]
+    totals["cost_usd"] = None
+    broken["cases"][key]["metrics"].pop("cost_usd", None)
+    broken["cases"][key]["qualified"] = True  # cost is not a required measurement
+    validate_measurement_payload(broken)

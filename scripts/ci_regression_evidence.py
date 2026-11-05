@@ -161,12 +161,31 @@ def discover_prior_run_ids(
 def _seed_restored_history(restored_history: Path, history: Path) -> int:
     """Copy a digest-verified archive restore into the fresh history (#2052).
 
-    The restore directory must have been produced by
-    ``restore_history_archive``: ``_load_history`` re-validates every stored
-    record (schema, digests, medians) before anything is copied. The lane
+    The restore directory must carry the restore receipt that
+    ``restore_history_archive`` writes: the receipt is what distinguishes a
+    digest-verified archive restore from any directory that merely passes the
+    record readers. ``_load_history`` re-validates every stored record
+    (schema, digests, medians) before anything is copied, and the lane
     binding travels with the archive so ``collect()`` still refuses to mix
     lanes. Returns the number of restored records.
     """
+    from scripts.ci_regression_measurement import (
+        RESTORE_RECEIPT,
+        RESTORE_RECEIPT_MODE,
+    )
+
+    receipt_path = restored_history / RESTORE_RECEIPT
+    if receipt_path.is_symlink() or not receipt_path.is_file():
+        raise MetricsError("restored metric history has no archive receipt")
+    receipt = _read_json(receipt_path)
+    manifest_digest = receipt.get("archive_manifest_sha256")
+    if (
+        receipt.get("format") != 1
+        or not isinstance(manifest_digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}\Z", manifest_digest)
+        or receipt.get("mode") != RESTORE_RECEIPT_MODE
+    ):
+        raise MetricsError("restored metric history has an invalid archive receipt")
     restored = _load_history(restored_history)
     marker = restored_history / ".actions-workflow.json"
     if marker.is_symlink():
