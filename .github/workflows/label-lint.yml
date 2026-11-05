@@ -44,22 +44,25 @@ jobs:
             if (count('size') > 1) problems.push('at most one `size/*` label');
             if (count('agent') > 1) problems.push('at most one `agent/*` label');
 
-            const findMine = cs => cs.find(c => c.body && c.body.startsWith(marker));
-            const comments = await github.paginate(github.rest.issues.listComments,
+            const listAll = () => github.paginate(github.rest.issues.listComments,
               {owner, repo, issue_number: number, per_page: 100});
-            const mine = findMine(comments);
-            // Retried createComment could commit twice if the first response died behind
-            // a 5xx; re-list before creating so the write stays idempotent.
+            const findMine = cs => cs.find(c => c.body && c.body.startsWith(marker));
+            const mine = findMine(await listAll());
             const write = async body => {
               let target = mine;
-              if (!target) target = findMine(await github.paginate(github.rest.issues.listComments,
-                {owner, repo, issue_number: number, per_page: 100}));
+              if (!target) target = findMine(await listAll());
               if (target) {
                 if (target.body !== body) {
                   await github.rest.issues.updateComment({owner, repo, comment_id: target.id, body});
                 }
               } else if (problems.length) {
                 await github.rest.issues.createComment({owner, repo, issue_number: number, body});
+                // octokit replays a create lost behind a 5xx inside the call itself, which
+                // can commit twice; collapse to a single marker comment.
+                const dupes = (await listAll()).filter(c => c.body && c.body.startsWith(marker));
+                for (const extra of dupes.slice(1)) {
+                  await github.rest.issues.deleteComment({owner, repo, comment_id: extra.id});
+                }
               }
             };
 
@@ -73,8 +76,11 @@ jobs:
                 '\n\n`status/triage` stays until this is fixed; do not work on the issue before then.');
             } else {
               if (names.includes('status/triage')) {
-                await github.rest.issues.removeLabel({owner, repo, issue_number: number,
-                  name: 'status/triage'});
+                // A retried delete can 404 after committing; that is the desired state.
+                try {
+                  await github.rest.issues.removeLabel({owner, repo, issue_number: number,
+                    name: 'status/triage'});
+                } catch (e) { if (e.status !== 404) throw e; }
               }
               await write(`${marker}\nLabels are complete; \`status/triage\` removed.`);
             }
@@ -97,8 +103,14 @@ jobs:
               core.info(`${name} already exists`);
             } catch (err) {
               if (err.status !== 404) throw err;
-              await github.rest.issues.createLabel({
-                owner, repo, name, color: '5319E7',
-                description: 'Maintainer reconfirmed relevance after reviewing current main and linked Issues'
-              });
+              try {
+                await github.rest.issues.createLabel({
+                  owner, repo, name, color: '5319E7',
+                  description: 'Maintainer reconfirmed relevance after reviewing current main and linked Issues'
+                });
+              } catch (e) {
+                // A retried create can 422 after committing; the label exists, which is the goal.
+                if (e.status !== 422) throw e;
+                core.info(`${name} created by a retried attempt`);
+              }
             }
