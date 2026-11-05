@@ -1,0 +1,65 @@
+id: fixed-short-answer
+title: The fixed short answer workload — three seeded facts, one measured answer
+# #2061 daily pack anchor (spec §17.3): the workload the short-task-performance-pack binds.
+# A note seeds three facts the question never states; exactly one answer must carry all three.
+# A "Request received" acknowledgement, a noop, or an answer missing any fact fails the text
+# predicates — a truncated or skipped answer can never earn a cheaper best (#2061 AC1), and
+# the #2052 join refuses quality-unqualified cohorts, so a fact-light majority PASS cannot
+# seed a reference. Cold profile: every attempt is a fresh server and data dir, so the
+# measured ask is the first time the pinned prompt content reaches the engine — cache
+# read/write tokens record the cold profile through the measurement join (nullable, never
+# zeroed). 2 minutes is the window ambiguous-request and sender-only prove nightly; the
+# server build sits outside budget.minutes (#2040), so the window bounds one intake plus one
+# converse turn (a slow turn settled in 34 s, run 40826365962). #2098: performance rows are
+# environment-sensitive — a runner-image drift marks the row NOT_COMPARABLE, never a silent
+# new stratum.
+tier: nightly
+status: active
+anchor: true  # #2095: the nightly's protected core never drops this case
+implementation: automated
+differs_by: state
+platforms: [linux]
+backends: [openai-compat]
+budget: {calls: 8, minutes: 2}
+# Pack declaration (spec §17.3): nightly row, three repeats, the performance metrics this
+# case feeds. The nightly reserves 4x (3 repeats + 1 soft-retry reserve); cache and latency
+# fields are recorded by the join without being required, so an unreported cache counter can
+# never fail the cohort.
+repeats: 3
+metrics: [model_calls, input_tokens, output_tokens, wall_seconds]
+env_sensitive: true
+setup:
+  profile: fresh
+  apps:
+    - id: notes
+      role: sender
+      events: [notes.page_saved]
+steps:
+  - event:
+      app: notes
+      type: notes.page_saved
+      payload:
+        text: >
+          The Meridian wind-tunnel lab review moved to Thursday at 15:00. Anaya Raman leads
+          the review. The wind-tunnel budget cap is 12000 for the semester.
+  - wait: settled
+  - request: "When is the Meridian wind-tunnel review, who leads it, and what is the budget cap?"
+  - wait: settled
+predicates:
+  # Exactly one substantive answer: none, or a second one, breaks this count.
+  - feed: {kind: answer, count: "==1"}
+  # The request was decided, not left working.
+  - feed: {kind: request, status: done, count: "==1"}
+  # All three seeded facts, absent from the question, reach the answer's text. The
+  # alternations tolerate live paraphrase ("Thurs", "12,000", "12k"); an answer naming the
+  # day but neither the lead nor the cap — a truncated answer — fails here.
+  - feed: {kind: answer, text: "~(?i)thurs(?:day)?", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)anaya", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)(12,?000|12k)", count: ">=1"}
+  # The seed itself is on the ledger with its provenance.
+  - ledger: {kind: event, type: notes.page_saved, count: "==1"}
+  - ledger: {kind: decision, count: ">=2"}
+source_tests:
+  - tests/scenarios/test_live_entrypoint.py
+  - tests/live/test_live.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

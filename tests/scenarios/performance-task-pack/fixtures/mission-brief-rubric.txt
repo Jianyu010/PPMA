@@ -1,0 +1,16 @@
+Pinned prose rubric — fictional "Meridian wind-tunnel lab" mission brief (#2061).
+
+The mission-review workload asks a real engine for a short brief; this rubric pins what a
+complete brief must carry, so a truncated or generic brief fails review instead of earning a
+quality best. The judge wiring that scores answers against this rubric is #1286; until it
+lands, the mission-review case pins the brief's required facts deterministically through the
+live entrypoint's predicates and keeps this rubric as the owner-visible quality contract.
+
+Required facts (all must appear):
+  1. The brief names the review lead (Anaya Raman) or the standing Thursday 15:00 slot.
+  2. The brief names the wind-tunnel budget cap (12000).
+  3. The brief names the April 18 test window or Berto Vann's vendor follow-up.
+
+Completeness: a brief missing any required fact, or a generic restatement of the request with
+no seeded fact, is incomplete. Floor: a complete brief is one feed answer that the Core's
+review marks reviewed (the case's missions predicates).

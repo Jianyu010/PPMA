@@ -182,6 +182,11 @@ entries:
   - paths: [tests/scenarios/core-surface-size/*]
     scenarios: [core-surface-size]
 
+  # The M6 benchmark pack's own directory moves its row: the pack case rides the nightly row,
+  # the cohorts and the sustained-load row are weekly (#2061).
+  - paths: [tests/scenarios/performance-task-pack/*]
+    scenarios: [performance-task-pack]
+
   # A change to the reservoir itself can affect every scenario; run them all.
   - paths: [tests/scenarios/*]
     scenarios:
@@ -212,6 +217,7 @@ entries:
       - missions-delegation
       - missions-dispatch-kinds
       - missions-lifecycle-control
+      - performance-task-pack
       - runtime-delivery-recovery
       - runtime-engine-outage
       - runtime-restart

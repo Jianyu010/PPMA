@@ -1,0 +1,9 @@
+Synthetic regression fixture — fictional "Meridian wind-tunnel lab" project history.
+Checked into the M6 benchmark pack (#2061); no personal or confidential information.
+
+2026-09-04 — Kickoff. Anaya Raman is the review lead. The standing slot is Thursday 15:00.
+2026-09-18 — Budget: the wind-tunnel budget cap is set at 12000 for the semester.
+2026-10-02 — Decision: the April test window opens April 18; Berto Vann owns the vendor
+  follow-up and reports at the weekly review.
+2026-10-16 — Risk: the April window slips a week if the vendor quote misses 5000; the review
+  would re-decide the window rather than let it drift.

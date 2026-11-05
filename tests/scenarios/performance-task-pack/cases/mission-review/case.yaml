@@ -1,0 +1,45 @@
+id: mission-review
+title: The mission-review workload — a real engine brief the Core reviews
+# #2061 benchmark cohort: the delegation half of the pack. A real engine writes the short
+# Meridian brief, the Core dispatches it as a mission and reviews the result. The pinned
+# prose rubric (fixtures/mission-brief-rubric.txt) is the owner-visible quality contract —
+# the judge wiring that scores the brief against it is #1286, so until it lands the case pins
+# the brief's required facts deterministically through the rubric's fact list and the
+# missions predicates prove dispatch, review and completion. What a complete brief may never
+# miss stays with the rubric; a truncated or generic brief is caught by the Core's review
+# refusing completion.
+tier: weekly
+status: probation
+implementation: in-suite
+differs_by: route
+platforms: [linux]
+backends: [openai-compat, claude-code]
+budget: {calls: 2, minutes: 6}
+# Three repeats like every benchmark cohort; the missions entrypoint replays its pytest
+# evidence per attempt.
+repeats: 3
+metrics: [model_calls, input_tokens, output_tokens, wall_seconds]
+env_sensitive: true
+setup:
+  profile: default
+  environment:
+    PPMA_MISSIONS: 'on'
+  core: deterministic Commander and review; real mission.run engine
+  pytest_entrypoint: tests/live/test_missions_delegation.py::test_real_engine_delegates_request_and_core_review_is_visible
+fixtures: [../../fixtures/mission-brief-rubric.txt]
+steps:
+  - request: >
+      Write a short brief for the fictional Meridian wind-tunnel lab review: the standing
+      slot, the budget cap, and the April test window with the vendor follow-up owner.
+  - wait: settled
+predicates:
+  # The Core dispatched the request to a mission, reviewed the engine's result, and the
+  # lifecycle completed — a truncated or unreviewed brief never reaches completed.
+  - missions: {path: commander_dispatched, value: true}
+  - missions: {path: core_reviewed, value: true}
+  - missions: {path: lifecycle, value: completed}
+  - missions: {path: real_mission_calls, value: 1}
+source_tests:
+  - tests/live/test_missions_delegation.py
+  - tests/api/test_missions_delegation.py
+entrypoint: tests/scenarios/missions_run.py::run

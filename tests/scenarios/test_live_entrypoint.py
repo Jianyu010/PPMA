@@ -1198,16 +1198,28 @@ def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
         "lift-rereads-held-events-live",
         "oversize-trim-preserves-held-work",
         "failed-trim-keeps-trigger",
+        # #2061: the M6 benchmark pack's live-entrypoint rows — the fixed short
+        # answer (cold and warm prompt-cache profiles), the confirmed action and
+        # the imported-history answer workloads.
+        "fixed-short-answer",
+        "fixed-short-answer-warm",
+        "confirmed-action",
+        "imported-history-answer",
     }
     scripted = {
         case_id for case_id in automated if _checked_in(case_id)[1].setup.get("script") is not None
     }
     assert len(scripted) == 23  # the safety anchors all run through a reviewed script
     assert scripted <= automated
+    # #2061: the daily performance pack must be active from birth — the pack validator
+    # (schema.validate_performance_pack) refuses probation pack cases, and a probation case
+    # would invalidate the whole pack and fail `check`. Every other live row case still
+    # lands probation and earns active through the normal evidence path.
+    pack_cases = {"fixed-short-answer", "fixed-short-answer-warm"}
     for case_id in automated - scripted:
         _, case = _checked_in(case_id)
         assert case.implementation == "automated"
-        assert case.status == "probation"
+        assert case.status == "probation" or case_id in pack_cases
         live._admit(case, "openai-compat")  # every one is executable as declared
     for case_id in scripted:
         _, case = _checked_in(case_id)

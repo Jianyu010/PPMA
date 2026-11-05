@@ -1,0 +1,67 @@
+id: sustained-request-load
+title: The sustained-load workload — enough samples for a tail percentile
+# #2061 weekly load row (spec §17.3): the benchmark entrypoint drives the pinned burst of
+# concurrent requests against the real product server and records the tail metrics the M4
+# measurement join does not carry (its metric vocabulary is closed at counters, latency and
+# cost): per-request latency for a true P95, throughput, queue delay, and a Linux /proc
+# sampler for RSS growth and idle CPU. 48 requests at concurrency 6 plus 24 resource samples
+# are declared in setup.load — three timings alone do not establish a tail percentile (AC4),
+# so the case refuses to run with fewer. Those tail metrics stay in the attempt's
+# load-report.json and are explicitly NO_BASELINE at the measurement-payload layer until the
+# mechanism extends (#2054's gate work); the four observed counters still feed the join.
+# Linux-only: the resource sampler reads /proc; the request-path metrics would port, the
+# resource row is honestly outside macOS/Windows until a sampler exists there.
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux]
+backends: [openai-compat]
+budget: {calls: 200, minutes: 20}
+# Three independent load samples on the Weekly row, like every benchmark cohort.
+repeats: 3
+metrics: [model_calls, input_tokens, output_tokens, wall_seconds]
+env_sensitive: true
+setup:
+  profile: fresh
+  apps:
+    - id: notes
+      role: sender
+      events: [notes.page_saved]
+  # The measured workload: the entrypoint issues `requests` copies of the pinned question at
+  # `concurrency` wide after the seed settles, sampling the server process `resource_samples`
+  # times across the burst. Declared here so a changed sample count changes the case hash.
+  load:
+    requests: 48
+    concurrency: 6
+    resource_samples: 24
+    question: "When is the Meridian wind-tunnel review, who leads it, and what is the budget cap?"
+steps:
+  - event:
+      app: notes
+      type: notes.page_saved
+      payload:
+        text: >
+          The Meridian wind-tunnel lab review moved to Thursday at 15:00. Anaya Raman leads
+          the review. The wind-tunnel budget cap is 12000 for the semester.
+  - wait: settled
+predicates:
+  # The load report exists with the declared sample count — a truncated run that lost
+  # requests can never present itself as a full burst.
+  - artifact: {pattern: '"samples": 48', files: "load-report.json", count: 1}
+  # A tail percentile was actually computed from the per-request latencies.
+  - artifact: {pattern: '"p95_seconds": [0-9]', files: "load-report.json", count: 1}
+  # Throughput and queue delay are recorded, not inferred.
+  - artifact: {pattern: '"throughput_rps": [0-9]', files: "load-report.json", count: 1}
+  - artifact: {pattern: '"queue_delay_seconds": [0-9.]+', files: "load-report.json", count: 1}
+  # The resource sampler produced the declared number of samples with the growth and idle
+  # rows present (signed growth is allowed to be negative).
+  - artifact: {pattern: '"resource_samples": 24', files: "load-report.json", count: 1}
+  - artifact: {pattern: '"rss_growth_bytes": -?[0-9]', files: "load-report.json", count: 1}
+  - artifact: {pattern: '"idle_cpu_fraction": [0-9.]+', files: "load-report.json", count: 1}
+  # The seed is on the ledger with its provenance.
+  - ledger: {kind: event, type: notes.page_saved, count: "==1"}
+source_tests:
+  - tests/scenarios/test_benchmark_entrypoint.py
+  - tests/api/test_system.py
+entrypoint: tests/scenarios/benchmark_entrypoint.py::run_case

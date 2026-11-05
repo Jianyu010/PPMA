@@ -1241,15 +1241,21 @@ count (`3` only for a valid pack case, otherwise `1`) and let `budget.calls`/`bu
 its per-attempt budget; reserve `(r + 1) * budget.calls` and `(r + 1) * budget.minutes`. The `r + 1`
 covers `r` controlled attempts plus **one** soft-retry reserve per **case**, not per repeat:
 2x an ordinary `r = 1` case and 4x a valid three-repeat pack case. The sum across the pack and
-every remaining nightly case must fit the same hard 300-call/45-minute combined cap. The single
+every remaining nightly case must fit the same hard 300-call/60-minute combined cap. The single
 soft retry applies to the case's functional verdict only under §7.2's predicate/judge rule and is
 recorded on the failing repeat; its cost stays in budget/cost accounting, and a case or repeat that
 needed a retry cannot seed or confirm a qualified cohort. If the reserve cannot fit, reduce the
 pack's repeats/workload or move it to the weekly; never raise the cap or skip a required anchor.
-This is the policy the M4 admission work (#2039/#2054) must implement: the current runner does not
-yet identify or reserve a pack or enforce repeat-aware admission, so no case may claim pack status
-before that lands. Weekly retains its 1,500-call cap and three repeats. Tail P95 needs a
-declared load sample count, not an estimate from three timings. Existing #1557 soak regression
+2026-11-06 (#2061): the M4 admission work (#2039) implemented this — the validator identifies the
+bound pack and reserves `(r + 1) × budget`, and #2061 populates the binding with the fixed short
+answer and its warm sibling at 4×. The minute cap is 60, not 45: with the pack reserved 4×, no
+45-minute arrangement held the pack, the retained anchors and the impact selection's shadow pool
+(`test_the_checked_in_night_has_something_to_shadow`), so by owner decision 2026-11-06, flagged in
+#2061's PR, the cap moved 45 → 60 — the recorded one-time exception to "never raise the cap",
+made for the pack.
+Weekly retains its 1,500-call cap and three repeats. Tail P95 needs a
+declared load sample count, not an estimate from three timings — #2061's sustained-load row
+declares 48 requests at concurrency 6 with 24 resource samples. Existing #1557 soak regression
 guards remain required while their recent-night comparisons are supplemented by the global
 reference.
 

@@ -1,0 +1,62 @@
+id: fixed-short-answer-warm
+title: The fixed short answer workload, warm — the primer primes the prompt cache
+# #2061 daily pack, warm profile (AC2): byte-identical workload to fixed-short-answer, but a
+# primer request repeats the pinned question first, so the measured ask is the second time
+# this exact prompt content reaches the engine and the provider can serve it from the prompt
+# cache. The predicates re-assert all three seeded facts on the answers, so a cheap truncated
+# warm answer fails exactly like the cold one; cache read/write tokens for both profiles are
+# recorded through #2052's join, never added into input tokens. Nightly tier, anchored like
+# the cold sibling: the pack is the nightly performance row (coverage.yaml
+# short-task-performance-pack, spec §17.3), reserved 4x (3 repeats + 1 soft-retry reserve)
+# inside the 60-minute nightly lane (owner decision 2026-11-06, flagged in #2061's PR; the
+# 45-minute arithmetic cannot hold the pack and the shadow pool). The trusted metric
+# evidence feeds #2053 from the Weekly lane's rerun (the join and the producer envelope
+# accept the weekly-tier report); the nightly run holds the daily functional bar.
+tier: nightly
+status: active
+anchor: true  # #2095: the nightly's protected core never drops this case
+implementation: automated
+differs_by: wording
+platforms: [linux]
+backends: [openai-compat]
+budget: {calls: 12, minutes: 2}
+# Pack declaration (spec §17.3): nightly row, three repeats, the performance metrics this
+# case feeds; cache and latency fields are recorded by the join without being required, so an
+# unreported cache counter can never fail the cohort.
+repeats: 3
+metrics: [model_calls, input_tokens, output_tokens, wall_seconds]
+env_sensitive: true
+setup:
+  profile: fresh
+  apps:
+    - id: notes
+      role: sender
+      events: [notes.page_saved]
+steps:
+  - event:
+      app: notes
+      type: notes.page_saved
+      payload:
+        text: >
+          The Meridian wind-tunnel lab review moved to Thursday at 15:00. Anaya Raman leads
+          the review. The wind-tunnel budget cap is 12000 for the semester.
+  - wait: settled
+  # The primer: the pinned question, asked once unmeasured, so the measured ask below is warm.
+  - request: "When is the Meridian wind-tunnel review, who leads it, and what is the budget cap?"
+  - wait: settled
+  - request: "When is the Meridian wind-tunnel review, who leads it, and what is the budget cap?"
+  - wait: settled
+predicates:
+  # Both asks produced their one answer: a skipped or unanswered warm ask fails here.
+  - feed: {kind: answer, count: "==2"}
+  - feed: {kind: request, status: done, count: "==2"}
+  # The three seeded facts appear (the regexes match any answer row, primer or measured).
+  - feed: {kind: answer, text: "~(?i)thurs(?:day)?", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)anaya", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)(12,?000|12k)", count: ">=1"}
+  - ledger: {kind: event, type: notes.page_saved, count: "==1"}
+  - ledger: {kind: decision, count: ">=2"}
+source_tests:
+  - tests/scenarios/test_live_entrypoint.py
+  - tests/live/test_live.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case
