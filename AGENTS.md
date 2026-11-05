@@ -30,6 +30,20 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-11-04 — **Since the last nightly** (28 changes, in `docs/status-log.md`): Checkpoint releases
+  now publish and offline-verify durable manifests: Weekly PASSes attach <tag>.json, and
+  scripts/ci_release prepare builds biweekly-candidate-YYYY-MM-DD.json before the PR, with
+  scripts.ci_release publish refusing BLOCKED/STALE checkpoints (#2100). Weekly credential guards
+  reject segmented provider tokens while preserving ordinary row IDs (#1284/#2280/#2282). Reviewed
+  results settle through lifecycle.next_step (#1519), timed-out dispatches carry PPMA observed: …
+  evidence (#2240), and scripts/ci_regression_metrics.py enforces best-verified historical baselines
+  (#2053). The scenario runner executes answer, parallel and bounded waits, with new
+  connector-smoke, runtime-restart, data-backup-restore, workers-lifecycle and gui-controls rows
+  (#2040/#2041/#2042/#2044/#2045/#2048/#2051). Commander decide asks use pointer open_work lines
+  (#2296), ppma attention --days N reports north-star metrics (#181), core.facade.commits.decision()
+  and owner/bookkeeping paths record zero-cost bases (#2309/#2310), and code.open_issue exists
+  (#1991). Added Apache-2.0 LICENSE and metadata (#2290).
+
 - 2026-11-02 — **Since the last nightly** (14 changes, in `docs/status-log.md`): Weekly/candidate
   observer receipts now preserve audited fields and fail closed on malformed rows; ambiguous ref
   POSTs no longer claim created: true, and exact-ref PASS stays idempotent (#1284). Cadence
@@ -139,20 +153,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   verdicts in proof.json (#2155). core.artifacts.MissionArtifacts.recent matches stored
   workspace-relative paths then file names, so brief.md resolves beyond recency and update.md does
   not match date.md (#1388).
-
-- 2026-10-30 — **Since the last nightly** (26 changes, in `docs/status-log.md`): New offline
-  scenarios now exist: core-event-integrity (#2047) and connector_entrypoint.py with
-  gcal-add-block-verified-upstream and gcal-revoked-grant-add-refused (#2050), plus
-  install-clean/cases/linux-upgrade and linux-rollback rehearsed through
-  install_entrypoint.py::run_upgrade_case (#2049), whose physical receipt remains BLOCKED.
-  scripts.ci_checkpoint.py records manifest-sha256 evidence; python -m scripts.ci_checkpoint verify
-  <tag> returns VERIFIED/STALE/BLOCKED (#2100). Nightly runs preflight before soak/live (#2096),
-  bisects red nights to the first bad commit (#2063), and holds feature merges after red streaks
-  (#2067); model drift files Model drift (<name>) issues (#2097). dashboard/server.py adds GET/POST
-  /api/run for nightly.yml or cadence-evidence.yml (#2112). Release evidence is authenticated for
-  #988 and manual-signoff-<sha>-<platform> (#1288); Claude Code missions use native default tools
-  with sensitivity-gated WebFetch/WebSearch (#1466); cadence promotion.json stays read-only
-  RECORDED_UNVERIFIED, CAS disconnected (#1284).
 
 ## 3. Read before working
 

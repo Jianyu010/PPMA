@@ -7438,6 +7438,19 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   docs/adr/0052-optional-local-model-task-routing.md. #1767’s Stage A audit now gives all 55 rows
   verdicts, with menu-v2 app arrays and ID12 expansion fixed. #1279 keeps one entry per mail
   assignment; #2027 adds workflow-health.yml; #1287’s stable prefetch names failing stages.
+- 2026-10-30 — **Since the last nightly** (26 changes, in `docs/status-log.md`): New offline
+  scenarios now exist: core-event-integrity (#2047) and connector_entrypoint.py with
+  gcal-add-block-verified-upstream and gcal-revoked-grant-add-refused (#2050), plus
+  install-clean/cases/linux-upgrade and linux-rollback rehearsed through
+  install_entrypoint.py::run_upgrade_case (#2049), whose physical receipt remains BLOCKED.
+  scripts.ci_checkpoint.py records manifest-sha256 evidence; python -m scripts.ci_checkpoint verify
+  <tag> returns VERIFIED/STALE/BLOCKED (#2100). Nightly runs preflight before soak/live (#2096),
+  bisects red nights to the first bad commit (#2063), and holds feature merges after red streaks
+  (#2067); model drift files Model drift (<name>) issues (#2097). dashboard/server.py adds GET/POST
+  /api/run for nightly.yml or cadence-evidence.yml (#2112). Release evidence is authenticated for
+  #988 and manual-signoff-<sha>-<platform> (#1288); Claude Code missions use native default tools
+  with sensitivity-gated WebFetch/WebSearch (#1466); cadence promotion.json stays read-only
+  RECORDED_UNVERIFIED, CAS disconnected (#1284).
 - 2026-10-31 — **The live moved-reminder Friday assertion is anchored before the second request and accepts both Friday readings (#2154)**: `test_a_moved_reminder_follows_the_commitment` formerly computed the expected date after inference and settle loops, which could cross local midnight. It now reads PPMA's timezone before the conversation, captures the speaking day immediately before the move request, and accepts today or next Friday only when that request is made on a Friday. The original Saturday reminder is not accepted as a move. The previous 2026-10-30 Weekly run (41021263989) failed on the old Friday assertion. This change has not yet been validated by a fresh physical `make live` run; remote PR CI and latest-HEAD OpenCode must re-evaluate it before normal Gate Queue merge.
 - 2026-10-31 — **What is now true (#2155)**: The read-only Weekly proof observer no longer fails red when it validly observes a FAIL/BLOCKED source lane: `ci_weekly_proof.main()` returns zero after publishing a valid FAIL/BLOCKED observation, so the verdict lives in `proof.json` rather than duplicating the source failure into a `Workflow failed outside a PR` issue. The verify step has no `continue-on-error`: unexpected verifier crashes and caught API, listing or ZIP-parse failures still fail the job, while the fallback replaces any untrusted receipt with BLOCKED for audit without masking the red verifier job. The private observer-error marker is removed before publishing the receipt; a valid negative source verdict remains a completed observation.
 - 2026-10-31 — **A mission artifact is found by its file name, not only its workspace path
@@ -8022,3 +8035,302 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   `120/300` calls and `44/45` minutes, so the next nightly live case has to come with a budget
   change rather than only a case.
 - 2026-11-02 — **Weekly fake fingerprint compatibility (#2098, #1284)**: The existing #2268 branch now handles proven Nightly candidate trees without `scripts/ci_env_fingerprint.py` or the pinned environment manifest by recording `digest=unverified` and `drift=true` instead of crashing the workflow; strict zero-network negative cases cover both missing-file directions. This is a proposed fix pending exact-HEAD CI, OpenCode and Gate Queue, not physical environment acceptance or release authorization.
+- 2026-11-02 — **Weekly/candidate observer artifacts reject embedded credential shapes and mixed non-422 ref refusals (#1284)**: the trusted Weekly fallback now fails closed on token-like substrings across platform row IDs, and the candidate fallback rejects any non-422 client refusal even when another POST was acknowledged. Strict zero-network tests cover embedded/provider token shapes and mixed HTTP responses; this is receipt validation only, not a production rollback pointer, Tuesday freeze, or release-gate change.
+- 2026-11-02 — **OpenCode F1/F2 follow-up on PR #2280**: narrowed Weekly artifact credential detection to plausible provider-token lengths, so `task_run`, `disk-io`, `linux-hf_compat` and 32-hex row IDs are not falsely rejected; extended coverage to GitLab deploy/runner/trigger and Slack user-token shapes. Added offline positive/negative regressions. Latest-HEAD CI and OpenCode re-review are required; no production tags, release authorization, or gates changed.
+- 2026-11-02 — **Owner-clearable code.open_issue command (#1991)**: The Git & GitHub connector (`code`) now declares and handles `code.open_issue` (`effect: external`, `threshold: 0.85`, irreversible), creating a GitHub issue with the linked account's token from `repo`, `title`, `body` and optional `labels`, and returning its `number` and work URI (`code://github/<owner>/<repo>/issues/<n>`) so the Commander and Missions can bind directly to self-filed work; invalid inputs and GitHub API refusals fail closed with bounded, typed error messages.
+- 2026-11-02 — **A reviewed execution settles through the one lifecycle authority (#1519)**: the
+  reviewed-result path had kept its own transition table — it chose `waiting` / `completed` /
+  `failed` and the `stopped` execution by hand, so a reviewed result that arrived after an owner
+  pause was committed was silently dropped: the task stayed `pausing` with a finished execution,
+  its lock held, and the staged result never applied. `settle_result` now asks
+  `lifecycle.next_step` for the pair: the completion step records the ended execution and settles
+  a committed pause, and a cycle that does not keep the task then accepts the reviewed deliverable
+  or failure, so `DELIVERABLE_ACCEPTED` and `EXECUTION_COMPLETED` stop being test-only rules. The
+  step also answers the effects: the lock goes because the execution ended (a watch that keeps the
+  task keeps it as a review cycle, not as a second owner of a resource), route retirement and
+  backlog return follow `retire_routes`, and a pair that already reads `waiting`/`stopped` — a
+  status line proved the end first — advances nothing. The revision the receipt reports follows
+  every change the settlement commits and not only a moved pair, because recording the checkpoint
+  or clearing the task's locks rewrites the task record a stale owner control or decision request
+  is fenced against; and the attempt record carries the condition the review settles the execution
+  in, so the task, its binding and the attempt cannot read `failed`/`failed`/`stopped` and make
+  consistency hold the task the settlement just settled. A pair the completion step refuses is
+  not advanced — the owner's pause stands and a terminal lifecycle stays terminal — but the
+  review still proves the execution is over, so `execution`, the binding and the attempt record
+  that proof together, the way a status line records the same end: recording the attempt alone
+  would read as a binding/attempt disagreement, and leaving it live beside a dispatch the review
+  already made final is the `dispatch_final_attempt_live` hold. The owner's `lifecycle`,
+  checkpoint and lock stay theirs and the revision does not move, so the resume that follows a
+  pause still commits at the revision its control was planned against. A pause of a task whose
+  execution already reads ended — `stopped` or `failed` — is itself a verified end: the step
+  releases the dead execution's lock, keeping the recorded condition, instead of leaving the
+  resource held by a task that is not running, and that state is not a dead end — a paused task
+  whose execution is proven over may be resumed or started again, while a pause that never
+  proved its stop stays refused. The condition a review records is the one it proves — a
+  cancelled run is the stop the Host reconciles it by, a failure is a failure — and it never
+  overwrites an end the record already proved, on the accepted path as much as on the refused
+  one: the completion step still decides the lifecycle, but its own condition — `stopped` for a
+  completion, `failed` for an accepted failure — is never written over the evidence. A reviewed
+  attempt the task no longer binds names its own end for the same reason — its record's proof,
+  else its review's — instead of the pair of whichever execution the task runs now. Because a
+  reviewed failure now settles the task's execution as
+  `failed`, the workspace sweeps read every ended condition as a finished execution whose
+  workspace can go, instead of requiring `stopped`. The parity table drives the settlement
+  entry point over the same committed state as the owner and protocol entries.
+- 2026-11-03 — **OpenCode F3 must-fix on PR #2280**: fixed the Weekly artifact row-ID fallback's `sk-`/`sk_` credential matcher to cover segmented `sk-proj-`, `sk_live_`, `sk-ant-` and `sk-svcacct-` forms, including tokens embedded after a platform separator. Added strict offline negative fixtures and a long ordinary row-ID positive fixture; latest-HEAD remote CI, substantive OpenCode re-review and Gate Queue remain mandatory. This does not modify production tags, policy or release gates.
+- 2026-11-03 — **Weekly receipt credential guard covers concatenated segmented provider keys (#1284)**: The fail-closed observer now rejects `sk-proj-`, `sk_live_`, `sk-ant-`, `sk-svcacct-`, and related provider-shaped strings even when directly appended to an alphanumeric row prefix, while preserving ordinary short row IDs. Strict offline subprocess regressions exercise the workflow fallback; no release authorization, production ref or gate changed. Full exact-HEAD CI and OpenCode verification are still required.
+- 2026-11-03 — **Apache-2.0 license and repository rulesets (#2290)**: Added the root `LICENSE`
+  file (Apache License 2.0, Copyright 2026 Jianyu Long) and `Apache-2.0` package metadata across
+  workspace packages, and verified the `protect_main` and `protected_tags` repository rulesets.
+- 2026-11-03 — **Best-verified historical baselines prevent cumulative drift (#2053)**:
+  `scripts/ci_regression_metrics.py` now enforces non-drifting best-verified historical acceptance
+  baselines: latest-five medians stay diagnostic trends, reference bootstraps from 5+1 green cohorts
+  with conservative pair reduction (`max` for lower-is-better, `min` for accuracy), improvements
+  require independent confirmation, and accepted fluctuations never relax the bar. Strata bridges
+  carry inherited performance envelopes across model/environment changes, regressing bridges or
+  resets require explicit owner approval with quantified bounds, and zero/signed RSS metrics enforce
+  calibrated limits; performance remains report-only pending physical evidence (#2052, #2061).
+- 2026-11-03 — **A frozen biweekly candidate now carries the same durable checkpoint manifest as a
+  Weekly checkpoint, and the stable tag is refused without it (#2100)**: Actions artifacts live
+  30 days, so a candidate's matrix receipts, manual sign-offs and the Nightly behind them cannot
+  re-verify a rollback point months later. `scripts/ci_release prepare` now publishes
+  `biweekly-candidate-YYYY-MM-DD.json` before it opens the release PR, built from sources the tag
+  and the Actions API already authenticate: the canonical freeze annotation (cutoff and the seven
+  pinned inputs), the release evidence the gate just accepted (its single `artifact_sha256` and
+  the owner's signed backend/model), and the `environment_digest` of the proving Nightly's
+  `preflight-<run>-<attempt>` artifact, checked against the digest GitHub reported for it. The
+  tree comes from `GET /git/trees/<sha>` (#518), so the lane still runs no git. `prepare` opens no
+  release PR when the manifest cannot be built and names the reason on the owed issue;
+  `scripts.ci_release publish` re-verifies the published manifest offline against the tag's own
+  tree before it tags, so a `BLOCKED` (missing, expired, unauthenticated) or `STALE` checkpoint
+  refuses the release. `scripts.ci_release_evidence` now hands back the trusted run identity of
+  every accepted artifact (`provenance_sink`), and `scripts/ci_checkpoint_manifest.publish_receipt`
+  is the shared attach-and-record path for both tiers. The release fetch step grew to seventeen
+  modules (the closure test walks it) and its timeout to 20 minutes, and the nightly tag job's
+  fetch to fifteen modules and 18 minutes, because both entry points now import the publisher
+  and the verifier. Nothing was tagged, no candidate was frozen and no release was authorized by
+  this change.
+- 2026-11-03 — **Weekly checkpoints publish a durable, offline-verifiable manifest (#2100)**: The
+  checkpoint observer now turns a fully authenticated Weekly PASS into the manifest
+  `scripts/ci_checkpoint.py` verifies offline — the version, the case-tree, lock and fixture
+  digests, the backend/model/judge and runner-environment pins, the three authenticated artifact
+  digests and the run provenance. It builds the manifest from the checkpoint tag's own tree, read
+  through the GitHub REST API (`/git/trees`, #518) rather than by a clone, so nothing is checked
+  out or executed, refuses to publish a manifest that does not verify, attaches `<tag>.json` to
+  the GitHub Release for the tag with
+  `make_latest: false`, and records `manifest-sha256` once on #1370, repinning that comment if a
+  rerun replaces the asset. The weekly receipt now pins the model the lane resolved (an unset
+  `vars.SOAK_MODEL` becomes the default model, so the receipt cannot record an empty one). The
+  decision receipt gained `version`, `backend`, `model`, `judge`, `artifact_sha256` and
+  `source_completed_at`, and the `cadence-evidence.yml` weekly receipt now carries the resolved
+  candidate version and model. This release asset is the only publication: the release path still
+  ignores the verifier and no manifest exists until the next Weekly PASS runs this code.
+
+- 2026-11-03 — **Checkpoint tree digests come from the API, and the fixture pin now covers
+  fixtures (#2100)**: Two defects in that publisher. The publish step fetched the checkpoint tag
+  into a scratch repository, but the ppma-gate runners cannot reach github.com for git (#518), so
+  the step could not have worked where it runs; `scripts.ci_checkpoint.api_tree` now reads the same
+  tree through `GET /git/trees/<sha>?recursive=1` (refusing a truncated listing), and the workflow
+  runs no git at all. Separately, `tests/scenarios/**/fixtures` was handed to `git ls-tree`, which
+  expands no wildcard and printed nothing — the fixtures pin was `sha256("")` on every manifest.
+  `tree_digest` now lists the whole tree and applies the checkpoint's own pathspecs (a plain path,
+  or `<head>/**/<tail>` with `**` covering zero or more components; anything else is refused), and
+  both tree readers share that selection. Tests compare the API reader with a real clone for the
+  case tree, the lock and the fixtures; no manifest has been published yet, so no digest moved.
+- 2026-11-03 — **A decide ask repeats each open work record once (#2296)**: every entry line on
+  `SURFACE_EXTERNAL` used to carry the full `answer` of every open record whose `about` named
+  it, and a dispatch can be about hundreds of entries, so one 9,608-char answer rode the ask 402
+  times — 839 item lines and 3.73 MB of a 4.35 MB block on the owner's install — until the ask
+  crossed the model's 1,048,568-token limit and every decide failed, permanently, because a
+  failed decide never settles the answered work it saw. The per-entry open work is now a pointer
+  (kind, id, title, status, since), and `OPEN_WORK`, which already carries each record once with
+  its answer and `about` ids, is the only place the answer appears: the division the exit check's
+  slice already makes (#1187 F1). The decide slice is measured on those pointer lines too, so a
+  long answer can no longer make a small surface look over `DECIDE_SLICE_TOKENS` and slice it for
+  nothing. Every other ask (the gate, the stages, a lookup) keeps the answer-bearing line, and so
+  does the stable layout: its rebase rule and the labels its departed lines keep are built on it.
+  Because that line is the bigger one, the stable block is measured on its own text and falls back
+  to the pointer rendering past `DECIDE_SLICE_TOKENS` (and is then not stamped for the departed
+  lines it no longer carries), and the menu reading's details digests are taken of the pointer
+  line it renders rather than the answer-bearing one it never sends, and a slice taken without a
+  handed-in size measures the pointer lines it carries instead of the answer-bearing whole.
+- 2026-11-03 — **Commander decide surfaces no longer duplicate open-work answers (#2296)**: each entry's `open_work` is now a pointer, while `OPEN_WORK` and the exit check's surface and `ENTRY` retain full answers, preventing `about` fan-out from pushing decide asks past the model's context limit.
+- 2026-11-03 — **Regression producer refuses missing attempt evidence (#1287)**: A
+  probation, quarantined or retired case without an explicit `attempts: []` can no longer
+  disappear from the metric baseline as presumed zero physical spend. Three offline negative
+  cases cover the missing field. This does not establish a trusted all-attempt ledger, a real
+  `run.json` or cross-runner archival proof; performance remains advisory.
+- 2026-11-03 — **A timed-out dispatch hands the Core what the attempt observed (#2240)**: option 2
+  of the three the owner named. When the worker's own wall-clock or deadline ends a dispatch, the
+  `TIMED_OUT` proposal now carries the attempt's retained observations — engine, last phase and
+  the tool call, result and failure counts — as one `PPMA observed: …` line in `evidence`, the
+  structured field the reviewed result and the `ppma.mission_reported` payload already carry,
+  instead of only a content-free `log` line. A harness that reports its own timeout in-band gets
+  the same evidence beside whatever it returned, and both paths stage no artifact and offer no
+  proposed change from a run that never finished, while a harness's own report, evidence and log
+  stay as diagnosis the way `budget_exceeded` keeps them. The raised path has no report at all,
+  and the Core still refuses every non-`COMPLETED` outcome, so unfinished or unverified work
+  never reads as a completed result. An engine that reported no observation adds nothing rather
+  than a borrowed zero. The engine's streamed artifacts and a partial report written before
+  cancellation are option 3, which this change does not implement.
+- 2026-11-03 — **The mission lifecycle authority no longer carries rules nothing drives
+  (#1519)**: status reports are evidence about an execution, never a transition (§13.2), so the
+  protocol path records what it observed and never asks `lifecycle.next_step` for a running or
+  waiting move; the timeout path records `unknown` the same way. That left
+  `LifecycleAction.RUNNING`, `WAITING` and `STOP_UNCONFIRMED` — and the L02/L04 rules behind them
+  — with no production caller, so they are removed rather than kept as a second, unexercised way
+  to move a pair. The `accept_new_input`/`retain_pending` step flags went with them: no caller
+  read them, and the only effects a caller commits are `release_locks`, `retire_routes`, the
+  moved pair and its revision. The remaining actions are exactly those the owner operations,
+  restart recovery, the protocol path and the reviewed settlement invoke. The matrix table and
+  its replay sweep shrink from eleven actions (616 cells) to eight (448), and the L02/L04 guards
+  stay tested where they now live, in the status/control handling cases; no production behavior,
+  audit record or Core commit boundary changed.
+- 2026-11-03 — **Weekly checkpoint row-token hardening covers unknown labels (#1284)**: OpenCode F1 follow-up in existing PR #2282 adds strict zero-network negative fixtures for embedded `sk-live`/`sk-test` after unlisted prefixes and short boundary-anchored tokens, while preserving valid `disk-test`/`disk-live`/`task-live` row IDs. The observer remains fail-closed for credential-shaped rows; no release tags, promotion policy or production gate were changed. Exact-HEAD remote CI, review and Gate Queue still required.
+
+- 2026-11-03 — **OpenCode F2 follow-up on #2282**: Tighten the embedded `sk-live`/`sk-test` receipt filter to exempt only word-boundary `disk`/`task` names, not arbitrary labels ending in `di`/`ta`. Restore the 10-character suspicious-token threshold for unknown labels and add no-socket regressions for `datask`, `medisk`, and short unknown-prefix tokens, while retaining valid `disk`/`task` receipts. No production ref, release decision or gate change; exact-HEAD CI and review are pending.
+- 2026-11-03 — **Weekly checkpoint observer preserves normal disk-test/live row IDs (#1284)**: Follow-up to merged PR #2280 OpenCode F5; ambiguous embedded `sk-test`/`sk-live` matches now require a boundary or known executor/row prefix and a plausible credential length. Strong `sk-proj`/`sk-ant`/service credential segments remain rejected even when embedded. Strict offline positive and negative fixtures guard both paths. No production ref/tag, candidate selection, release authorization or gate changed; exact-HEAD CI and review still required.
+- 2026-11-03 — **Weekly checkpoint receipt fallback preserves underscore-joined disk/task rows (#1284, OpenCode #2282 F3)**: The credential screen now exempts `disk`/`task` when their `di`/`ta` label starts at the beginning or after `-`/`_`, without allowing unrelated `medisk`/`datask` credential-shaped rows. Strict zero-network subprocess regressions cover underscore-joined valid rows. This is receipt validation only; no checkpoint, candidate, release, or performance gate is authorized by this change.
+- 2026-11-04 — **connector-smoke nightly rows exist (#2045)**: the new `connector-smoke`
+  scenario gives every Linux-capable shipped connector one required-row nightly sense or
+  effect smoke through its real connector code and its checked-in stub upstream — gcal,
+  gmail, anki, obsidian and feishu sense rows with cursor dedup across two syncs; outlook
+  and code effect rows asserting the executed outcome against the actual upstream write; a
+  gmail revoked-grant row observing token revocation through the real SDK/PPMA boundary with
+  zero effects; and an honest macOS-only EventKit manual checklist (owner decision 6:
+  EventKit stays an optional Mac row, never on the headless-Linux required row). Every
+  `upstream.json` receipt is labelled `SYNTHETIC`, never external-provider E2E. Link/unlink
+  stays with the tier-1 `make conformance-linking` gate and the `linking-native-app`
+  scenario, cited as in-suite evidence. `tests/scenarios/connector_smoke_entrypoint.py`
+  generalizes the #2050 in-process pattern; each smoke runs in 2–35 s on the fake row.
+  Nightly fake admission: `NIGHTLY_FAKE_MINUTE_BUDGET` 45 -> 120 (the coordinated target the
+  parallel M6 sessions agreed in the shared notes; this PR's 8 rows reserve 48 of the 75
+  added minutes; flagged for owner review in the PR). Real receipts: pending the nightly lane.
+- 2026-11-04 — **Every decision records its cost, even when nothing was asked (#2310)**: the
+  D9 report-only window for the twelve hard invariants closed on 2026-11-03, turning a latent
+  provenance gap hard and red on main: `flow:owner` label decisions (app clearances), a
+  refusal-only converse decision and some import-basis ingest decisions committed a basis
+  without a `cost` item, so the scenario runner's `provenance_complete` check failed every
+  live-entrypoint receipt (`test_the_runner_judges_the_entrypoint_receipt`, blocking all tier
+  1). The Core's `decision()` factory (`core/facade/commits.py`) now appends an explicit
+  zero-cost ref to any basis that lacks one, so no commit path can land a decision whose
+  basis hides what it cost; paths that already record `Cost.refs()` are unchanged. A pinned
+  counterexample (`test_a_decision_always_records_its_cost_even_when_nothing_was_asked`) and
+  the corrected `invariants.py` docstring keep the guarantee honest.
+- 2026-11-04 — **`ask_discipline` reads settling, and re-asks cap on any trigger (#2310)**: With
+  the D9 report-only week closed and `provenance_complete` hard, the zero-cost provenance gap on
+  owner-route and bookkeeping decisions is fixed by #2311's per-site `Cost().basis()` records;
+  this entry records the remaining half. `ask_discipline` now treats a `ui.ask` as repeated only
+  when the earlier ask was settled — its result names one of the offered options, per
+  `commander/asked._picked_option` — so a free-text answer (the only answer a no-options
+  question takes) leaves the question open and the product's bounded re-ask grid
+  (`tests/api/test_system_asks.py`) is governed by the in-row chain cap, not flagged as a
+  repeat. A same-question re-ask also extends that question's chain when its decision did not
+  wake on the previous ask's outcome, so unsettled re-asks are capped on timer and event
+  triggers too. All 19 #2042 safety anchors' written evidence is D9-clean.
+- 2026-11-04 — **The grounded-answer, imported-memory and correction nightly anchors exist as
+  scenario content (#2041)**: `core-request-answered` and `core-corrections` join the reservoir
+  (weekly floor: the nightly live minute reserve is 44 of its 45 minutes with retry included, so
+  promotion to the nightly tiers awaits the M4 budget change, §13 D5), and
+  `history-import-then-operate` gains `import-fact-required` while its `synthetic-note` anchor
+  strengthens from "a decision happened" to "exactly one answer, decided, naming the imported
+  facts the question never states". Each request anchor pins one substantive answer in the turn's
+  own language — the English and Chinese rows require the seeded day, time and room verbatim —
+  and each correction anchor requires the user's newer word in the next answer after a
+  restatement and after the old record re-reports itself; the rule-18 user.correction flow is
+  authored as documented content awaiting the correction-application step (#2040). The
+  refusal side is proved offline: tests/scenarios/test_live_entrypoint.py evaluates the checked-in
+  predicates against acknowledgement-only, wrong-fact, source-less, wrong-language and
+  stale-correction answers and against a double or missing answer, each paired with the grounded
+  control that must pass, and `request-answered-seam` runs the deterministic fake row where the
+  "ok" acknowledgement is the deliberate counterexample substrate. All new cases stay probation
+  pending their first trusted live receipts; no nightly budget, invariant or pytest-grid
+  ownership changed.
+- 2026-11-04 — **The weekly GUI lane now walks the persisted configure→Test→reload engine journey in EN/ZH (#2046)**: `gui-controls` gained `save-test-reload-request-answer`, which configures the API backend against the run's own loopback stub gateway, Saves, Tests (the product's `GET {base_url}/models` probe shape), reloads, and verifies the saved selection both in the GUI and in the settings document; it then submits one request, observes its substantive scripted reply, answers one seeded question and dismisses the other, asserting `==1` on the request and the executed/dismissed outcome statuses. The engine-settings surface is a scenario-owned gateway double (`tests/scenarios/gui_gateway.py`) in front of the same real `ppma serve --profile fake` child — the fake row does not mount the Settings port and the sanitized environment has no keychain; the double refuses credentials and only tests loopback URLs, and the ledger/feed/saved-state routes remain the child's own. The driver grew `reload` steps, `expect_value`/`expect_focus` actions, `{gateway}` value tokens, console-error recording (strict for this case only), full ledger count comparisons, outcome-status filters, feed predicates and an `engines` saved-state route; the engine status pill now carries `role="status"`. `gui_evidence` requires the journey case in the D7 evidence. All cases stay probation and the lane stays advisory; the live-model anchor remains a separately marked piece, not part of the fake browser proof.
+- 2026-11-04 — **The north-star numbers are reportable at every milestone from PPMA's own
+  records (#181)**: `ppma attention --days N` reads the running server's owner-only
+  `GET /_local/metrics/attention` and prints each UTC day's explicit inputs, the autonomous share
+  of executed actions, questions asked and unwanted (dismissed or expired unanswered), and the
+  outcome-proxy Brier score, with the issue's targets (at most 3 inputs and 1 unwanted
+  interruption a day) counted over whole days only. The 2026-11-04 report over 14 days: 184
+  explicit inputs, 8 of 13 whole days over target; autonomy 6 of 24 executed actions (25%);
+  4 questions, none unwanted; outcome-proxy Brier 0.219 over 25 samples. Every figure is a proxy
+  from durable records, never a user rating, and the inputs include this machine's setup and
+  mission traffic.
+- 2026-11-04 — **Owner-route and bookkeeping decisions record a zero cost (#2309)**: the D9
+  report-only window closed on 2026-11-03, making `provenance_complete` hard and main red
+  (`make check` failed
+  `tests/scenarios/test_live_entrypoint.py::test_the_runner_judges_the_entrypoint_receipt`).
+  Flow clearances, the proactivity/zone/interruption pins, filter lifts, write-scope grants
+  and import bookkeeping decisions now carry `Cost().basis()` (`calls=0 in=0 out=0`) next to
+  their owner/import basis, so every moved decision names what it spent — nothing, when no
+  model ran.
+- 2026-11-04 — **Restart, zero-network replay and backup-continuation anchors land on the nightly row (#2044)**: Two new scenarios hold the nightly data-safety proofs on the fake row (D7): `runtime-restart` (a graceful stop/start keeps accepted events, the feed thread and pending work with pinned per-task engine counts — no extra startup inference or duplicate effect; a clean SIGKILL after the accept still lands the event exactly once; a cassette records one two-app take and replays the same domain flow with every live-engine constructor trapped) and `data-backup-restore` (an online backup restores into an empty directory and the service continues; corrupt/newer-schema/non-empty-target/empty-root restores are refused without damage and another root's copy still restores; monetary obligations survive a restart and a restore, with an exhausted budget refusing further reservations at the ledger — the reserve-before-egress ordering stays with the M4 money mechanisms, unit-covered). New reviewed entrypoints `replay_entrypoint.py` and `backup_entrypoint.py` (with `backup`/`restore`/`money` step kinds) carry the cases; `runtime_entrypoint` now also admits `feed` predicates. The nightly fake-row minute budget is 120 since #2045 raised it (was 45), so all six cases are nightly-tier and fit (26 of the remaining 28 doubled minutes). No PASS, rollout or nightly-row observation is implied by the landing itself.
+- 2026-11-04 — **Runner steps close the declarative-to-executable gap (#2040)**: the scenario
+  runner now executes the previously schema-only shapes. `answer: {match, option | dismiss}`
+  closes one specific pending feed question through the real `POST /_local/feed/{id}/answer` or
+  `/dismiss` route (polling bounded by the remaining budget), and `parallel: [<step>, …]`
+  posts its `event`/`request`/`answer` sub-steps at once, both on the generic live entrypoint's
+  live and fake rows; the live entrypoint also runs the bounded waits (`wait: {seconds: n}` and
+  `wait: {until: <ledger|feed predicate>, seconds?: n}` against the ledger and feed routes) and
+  evaluates `order` predicates over ledger cursor order. `shapes.py` closes the `answer` and
+  `parallel` step shapes, so a case that no runner can execute fails `check` instead of passing
+  schema validation alone; entrypoints that cannot execute an admitted shape (the runtime row's
+  `answer`/`parallel`, a live-row `wait until` on `status`, an `order` side that is not a ledger
+  predicate) still decline it BLOCKED with zero spend before any build. `missions_run.run`
+  writes the entrypoint's `missions.json`, `junit.xml` and `pytest.log` into the runner-given
+  attempt directory, so every attempt exports the evidence its assertions used; restart
+  (term/kill), engine (set/dead_url/restore) and status predicates execute on the runtime row
+  (#2048), `artifact`/`upstream` on the connector row (#2050), and `local` on the GUI row
+  (#1293), each refusing everything else before spending.
+- 2026-11-04 — Status — 2026-11-04 — runtime outage, delivery, concurrency and engine-switch recovery (#2048)
+
+  - 2026-11-04 — **Weekly runtime-recovery rows extended (#2048)**: `runtime_entrypoint.py` grew
+    the machinery the acceptance criteria still missed — task-scoped and retry_after-carrying
+    transient faults, a permanent malformed-answer fault, a second scripted backend (another
+    API kind, so the slot's `remembered` map holds both), `outcome` and `burst` steps, per-case
+    Stage-A money ceilings, record/replay restarts, engine-view and queue-delay status
+    evidence, and bounded (`op: <=|>=`) status predicates. Eleven new weekly fake-row cases
+    across `runtime-engine-outage` (timeout retries, malformed-answer permanence),
+    `runtime-delivery-recovery` (crash mid-review, outcome reconciliation across restarts —
+    executed, duplicate, rejected, concurrency burst with recorded queue delay, kept money
+    liabilities from unmeasured dispatch attempts, fail-closed replay) and the new
+    `backends-switching` scenario (settings/key/trust memory across a mid-run switch, answers
+    kept across two switches), plus one offline same-answer row in `backends-same-answer`.
+    Live rows and trusted-main physical receipts for these edges remain with the cadence
+    lanes; `tests/scenarios/coverage.yaml` does not exist yet — the cases register as required
+    weekly rows when it lands.
+- 2026-11-04 — **Safety anchors for asking, flow, holding and command/outcome boundaries (#2042)**:
+  Four new weekly fake-row scenarios — `core-asking-discipline`, `core-flow-policy`,
+  `core-holding` and `commands-and-outcomes` — anchor the command/confirmation boundary
+  deterministically at zero calls (D7): answered, dismissed and silent questions are asked
+  exactly once, an unsettling answer re-asks at most MAX_ASKS_IN_ROW times, denied/limited/full
+  clearances are checked on the real command arguments (limited removes the value argument),
+  content claiming a clearance grants nothing, user-held work receives no command while reads
+  and notices still flow, send and publication proposals ask the owner concretely and a
+  confirmed/dismissed/cancelled confirmation sends at most once, and executed/rejected/failed
+  outcomes are claimed only for what actually happened with calibrated confidence and decision
+  provenance on every command. The live entrypoint gained the owner `flow` step, pinned
+  manifest declarations (event sensitivity, tool effect/requires_confirmation/carries) and
+  `setup.script`, a reviewed library of scripted fake agents (`tests/scenarios/safety_scripts.py`)
+  lifted from the pytest grids; scripts run on the fake row only. Rehearsal tests run every case
+  offline. The capability-manifest registration (coverage.yaml, #2039) is a follow-up once that
+  file exists on main; the wired delivery/promotion confirmation routes (#2211) stay with the
+  pytest grid.
+- 2026-11-04 — **worker and mission-to-PR continuation scenario rows exist (#2051)**:
+  the new `workers-lifecycle` scenario (weekly, fake) gives Worker routing three assembled
+  rows — same work rebinds to its reviewed Worker checkpoint with the transcript preserved
+  (`reviewed-checkpoint-continuation`), a different work identity routes to a fresh Worker and
+  leaves the checkpoint untouched (`different-work-routes-fresh`), and blocked, failed,
+  cross-space, held or forged `requires_commits` prerequisites stay RECORDED with no wake while
+  an all-satisfied request becomes READY and earns its (`dependency-gates-refuse-authorization`).
+  `missions-lifecycle-control` gains three weekly rows: a Feed-confirmed publication delivers
+  exactly once with the previewed patch, names the one withheld draft, activates it exactly once
+  through `/_local/deliveries/{id}/promote`, and survives restart rediscovery without a second
+  PR (`publication-draft-exactly-once`); a ready-for-review/CI repair binds the recorded PR at
+  its current head, refuses foreign heads/repos/branches/remotes/URLs before any push, and
+  repeats idempotently (`ci-repair-binds-current-head`); and watch control refuses stale owner,
+  epoch and revision authority and retired owners before planning anything
+  (`watch-authority-fencing`). The nightly fake budget is untouched (all six rows are weekly,
+  zero-model); the real-engine delegation/review rows stay the live-labelled coverage of the
+  deterministic-Commander-plus-real-engine acceptance line.
