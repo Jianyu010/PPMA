@@ -207,22 +207,28 @@ async def test_a_failed_confirmation_keeps_the_taken_snapshot() -> None:
 
 @pytest.mark.anyio
 async def test_a_busy_confirmation_forbids_keeping_the_snapshot() -> None:
-    """A confirm that read busy wins over a failed feed read: no keep (#2330 F13)."""
-    calls = {"feed": 0}
+    """An IDLE taken snapshot with a BUSY confirmation must not be kept (#2330 F13/F15)."""
+    calls = {"status": 0, "feed": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if path == "/_local/status":
+            calls["status"] += 1
+            if calls["status"] == 1:
+                # The taken snapshot's status read: idle, same head as the ledger, so
+                # the keep can only be forbidden by the busy CONFIRMATION read below.
+                return httpx.Response(200, json={"state": "idle", "head": 5})
+            return httpx.Response(
+                200, json={"state": "waiting", "waiting_for": [{"kind": "event"}], "head": 5}
+            )
         if path == "/_local/feed":
             calls["feed"] += 1
-            # Each round reads the feed twice: once inside `_evidence` (must succeed) and
-            # once as the confirmation read (fails, driving the F13 path).
+            # Each round reads the feed twice: once inside `_evidence` (succeeds) and
+            # once as the confirmation read (fails, so the confirmation status that did
+            # read is what must forbid the keep).
             if calls["feed"] % 2 == 0:
                 return httpx.Response(503)
             return httpx.Response(200, json=[])
-        if path == "/_local/status":
-            return httpx.Response(
-                200, json={"state": "waiting", "waiting_for": [{"kind": "event"}], "head": 6}
-            )
         if path.startswith("/_local/ledger"):
             return httpx.Response(200, json={"entries": [], "head": 5})
         if path == "/v0/spaces/me/flow":

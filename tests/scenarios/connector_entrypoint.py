@@ -1698,11 +1698,11 @@ async def _verified_evidence(
         if confirm_error is not None or feed_error is not None:
             # A confirmation read failed; what needs no HTTP is still checked (#2330
             # F9): an idle taken status and an empty outbox make the snapshot verifiable
-            # enough to keep without discarding a passing attempt (F1/F7). A confirm that
-            # DID read counts too (F13): a non-idle or moved confirmation proves the
-            # snapshot was taken mid-wake even when the other read then failed, so it
-            # forbids the keep. Otherwise retry briefly, then keep the taken snapshot
-            # with the failure named.
+            # enough to keep without discarding a passing attempt (F1/F7). A read that
+            # DID succeed counts too (F13/F14): a non-idle or moved confirmation, or a
+            # feed with new items, proves the snapshot was taken mid-wake even when the
+            # other read then failed, so it forbids the keep. Otherwise retry briefly,
+            # then keep the taken snapshot with the failure named.
             confirm_failures += 1
             taken = evidence["status.json"]
             parts = [part for part in (confirm_error, feed_error) if part is not None]
@@ -1720,7 +1720,18 @@ async def _verified_evidence(
                 )
             if confirm_busy:
                 detail = f"{confirm_desc} and {detail}"
-            if taken.get("state") == "idle" and still and probe_error is None and not confirm_busy:
+            feed_changed = fresh is not None and [item.get("id") for item in fresh] != [
+                item.get("id") for item in evidence["feed.json"]
+            ]
+            if feed_changed:
+                detail = f"confirmation feed changed and {detail}"
+            if (
+                taken.get("state") == "idle"
+                and still
+                and probe_error is None
+                and not confirm_busy
+                and not feed_changed
+            ):
                 notes.append(
                     f"evidence {detail}; keeping the idle, quiescent-outbox taken snapshot"
                 )
