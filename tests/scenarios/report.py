@@ -269,6 +269,14 @@ def render_scenario(
                         "output_tokens": _metric(attempt.output_tokens),
                         "wall_seconds": _metric(attempt.wall_seconds),
                         "cost_usd": _metric(attempt.cost_usd),
+                        # Nullable provider/parent measurements; absent stays
+                        # absent rather than becoming zero (#2052). Cache
+                        # subsets stay separate: never add them to input.
+                        "cache_read_tokens": _metric(attempt.cache_read_tokens),
+                        "cache_write_tokens": _metric(attempt.cache_write_tokens),
+                        "queue_seconds": _metric(attempt.queue_seconds),
+                        "first_answer_seconds": _metric(attempt.first_answer_seconds),
+                        "complete_seconds": _metric(attempt.complete_seconds),
                     },
                     "judge": _judge_audit(attempt.judge, pin, source),
                 }

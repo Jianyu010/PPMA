@@ -1638,7 +1638,8 @@ def test_child_cannot_forge_wall_seconds_in_receipt(
 ) -> None:
     """The child cannot claim a faster duration or alter the receipt schema."""
     case = _executable_case()
-    ticks = iter((0, 250_000_000))
+    # Ticks: attempt queued, spawn started, child spawned (queue end), wait end.
+    ticks = iter((0, 50_000_000, 50_000_000, 300_000_000))
     monkeypatch.setattr(runner, "monotonic_ns", lambda: next(ticks))
     monkeypatch.setattr(
         socket, "socket", lambda *args, **kwargs: pytest.fail("no network in PR CI")
@@ -1680,6 +1681,8 @@ def test_child_cannot_forge_wall_seconds_in_receipt(
         platform="linux",
     )
     assert result["wall_seconds"] == 0.25
+    assert result["queue_seconds"] == 0.05
+    assert result["queue_measurement_source"] == "parent_monotonic_ns"
     assert result["state"] == "BLOCKED"
     assert "calls_used" not in result
 
@@ -1689,7 +1692,8 @@ def test_timeout_cleanup_does_not_inflate_child_wall_seconds(
 ) -> None:
     """Time after the initial timeout, including cleanup, is not latency."""
     case = _executable_case()
-    ticks = iter((0, 60_000_000_000))
+    # Ticks: attempt queued, spawn started, child spawned (queue end), wait end.
+    ticks = iter((0, 100_000_000, 100_000_000, 60_100_000_000))
     monkeypatch.setattr(runner, "monotonic_ns", lambda: next(ticks))
     monkeypatch.setattr(
         socket, "socket", lambda *args, **kwargs: pytest.fail("no network in PR CI")
@@ -1727,6 +1731,7 @@ def test_timeout_cleanup_does_not_inflate_child_wall_seconds(
     assert result["state"] == "FAIL"
     assert result["reason"] == "entrypoint timeout"
     assert result["wall_seconds"] == 60.0
+    assert result["queue_seconds"] == 0.1
     assert hung.waits == 2
 
 
@@ -1752,6 +1757,8 @@ def test_spawn_failure_does_not_invent_child_wall_time(
     assert result["state"] == "BLOCKED"
     assert result["reason"] == "entrypoint process unavailable"
     assert "wall_seconds" not in result
+    # No child ever spawned: queue latency is unobserved, never zero-filled.
+    assert "queue_seconds" not in result
 
 
 def test_attempt_os_error_keeps_unknown_cost_without_fictitious_wall_time(

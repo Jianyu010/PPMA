@@ -28,6 +28,21 @@ def _cache_count(live: dict[str, Any], side: str) -> int | None:
     return _counter(live, f"cache_{side}_tokens")
 
 
+def _latency_seconds(live: dict[str, Any], key: str) -> float | None:
+    """One provider-reported task latency, or ``None`` when unobserved (#2052).
+
+    Queue time is parent-measured by the runner; first-answer and complete
+    latency can only come from the provider side. An absent or malformed value
+    stays an explicit unknown — never zero, which would read as instant.
+    """
+    value = live.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or not 0 <= value <= 86_400:
+        return None
+    return float(value)
+
+
 def _known_cost(classes: Any) -> float | None:
     if not isinstance(classes, dict) or not classes:
         return None
@@ -89,4 +104,6 @@ def observed_inference_usage(artifact_dir: Path) -> dict[str, Any] | None:
         "cache_read_tokens": _cache_count(live, "read"),
         "cache_write_tokens": _cache_count(live, "write"),
         "cost_usd": _known_cost(inference.get("classes")),
+        "first_answer_seconds": _latency_seconds(live, "first_token_seconds"),
+        "complete_seconds": _latency_seconds(live, "complete_seconds"),
     }

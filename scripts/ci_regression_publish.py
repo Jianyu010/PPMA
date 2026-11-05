@@ -17,6 +17,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from scripts.ci_regression_measurement import validate_measurement_payload
 from scripts.ci_regression_metrics import (
     HASH_RE,
     MetricsError,
@@ -37,8 +38,14 @@ def stage_records(
     expected_sha: str,
     actions_run_id: int,
     attempt: int,
+    measurement_file: Path | None = None,
 ) -> dict[str, Any]:
-    """Prepare only strict three-repeat green records, refusing partial uploads."""
+    """Prepare only strict three-repeat green records, refusing partial uploads.
+
+    An optional #2052 measurement ledger travels in the same artifact so the
+    next runner can account retries and failures the green envelope refuses;
+    it is re-validated here and staged create-only alongside the records.
+    """
     if (
         type(actions_run_id) is not int
         or actions_run_id <= 0
@@ -47,6 +54,12 @@ def stage_records(
     ):
         raise MetricsError("invalid trusted Actions run identity")
     expected_run_id = f"actions-{actions_run_id}-{attempt}"
+    measurement: dict[str, Any] | None = None
+    if measurement_file is not None:
+        candidate = _read_json(measurement_file)
+        if candidate.get("run_id") != expected_run_id or candidate.get("sha") != expected_sha:
+            raise MetricsError("measurement ledger does not match this Actions run/attempt")
+        measurement = validate_measurement_payload(candidate)
     run = _read_json(run_file)
     if run.get("run_id") != expected_run_id:
         raise MetricsError("run.json does not match trusted Actions run/attempt")
@@ -76,11 +89,12 @@ def stage_records(
             if status != "active":
                 # extract() excludes non-active cases from the baseline. A
                 # physical attempt there still consumes tokens and money. An
-                # absent attempts field cannot prove zero physical spend, so
-                # do not publish a green subset without #2052's full ledger.
+                # absent attempts field cannot prove zero physical spend: the
+                # records stay strict and #2052's measurement ledger accounts
+                # the spend instead of this green subset.
                 if not isinstance(attempts, list) or attempts:
                     raise MetricsError(
-                        "non-active physical attempts require authenticated all-attempt usage"
+                        "non-active physical attempts stay out of the published records"
                     )
             elif isinstance(attempts, list) and any(
                 not isinstance(row, dict)
@@ -89,8 +103,9 @@ def stage_records(
             ):
                 # The three statistical repeats are not the complete physical
                 # cost if any row is a retry. The producer already refuses
-                # these; protect direct publisher callers as well.
-                raise MetricsError("physical retry requires authenticated retry-inclusive usage")
+                # these; protect direct publisher callers as well. The retry's
+                # usage is accounted in #2052's measurement ledger, not here.
+                raise MetricsError("physical retry stays out of the published records")
         if not any(case.get("status") == "active" for case in cases):
             raise MetricsError("green scenario has no active case metrics")
     records = extract(run, expected_sha)
@@ -134,6 +149,13 @@ def stage_records(
         incomplete = target / ".publish-incomplete"
         incomplete.touch(exist_ok=False)
         os.rename(record_dir, target / "records")
+        if measurement is not None:
+            serialized = json.dumps(measurement, indent=2, sort_keys=True, allow_nan=False) + "\n"
+            staged_measurement = temporary / "measurement.json"
+            staged_measurement.write_text(serialized, encoding="utf-8")
+            os.chmod(staged_measurement, 0o644)
+            os.link(staged_measurement, target / "measurement.json")
+            staged_measurement.unlink()
         temporary.rmdir()
         incomplete.unlink()
     except BaseException as exc:
@@ -166,6 +188,7 @@ def stage_records(
         "actions_run_id": actions_run_id,
         "attempt": attempt,
         "record_count": len(records),
+        "measurement_staged": measurement is not None,
         "mode": "advisory",
     }
 
@@ -178,6 +201,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expected-sha", required=True)
     parser.add_argument("--actions-run-id", type=int, required=True)
     parser.add_argument("--attempt", type=int, required=True)
+    parser.add_argument(
+        "--measurement",
+        type=Path,
+        help="optional #2052 measurement ledger to stage alongside the records",
+    )
     args = parser.parse_args(argv)
     try:
         result = stage_records(
@@ -186,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
             expected_sha=args.expected_sha,
             actions_run_id=args.actions_run_id,
             attempt=args.attempt,
+            measurement_file=args.measurement,
         )
     except (MetricsError, TypeError, KeyError, ValueError, OSError, AttributeError) as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)

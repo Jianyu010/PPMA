@@ -126,7 +126,12 @@ class EvidencePin:
 
 @dataclass(frozen=True)
 class Attempt:
-    """One execution; retries use the same repeat number and retry=1."""
+    """One execution; retries use the same repeat number and retry=1.
+
+    Cache and provider-latency measurements are nullable: an unobserved value
+    stays ``None`` (an explicit unknown), never zero (#2052). Cache subsets
+    are accounted separately and must never be added to input-token totals.
+    """
 
     repeat: int
     pin: EvidencePin
@@ -145,6 +150,11 @@ class Attempt:
     seed: int | None = None
     failure_kind: str | None = None
     judge: JudgeEvidence | None = None
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
+    queue_seconds: float | None = None
+    first_answer_seconds: float | None = None
+    complete_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -213,6 +223,16 @@ def _bounded_metric(value: object) -> bool:
     return False
 
 
+def _nullable_counter(value: object) -> bool:
+    """An unobserved provider counter is ``None``, never a guessed zero."""
+    return value is None or (type(value) is int and 0 <= value <= MAX_METRIC)
+
+
+def _nullable_metric(value: object) -> bool:
+    """An unobserved latency measurement is ``None``, never a guessed zero."""
+    return value is None or _bounded_metric(value)
+
+
 def _valid_metrics(attempt: Attempt) -> bool:
     if not isinstance(attempt.transcript_digest, str) or not isinstance(
         attempt.response_metadata, Mapping
@@ -249,6 +269,18 @@ def _valid_metrics(attempt: Attempt) -> bool:
         and attempt.calls_budget > 0
         and all(_bounded_metric(value) for value in values)
         and attempt.cost_budget_usd > 0
+        and all(
+            _nullable_counter(value)
+            for value in (attempt.cache_read_tokens, attempt.cache_write_tokens)
+        )
+        and all(
+            _nullable_metric(value)
+            for value in (
+                attempt.queue_seconds,
+                attempt.first_answer_seconds,
+                attempt.complete_seconds,
+            )
+        )
     )
 
 
@@ -404,12 +436,25 @@ def _medians(attempts: Sequence[Attempt]) -> dict[str, float]:
     samples = [attempt for attempt in attempts if attempt.retry == 0]
     if not samples:
         return {}
-    return {
+    medians = {
         "wall_seconds": float(median(a.wall_seconds for a in samples)),
         "input_tokens": float(median(a.input_tokens for a in samples)),
         "output_tokens": float(median(a.output_tokens for a in samples)),
         "cost_usd": float(median(a.cost_usd for a in samples)),
     }
+    # Nullable measurements enter the medians only when every planned repeat
+    # observed them; a partial series stays an explicit unknown (#2052).
+    for name in (
+        "cache_read_tokens",
+        "cache_write_tokens",
+        "queue_seconds",
+        "first_answer_seconds",
+        "complete_seconds",
+    ):
+        series = [getattr(attempt, name) for attempt in samples]
+        if series and all(value is not None for value in series):
+            medians[name] = float(median(float(value) for value in series))
+    return medians
 
 
 def vote_case(

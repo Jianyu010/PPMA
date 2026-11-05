@@ -501,3 +501,70 @@ references per standard §4.1 and ADR-0021 Amendment 20:
 10. **Cadence consumer integration**: `export_confirmed_reference` exports the confirmed reference
     dictionary for consumption by `assess_complete_cadence` (#2054). All operations fail closed
     on missing, incomplete, or unconfirmed historical evidence.
+
+## Trusted per-task measurement join and durable history (2026-11-05, #2052)
+
+`scripts/ci_regression_measurement.py` is the measurement mechanism #1287's
+release evidence and the M6 benchmark pack (#2061) consume. It joins trusted
+per-scenario reports (`render_scenario` output) into the per-task measurement
+payload `scripts/ci_regression_promotion.py` verifies, and it retains the
+authenticated history beyond 30-day Actions artifacts. Everything is
+fail-closed and offline-testable; no model, network or GitHub write.
+
+**Identity authentication before publishing.** `join_task_measurements`
+authenticates every dimension from caller-pinned, already-authenticated
+inputs — run/attempt identity, candidate SHA, per-case fixture hash, backend,
+model, environment fingerprint, measurement-source revision and price-table
+revision — and requires a complete judge/rubric pin. A stale report SHA, a
+case pin disagreeing with the run identity, a reused case hash, a partial
+judge pin, a secret-shaped identifier or a malformed attempt counter is
+BLOCKED, never projected.
+
+**Task-level measurements with explicit unknowns.** The runner now measures
+`queue_seconds` parent-side (`parent_monotonic_ns`, unobserved when no child
+spawns), and `observed_usage` surfaces provider-reported
+`first_answer_seconds`/`complete_seconds` when present. `vote.Attempt` and
+the rendered report carry nullable cache and latency fields; medians exist
+only when every planned repeat observed the value. Cache subsets are
+accounted separately and are never added into input-token totals — there is
+deliberately no `total_tokens` field.
+
+**All physical attempts cost usage.** The per-case ledger keeps every
+attempt — planned repeats, retries, failures and repair attempts — with
+per-attempt counters, price and source pins, and exact totals (integer sums;
+USD settled with `fsum`). Judge/CI usage (`usage_class: judge|ci`) is totaled
+separately and never enters product cost or cohort medians; report-sourced
+attempts are product executions. The green `run.json` envelope stays strict
+(retries and non-active attempts remain unpublished), and the producer's
+`--measurement-out` writes the ledger even when the envelope refuses, so a
+retry's cost is visible instead of silently dropped. `ci_regression_publish`
+stages a validated `measurement.json` next to the records on request.
+
+**Quality-qualified cohorts only.** `qualified_cohort` requires exactly the
+three planned first attempts (retry=0, repeats 1-3), every one PASS with
+every required measurement present. A correctness-majority PASS with a
+missing, failed or truncated measurement does not qualify: the case publishes
+no metrics (never zeros) and `eligible_cohorts` omits it, so it can never
+establish or improve a #2053 reference. `eligible_cohorts` is the seam the
+benchmark pack feeds to `resolve_best_verified_reference`.
+
+**Durable authenticated archive.** `export-archive` seals records,
+references, bridges, resets and the lane binding into a portable directory
+with a manifest of SHA-256 digests, under the history lock. `restore-archive`
+re-verifies every byte against the manifest and re-validates content through
+the history readers before trusting it; tampered, partial, symlinked or
+conflicting copies are BLOCKED, duplicate import of the same archive is
+idempotent, and a destination holding different evidence is never merged
+with. Restored evidence is labeled `ARCHIVE_VERIFIED`, never `AUTHENTICATED`:
+`ci_regression_evidence --restored-history` seeds its fresh temporary history
+from a digest-verified restore so retention-expired cohorts can complete a
+baseline view, while the lane binding still refuses to mix trusted lanes.
+
+Negatives covered offline in `tests/ci/test_ci_regression_measurement.py`:
+forged/stale identities, reused case hashes, partial judge pins, malformed
+counters, cost without a pinned price, mixed price/source rows, tampered
+totals, forged qualification flags, duplicate attempt identities, cache
+double-counting, overhead leaking into product cost, archive tampering,
+partial archives, conflicting destinations and cross-runner round-trips.
+This is the mechanism only: comprehensive real cohort campaigns remain M6
+(#2061), the consumer stays report-only, and no per-task gate is enabled.

@@ -22,6 +22,10 @@ from scripts.ci_regression_evidence import (
     authenticated_report,
     main,
 )
+from scripts.ci_regression_measurement import (
+    export_history_archive,
+    restore_history_archive,
+)
 from scripts.ci_regression_metrics import MetricsError, _envelope, _identity, extract
 
 SHA = "a" * 40
@@ -580,3 +584,81 @@ def test_cli_redirected_stdout_fails_with_exit_two_before_interpreter_shutdown(
     assert "Authenticated Actions provenance" in md.read_text()
     if failure_mode == "buffered_flush":
         assert stdout.getvalue().endswith("\n")
+
+
+def _expired_run(number: int) -> dict[str, Any]:
+    """A synthetic run whose September timestamps predate every fresh source."""
+    run = _run(number)
+    run["run_id"] = f"actions-{number}-1"
+    run["started_at"] = f"2026-09-{number:02}T10:00:00Z"
+    run["finished_at"] = f"2026-09-{number:02}T11:00:00Z"
+    return run
+
+
+def _lane_archive(tmp_path: Path, numbers: range) -> Path:
+    """A durable archive of an authenticated-lane history, as a second runner sees it."""
+    from scripts.ci_regression_metrics import ingest
+
+    history = tmp_path / "lane-history"
+    for number in numbers:
+        run_file = tmp_path / f"expired-{number}.json"
+        run_file.write_text(json.dumps(_expired_run(number)))
+        ingest(history, run_file, SHA)
+    (history / ".actions-workflow.json").write_text(
+        json.dumps({"workflow": ".github/workflows/nightly.yml"}), encoding="utf-8"
+    )
+    archive = tmp_path / "durable-archive"
+    export_history_archive(history, archive)
+    restored = tmp_path / "restored-history"
+    restore_history_archive(archive, restored)
+    return restored
+
+
+def test_restored_archive_seeds_expired_history_never_as_authenticated(tmp_path: Path) -> None:
+    """#2052: retention-expired cohorts re-enter only as ARCHIVE_VERIFIED."""
+    gh = FakeActions(range(1, 7))
+    restored = _lane_archive(tmp_path, range(7, 12))
+    with patch.object(socket, "socket", side_effect=AssertionError("network forbidden")):
+        without = _compare(gh, [1, 2])
+        report = authenticated_report(
+            gh,
+            gh.download,
+            candidate_run_id=6,
+            candidate_sha=SHA,
+            prior_run_ids=[1, 2],
+            case_id=CASE,
+            restored_history=restored,
+        )
+    assert without["state"] == "NO_BASELINE"
+    assert without["baseline_count"] == 2
+    # The restored archive turns a two-source scan into a full five-run view.
+    assert report["state"] == "ADVISORY"
+    assert report["baseline_count"] == 5
+    assert report["evidence"]["restored_records"] == 5
+    assert report["evidence"]["restored_state"] == "ARCHIVE_VERIFIED"
+    # Freshly collected sources stay AUTHENTICATED; the restore never claims it.
+    assert {source["actions_run_id"] for source in report["evidence"]["sources"]} == {1, 2, 6}
+    assert "PRIVATE_NEVER_PUBLISH" not in json.dumps(report)
+
+
+def test_restored_archive_lane_mismatch_is_refused(tmp_path: Path) -> None:
+    """A Weekly-lane archive can never seed a Nightly authenticated report."""
+    weekly = ".github/workflows/cadence-evidence.yml"
+    gh = FakeActions(range(1, 7))
+    for run in gh.runs.values():
+        run["path"] = weekly
+    restored = _lane_archive(tmp_path, range(7, 12))
+    with (
+        patch.object(socket, "socket", side_effect=AssertionError("network forbidden")),
+        pytest.raises(MetricsError, match=r"unmarked metric history|workflow mismatch"),
+    ):
+        authenticated_report(
+            gh,
+            gh.download,
+            candidate_run_id=6,
+            candidate_sha=SHA,
+            prior_run_ids=[1, 2],
+            case_id=CASE,
+            workflow=weekly,
+            restored_history=restored,
+        )

@@ -12,6 +12,11 @@ from typing import Any, cast
 
 import pytest
 
+from scripts.ci_regression_measurement import (
+    eligible_cohorts,
+    join_task_measurements,
+    validate_measurement_payload,
+)
 from scripts.ci_regression_metrics import MetricsError
 from scripts.ci_regression_producer import build_run, main, write_run
 from scripts.ci_regression_publish import MAX_PUBLISH_RECORDS, stage_records
@@ -197,7 +202,7 @@ def test_physical_retry_cannot_be_silently_dropped_from_green_baseline(
         attempt(3),
         attempt(3, retry=1, verdict=retry_verdict),
     ]
-    with pytest.raises(MetricsError, match="physical retry requires authenticated"):
+    with pytest.raises(MetricsError, match="physical retry stays out of the green envelope"):
         build([("core-confidence", report(cases=[case(attempts=attempts)]))])
 
 
@@ -219,7 +224,7 @@ def test_non_active_case_retry_blocks_the_entire_run(status: str, retry_verdict:
         status=status,
         attempts=[attempt(1, verdict="FAIL"), attempt(1, retry=1, verdict=retry_verdict)],
     )
-    with pytest.raises(MetricsError, match="physical retry requires authenticated"):
+    with pytest.raises(MetricsError, match="physical retry stays out of the green envelope"):
         build([("core-confidence", report(cases=[case(), excluded]))])
 
 
@@ -323,7 +328,7 @@ def test_non_active_first_physical_attempt_blocks_unaccounted_usage(
         verdict=verdict,
         attempts=[attempt(1, verdict=verdict)],
     )
-    with pytest.raises(MetricsError, match="non-active physical attempts require authenticated"):
+    with pytest.raises(MetricsError, match="non-active physical attempts are ledger-accounted"):
         build([("core-confidence", report(cases=[case(), excluded]))])
 
 
@@ -680,3 +685,147 @@ def test_a_real_trusted_scenario_report_becomes_a_publishable_run() -> None:
     assert run["scenarios"][0]["cases"][0]["case_hash"] == TRUSTED_PIN.case_hash
     assert run["scenarios"][0]["cases"][0]["attempts"][0]["repeat"] == 1
     assert len(run["scenarios"][0]["cases"][0]["attempts"]) == 3
+
+
+def _cli_argv(directory: Path, source: Path, out: Path, *extra: str) -> list[str]:
+    return [
+        "--out",
+        str(out),
+        "--expected-sha",
+        SHA,
+        "--tier",
+        "weekly",
+        "--actions-run-id",
+        "42",
+        "--attempt",
+        "2",
+        "--started-at",
+        "2026-10-27T10:00:00Z",
+        "--finished-at",
+        "2026-10-27T11:00:00Z",
+        "--environment-id",
+        "cn-runner-1",
+        "--os-version",
+        "Ubuntu 24.04",
+        "--architecture",
+        "x86_64",
+        "--runner-class",
+        "self-hosted",
+        *extra,
+        "--scenario",
+        "core-confidence",
+        str(source),
+    ]
+
+
+def test_cli_measurement_out_writes_the_ledger_alongside_the_envelope() -> None:
+    """#2052: the joined measurement payload travels with the green envelope."""
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        source = directory / "core-confidence.json"
+        source.write_text(json.dumps(report()))
+        out = directory / "run.json"
+        measurement_out = directory / "measurement.json"
+        argv = _cli_argv(
+            directory,
+            source,
+            out,
+            "--measurement-out",
+            str(measurement_out),
+            "--measurement-source",
+            "status_inference_live-v1",
+        )
+        assert main(argv) == 0
+        measurement = json.loads(measurement_out.read_text())
+        case_row = measurement["cases"]["core-confidence/weekly-trace"]
+        assert case_row["qualified"] is True
+        assert case_row["totals"]["model_calls"] == 6
+        assert case_row["pins"]["measurement_source"] == "status_inference_live-v1"
+        # Costs are all unknown in this report, so no price pin is claimed.
+        assert case_row["pins"]["price_revision"] == "none"
+
+
+def test_cli_measurement_out_accounts_the_retry_the_envelope_refuses() -> None:
+    """A retry blocks the green envelope but its cost stays visible in the ledger."""
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        source = directory / "core-confidence.json"
+        attempts = [attempt(1), attempt(2), attempt(3), attempt(2, retry=1)]
+        source.write_text(json.dumps(report(cases=[case(attempts=attempts)])))
+        out = directory / "run.json"
+        measurement_out = directory / "measurement.json"
+        rc = main(
+            _cli_argv(
+                directory,
+                source,
+                out,
+                "--measurement-out",
+                str(measurement_out),
+                "--measurement-source",
+                "status_inference_live-v1",
+            )
+        )
+        assert rc == 2
+        assert not out.exists()
+        measurement = json.loads(measurement_out.read_text())
+        case_row = measurement["cases"]["core-confidence/weekly-trace"]
+        assert len(case_row["physical_attempts"]) == 4
+        assert case_row["totals"]["model_calls"] == 8
+        assert case_row["qualified"] is True
+        assert case_row["metrics"]["model_calls"] == 2
+
+
+def test_cli_measurement_out_requires_a_pinned_measurement_source() -> None:
+    with tempfile.TemporaryDirectory() as root:
+        directory = Path(root)
+        source = directory / "core-confidence.json"
+        source.write_text(json.dumps(report()))
+        out = directory / "run.json"
+        measurement_out = directory / "measurement.json"
+        rc = main(_cli_argv(directory, source, out, "--measurement-out", str(measurement_out)))
+        assert rc == 2
+        assert not out.exists()
+        assert not measurement_out.exists()
+
+
+def test_a_real_trusted_scenario_report_joins_into_a_qualified_measurement() -> None:
+    """The join consumes the actual render_scenario output, not a fixture only."""
+    original = trusted_case("held-out-world", (True, True, True))
+    vote = vote_case(original, TRUSTED_PIN, tier="weekly", today=TRUSTED_TODAY)
+    summary = vote_scenario((vote,), tier="weekly", expected_case_ids=(original.id,))
+    rendered = render_trusted_scenario(
+        summary,
+        (original,),
+        TRUSTED_PIN,
+        run_id=RUN_ID,
+        expected_case_ids=(original.id,),
+        required_invariants=DEFAULT_HARD_INVARIANTS,
+        assessed_on=TRUSTED_TODAY,
+        tier="weekly",
+    )
+    payload = join_task_measurements(
+        [("core-confidence", rendered)],
+        sha=TRUSTED_PIN.sha,
+        tier="weekly",
+        run_id=RUN_ID,
+        started_at="2026-10-27T10:00:00Z",
+        finished_at="2026-10-27T11:00:00Z",
+        environment={
+            "os_version": "Ubuntu 24.04",
+            "architecture": "x86_64",
+            "runner_class": "self-hosted",
+        },
+        environment_id="cn-runner-1",
+        price_revision="pricing-2026-10",
+        measurement_source="status_inference_live-v1",
+    )
+    validate_measurement_payload(payload)
+    case_row = payload["cases"]["core-confidence/held-out-world"]
+    assert case_row["qualified"] is True
+    # The trusted case pins no judge: the rubric pin is explicitly "none".
+    assert case_row["pins"]["rubric_revision"] == "none"
+    assert case_row["pins"]["case_hash"] == TRUSTED_PIN.case_hash
+    assert (
+        eligible_cohorts(payload)[0]["medians"]["input_tokens"]
+        == case_row["metrics"]["input_tokens"]
+    )
