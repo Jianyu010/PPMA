@@ -457,12 +457,31 @@ def join_task_measurements(
             if not isinstance(row, Mapping):
                 raise MetricsError("invalid case row in measurement evidence")
             attempts = row.get("attempts")
-            if attempts == [] and row.get("status") != "active":
-                # The green envelope legitimately excludes an unexecuted
-                # non-active case; with no physical usage there is nothing to
-                # account and nothing that can qualify, so it never blocks
-                # the join of the cases that did execute.
-                continue
+            if attempts == []:
+                status = row.get("status")
+                if status not in ("active", "probation", "quarantined", "retired"):
+                    raise MetricsError("unknown case status in measurement evidence")
+                if status == "active":
+                    # An active case with no physical attempts is incomplete;
+                    # fall through to the explicit refusal.
+                    pass
+                else:
+                    # The green envelope legitimately excludes an unexecuted
+                    # non-active case; with no physical usage there is nothing
+                    # to account and nothing that can qualify, so it never
+                    # blocks the join of the cases that did execute. Its
+                    # identity is still authenticated so a reused fixture
+                    # hash cannot hide under an unexecuted ID.
+                    _, skipped_identity = _case_identity(
+                        row, scenario_id=scenario_id, common=common
+                    )
+                    skipped_hash = skipped_identity["case_hash"]
+                    if skipped_hash in seen_hashes:
+                        raise MetricsError(
+                            "measurement evidence reuses one case hash under several IDs"
+                        )
+                    seen_hashes.add(skipped_hash)
+                    continue
             full_id, measurement = _case_measurement(
                 row,
                 scenario_id=scenario_id,
@@ -615,17 +634,15 @@ def validate_measurement_payload(payload: Any) -> dict[str, Any]:
         recomputed_hard = _ledger_hard_failure([row for row in ledger if isinstance(row, Mapping)])
         if case_measurement.get("hard_invariants") != recomputed_hard:
             raise MetricsError("measurement hard invariants disagree with the physical ledger")
-        product_states = [
-            row.get("state")
-            for row in ledger
-            if isinstance(row, Mapping) and row.get("usage_class", "product") == "product"
-        ]
-        all_product_passed = bool(product_states) and all(
-            state == "PASS" for state in product_states
-        )
-        declared_state = case_measurement.get("state")
-        if all_product_passed != (declared_state == "PASS"):
-            raise MetricsError("measurement case state disagrees with the physical ledger")
+        # The case state is the correctness verdict the vote layer decided
+        # (a weekly 2-of-3 PASS legitimately carries a FAIL row; a missing
+        # repeat yields BLOCKED with the present rows PASS), so it cannot be
+        # reconciled against row states. It is shape-checked only: the
+        # qualification gate recomputes repeat structure from the ledger, so
+        # a claimed PASS cannot manufacture a cohort, and #2054 reconciles
+        # attempts independently.
+        if case_measurement.get("state") not in LEDGER_STATES:
+            raise MetricsError("unknown case state in measurement payload")
         recomputed = _ledger_totals([dict(row) for row in ledger if isinstance(row, Mapping)])
         totals = case_measurement.get("totals")
         if not isinstance(totals, Mapping) or dict(totals) != recomputed["product"]:

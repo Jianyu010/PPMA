@@ -209,6 +209,9 @@ def test_failed_and_retried_attempts_remain_visible_in_totals() -> None:
     assert case["qualified"] is True
     assert case["metrics"]["input_tokens"] == 100
     assert case["metrics"]["cost_usd"] == 0.02
+    # F13: a PASS verdict carrying a failed repair row is a legitimate
+    # ledger; re-validation must not reject it.
+    validate_measurement_payload(payload)
 
 
 def test_failed_planned_attempt_disqualifies_the_cohort() -> None:
@@ -720,8 +723,10 @@ def test_unexecuted_non_active_case_is_skipped_not_blocking() -> None:
 
 
 def test_validate_rejects_forged_hard_invariants_and_case_state() -> None:
-    """F10: hard invariants and case state are recomputed from the ledger's
-    own rows, never taken from the payload's claims."""
+    """F10/F13: hard invariants are recomputed from the ledger's own rows;
+    the case state is the vote layer's correctness verdict (a weekly 2-of-3
+    PASS legitimately carries a FAIL row), shape-checked only, because the
+    qualification gate recomputes repeat structure from the ledger."""
     payload = _join([("core-confidence", _report(_green_case()))])
     key = "core-confidence/respond-once"
     forged_hard = deepcopy(payload)
@@ -729,11 +734,29 @@ def test_validate_rejects_forged_hard_invariants_and_case_state() -> None:
     with pytest.raises(MetricsError, match="hard invariants disagree"):
         validate_measurement_payload(forged_hard)
     forged_state = deepcopy(payload)
-    forged_state["cases"][key]["physical_attempts"][1]["state"] = "FAIL"
-    forged_state["cases"][key]["qualified"] = False
-    forged_state["cases"][key]["metrics"] = {}
-    with pytest.raises(MetricsError, match="case state disagrees"):
+    forged_state["cases"][key]["state"] = "bogus"
+    with pytest.raises(MetricsError, match="unknown case state"):
         validate_measurement_payload(forged_state)
+    # A legitimate weekly 2-of-3 case: one planned FAIL row, verdict PASS.
+    majority = _case_row(
+        "respond-once",
+        HASH_ONE,
+        [_attempt(1), _attempt(2, verdict="FAIL"), _attempt(3)],
+    )
+    payload = _join([("core-confidence", _report(majority))])
+    validate_measurement_payload(payload)
+    case = payload["cases"]["core-confidence/respond-once"]
+    assert case["state"] == "PASS"
+    assert case["qualified"] is False  # the failed repeat breaks the cohort
+    # A truncated two-attempt case with a BLOCKED verdict is ledger-accounted.
+    truncated = _case_row(
+        "respond-once",
+        HASH_ONE,
+        [_attempt(1), _attempt(2)],
+        verdict="BLOCKED",
+    )
+    payload = _join([("core-confidence", _report(truncated))])
+    validate_measurement_payload(payload)
     # A retry carrying a hard failure vetoes qualification at join time.
     retry_hard = _case_row(
         "respond-once",
@@ -770,3 +793,22 @@ def test_validate_handles_missing_ledger_keys_without_keyerror() -> None:
     broken["cases"][key]["metrics"].pop("cost_usd", None)
     broken["cases"][key]["qualified"] = True  # cost is not a required measurement
     validate_measurement_payload(broken)
+
+
+def test_empty_attempt_skip_still_authenticates_status_and_hash() -> None:
+    """F14: the unexecuted-case skip applies only to known non-active
+    statuses, and the skipped case's identity is still authenticated."""
+    idle = _case_row("idle-case", HASH_TWO, [], status="probation")
+    executed = _green_case("respond-once", HASH_ONE)
+    payload = _join([("core-confidence", _report(idle, executed))])
+    assert list(payload["cases"]) == ["core-confidence/respond-once"]
+    bogus = {**_case_row("bogus-case", "e" * 64, []), "status": "bogus"}
+    with pytest.raises(MetricsError, match="unknown case status"):
+        _join([("core-confidence", _report(bogus, executed))])
+    no_status = _case_row("nostatus-case", "e" * 64, [])
+    del no_status["status"]
+    with pytest.raises(MetricsError, match="unknown case status"):
+        _join([("core-confidence", _report(no_status, executed))])
+    reused = _case_row("reused-hash", HASH_ONE, [], status="retired")
+    with pytest.raises(MetricsError, match="reuses one case hash"):
+        _join([("core-confidence", _report(executed, reused))])
