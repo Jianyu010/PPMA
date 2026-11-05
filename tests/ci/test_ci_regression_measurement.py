@@ -928,6 +928,7 @@ def test_receipt_publish_never_truncates_the_previous_valid_receipt(
     restored = tmp_path / "restored"
     restore_history_archive(archive, restored)
     receipt_before = (restored / ".archive-restore.json").read_bytes()
+
     def explode(source: str, destination: str) -> None:
         raise OSError(errno.ENOSPC, "no space")
 
