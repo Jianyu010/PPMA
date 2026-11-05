@@ -7,7 +7,7 @@ license = "Apache-2.0"
 requires-python = ">=3.12"
 # FastAPI + uvicorn serve the north contract (ADR-0002); SSE uses Starlette's StreamingResponse.
 dependencies = [
-    "fastapi>=0.115",
+    "fastapi>=0.162.0",
     "httpx>=0.27",
     "ppma-contracts",
     "ppma-bridge[host]",
@@ -56,7 +56,7 @@ ppma-connector-anki = { workspace = true }
 # Browser checks are opt-in: `--group gui` provisions Playwright only for the manual GUI
 # report workflow, so PR `make check` and the nightly never import a browser (#1293).
 gui = [
-    "playwright==1.57.0",
+    "playwright==1.64.1",
 ]
 dev = [
     "ppma-conformance",
@@ -69,12 +69,12 @@ dev = [
     "ppma-connector-feishu",
     "ppma-connector-anki",
     "import-linter>=2.1",
-    "mypy>=1.13",
-    "pre-commit>=4",
-    "pytest>=8",
+    "mypy>=2.4.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
     "pytest-xdist==3.8.0",
     "types-jsonschema>=4.23",
-    "ruff>=0.8",
+    "ruff>=0.17.3",
 ]
 
 # ---------------------------------------------------------------- ruff
