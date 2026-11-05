@@ -27,7 +27,11 @@ jobs:
     # The job name is a required tier-1 check (ci_gate.py REQUIRED_CHECKS): keep it `check`.
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: [self-hosted, ppma-ci-cn-check] # six-runner stage pool on the CN host (#1163)
-    timeout-minutes: 30
+    # The M6-grown suite exceeds 30 minutes whenever the CN pool is loaded; the window
+    # cancelled this job at the old ceiling (third long-job kill in a day, #2330). 45
+    # keeps the bound honest without inviting an actually-stuck run to hang: owner
+    # review invited here, as with the scenarios-fake ceiling.
+    timeout-minutes: 45
     steps:
       # No git from github.com (#518): self-hosted runners reach api.github.com and codeload
       # reliably while github.com times out on hp-laptop (#342, #499). The tree is the API tarball
