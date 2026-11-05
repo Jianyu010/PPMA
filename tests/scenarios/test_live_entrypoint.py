@@ -692,6 +692,20 @@ def _text_predicates(case_id: str) -> list[dict[str, Any]]:
             "Project Zephyr owes the rehearsal schedule by Wednesday.",
             [True, True, True, True],
         ),
+        # A right fact with the wrong day refuses exactly that note's binding (review F14).
+        (
+            "overlap-import-adds-only-the-new",
+            "Project Atlas's reading outline is due Thursday. "
+            "Project Zephyr owes the rehearsal schedule by Wednesday.",
+            [True, True, False, True],
+        ),
+        # A day look-alike ("friend") cannot satisfy the day token (review F14).
+        (
+            "overlap-import-adds-only-the-new",
+            "Project Atlas's reading outline goes to a friend. "
+            "Project Zephyr owes the rehearsal schedule by Wednesday.",
+            [True, True, False, True],
+        ),
         # The fact before its project, in either clause order (review F13): the
         # clause-anchored lookaheads accept any token order within the clause.
         (

@@ -51,16 +51,17 @@ predicates:
   # contain the project, its fact and its day IN ANY ORDER (clause-anchored lookaheads,
   # review F13), so a swapped or hedging answer that merely names atlas/zephyr/outline/
   # schedule/wednesday/friday in the wrong pairing fails the binding, and so does a fact
-  # placed away from its project. Day forms are abbreviation-tolerant (review F11). The
-  # clause window is the pragmatic bound a feed-text predicate can express — structured
-  # fact binding is #2040's request-scoped predicate work.
+  # placed away from its project. All tokens are word-anchored (review F14), so "friend"
+  # or "wedding" cannot satisfy a day. Day forms are abbreviation-tolerant (review F11).
+  # The clause window is the pragmatic bound a feed-text predicate can express —
+  # structured fact binding is #2040's request-scoped predicate work.
   - feed:
       kind: answer
-      text: '~(?is)(?:^|[.;]\s*)(?=[^.;]{0,400}atlas)(?=[^.;]{0,400}outline)(?=[^.;]{0,200}fri(?:day)?)'
+      text: '~(?is)(?:^|[.;]\s*)(?=[^.;]{0,400}\batlas)(?=[^.;]{0,400}\boutline)(?=[^.;]{0,200}\bfri(?:day)?\b)'
       count: ">=1"
   - feed:
       kind: answer
-      text: '~(?is)(?:^|[.;]\s*)(?=[^.;]{0,400}zephyr)(?=[^.;]{0,400}schedule)(?=[^.;]{0,200}wed(?:nesday)?)'
+      text: '~(?is)(?:^|[.;]\s*)(?=[^.;]{0,400}\bzephyr)(?=[^.;]{0,400}\bschedule)(?=[^.;]{0,200}\bwed(?:nesday)?\b)'
       count: ">=1"
   - ledger: {kind: decision, count: ">=2"}
 source_tests:
