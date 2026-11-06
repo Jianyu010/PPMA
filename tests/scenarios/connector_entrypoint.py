@@ -1614,6 +1614,189 @@ async def _flow(owner: httpx.AsyncClient) -> dict[str, Any] | None:
     return policy if isinstance(policy, dict) and policy else None
 
 
+EVIDENCE_SETTLE_SECONDS = 30.0
+"""The verified evidence snapshot's bound to wait out a trailing wake before keeping it."""
+
+
+async def _verified_evidence(
+    owner: httpx.AsyncClient,
+    notes: list[str],
+    quiescent: Callable[[], bool] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Read the §7.3 evidence at quiescence, not mid-wake (#2319, round 2 on main).
+
+    ``ends_idle`` judges the snapshot's status, and a message PPMA's doorbell has already
+    accepted but whose lane pickup has not finished — routine under a loaded runner, where
+    pickup outlasts the settle barrier's stability window — wakes PPMA after the barrier
+    and before a naïve snapshot. So the snapshot itself must be quiescence-verified: the
+    taken status must read idle, and confirmation reads immediately after must still read
+    idle with the same ledger head, the same feed, and — when a probe is given — an empty
+    connector outbox, so every artifact the case asserts on was taken at quiescence.
+    A trailing wake is waited out and re-snapshotted, bounded; each distinct cause (taken
+    state, head moved, feed changed, outbox not quiescent) is named with its detail, so a
+    recurrence identifies its waker in ``log.txt``. Nothing here raises: a confirmation
+    read or outbox probe that fails keeps the taken snapshot only when the guarantees that
+    need no HTTP (an idle taken status, an empty outbox) still hold, after a short bounded
+    retry; an evidence read that fails is retried only a few times, so a permanent tap
+    shape error declines fast instead of burning the bound (#2330 reviews F1, F4, F5, F7,
+    F8, F9, F10).
+    """
+    deadline = time.monotonic() + EVIDENCE_SETTLE_SECONDS
+    last_note: str | None = None
+    evidence_failures = 0
+    confirm_failures = 0
+
+    def probe_outbox() -> tuple[bool, str | None]:
+        """The no-HTTP quiescence check: ``(quiet, error type)``, never raising."""
+        if quiescent is None:
+            return True, None
+        try:
+            return quiescent(), None
+        except sqlite3.Error as exc:
+            return False, type(exc).__name__
+
+    while True:
+        evidence = await _evidence(owner)
+        policy = await _flow(owner)
+        if evidence is None:
+            # Retry a transient tap failure a few times; a permanent shape error declines
+            # fast instead of burning the whole bound (#2330 review F10).
+            evidence_failures += 1
+            if evidence_failures >= 3 or time.monotonic() >= deadline:
+                return None, policy
+            await asyncio.sleep(POLL_SECONDS)
+            continue
+        evidence_failures = 0
+        # The outbox probe needs no HTTP, so it runs before the awaited confirmation
+        # reads (its verdict serves the degraded confirmation-failure branch) and again
+        # after them as the last act of the round — the connector shares this event
+        # loop, so an enqueue during the awaits must be seen, exactly like the settle
+        # barrier's returning poll (#2330 reviews F4, F11, F12). A probe error is a
+        # cause, not an early return: the snapshot is kept on it only when nothing else
+        # is wrong.
+        still, probe_error = probe_outbox()
+        confirm_error: str | None
+        try:
+            confirm = await _status(owner)
+        except (httpx.HTTPError, ValueError) as exc:
+            confirm = None
+            confirm_error = f"status read failed: {type(exc).__name__}"
+        else:
+            confirm_error = None
+        feed_error: str | None
+        try:
+            answer = await owner.get("/_local/feed")
+            answer.raise_for_status()
+            fresh = answer.json()
+            if not isinstance(fresh, list) or not all(isinstance(item, dict) for item in fresh):
+                raise ValueError("the feed tap answered no entry list")
+        except (httpx.HTTPError, ValueError) as exc:
+            fresh = None
+            feed_error = f"feed read failed: {type(exc).__name__}"
+        else:
+            feed_error = None
+        if confirm_error is not None or feed_error is not None:
+            # A confirmation read failed; what needs no HTTP is still checked (#2330
+            # F9): an idle taken status and an empty outbox make the snapshot verifiable
+            # enough to keep without discarding a passing attempt (F1/F7). A read that
+            # DID succeed counts too (F13/F14): a non-idle or moved confirmation, or a
+            # feed with new items, proves the snapshot was taken mid-wake even when the
+            # other read then failed, so it forbids the keep. Otherwise retry briefly,
+            # then keep the taken snapshot with the failure named.
+            confirm_failures += 1
+            taken = evidence["status.json"]
+            parts = [part for part in (confirm_error, feed_error) if part is not None]
+            detail = " and ".join(parts)
+            if probe_error is not None:
+                detail = f"outbox probe failed: {probe_error} and {detail}"
+            confirm_busy = False
+            confirm_desc = ""
+            if confirm is not None:
+                confirm_busy = confirm.get("state") != "idle" or confirm.get("head") != evidence[
+                    "ledger.json"
+                ].get("head")
+                confirm_desc = (
+                    f"confirmation read busy ({confirm.get('state')} at head {confirm.get('head')})"
+                )
+            if confirm_busy:
+                detail = f"{confirm_desc} and {detail}"
+            # Full-item equality, not ids: an in-place change (a pending question
+            # answered, a status/digest updated) keeps the ids identical (#2330 F16).
+            feed_changed = fresh is not None and fresh != evidence["feed.json"]
+            if feed_changed:
+                detail = f"confirmation feed changed and {detail}"
+            if (
+                taken.get("state") == "idle"
+                and still
+                and probe_error is None
+                and not confirm_busy
+                and not feed_changed
+            ):
+                notes.append(
+                    f"evidence {detail}; keeping the idle, quiescent-outbox taken snapshot"
+                )
+                return evidence, policy
+            if confirm_failures >= 3 or time.monotonic() >= deadline:
+                notes.append(
+                    f"evidence {detail} ({confirm_failures} attempts),"
+                    f" taken {taken.get('state')}; keeping the taken snapshot"
+                )
+                return evidence, policy
+            note = (
+                f"evidence {detail}, taken {taken.get('state')} waiting for"
+                f" {taken.get('waiting_for')}; retrying"
+            )
+            if note != last_note:
+                notes.append(note)
+                last_note = note
+            await asyncio.sleep(POLL_SECONDS)
+            continue
+        assert confirm is not None  # the failure block above always continues or returns
+        assert fresh is not None
+        confirm_failures = 0
+        causes: list[str] = []
+        taken = evidence["status.json"]
+        if taken.get("state") != "idle":
+            causes.append(f"taken {taken.get('state')} waiting for {taken.get('waiting_for')}")
+        if confirm.get("state") != "idle":
+            causes.append(f"now {confirm.get('state')} waiting for {confirm.get('waiting_for')}")
+        if confirm.get("head") != evidence["ledger.json"].get("head"):
+            causes.append(f"head moved to {confirm.get('head')}")
+        if fresh != evidence["feed.json"]:
+            causes.append("feed changed")
+        # The pre-read probe saw an answer queued: even if the post-read probe finds the
+        # outbox drained (the flush completed during the awaited reads) and PPMA has not
+        # processed the delivery yet, this round may not return — the next snapshot sees
+        # the processing land (#2330 F17). Only a genuine non-empty observation gates:
+        # a probe error is not "not quiescent" and keeps its F4/F11 prompt-keep path
+        # (#2330 F18).
+        if quiescent is not None and not still and probe_error is None:
+            causes.append("outbox not quiescent before the confirmation reads")
+        # The returning poll's last observation, with no await after it (#2330 F12).
+        still_after, probe_error_after = probe_outbox()
+        if probe_error_after is not None:
+            if not causes:
+                # Otherwise clean: an idle, same-head/same-feed snapshot with a broken
+                # probe is kept promptly rather than burning the bound (F4/F11).
+                notes.append(
+                    f"outbox probe failed: {probe_error_after};"
+                    " keeping the otherwise-clean taken snapshot"
+                )
+                return evidence, policy
+            causes.append(f"outbox probe failed: {probe_error_after}")
+        elif not still_after:
+            causes.append("outbox not quiescent")
+        if not causes:
+            return evidence, policy
+        note = "evidence snapshot caught a wake (" + "; ".join(causes) + "); waiting to re-snapshot"
+        if note != last_note:
+            notes.append(note)
+            last_note = note
+        if time.monotonic() >= deadline:
+            return evidence, policy
+        await asyncio.sleep(POLL_SECONDS)
+
+
 async def _provision(owner: httpx.AsyncClient, app: str, manifest_json: dict[str, Any]) -> str:
     """Register the real connector manifest, mint its app token, label requests ``general``.
 
@@ -1918,8 +2101,11 @@ async def _attempt(
                     # reached stay False, and the evidence is still read and kept. Only the
                     # error's type is noted; its text may carry an address or a body.
                     notes.append(f"attempt stopped: {type(error).__name__}")
-                evidence = await _evidence(owner)
-                policy = await _flow(owner)
+                evidence, policy = await _verified_evidence(
+                    owner,
+                    notes,
+                    quiescent=_outbox_quiescence(wired) if wired is not None else None,
+                )
         finally:
             server.stop()
             if wired is not None:

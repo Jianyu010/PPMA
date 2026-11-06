@@ -137,6 +137,177 @@ async def test_malformed_feed_evidence_is_blocked() -> None:
         assert await connector._evidence(owner) is None
 
 
+@pytest.mark.anyio
+async def test_the_evidence_snapshot_waits_out_a_trailing_wake() -> None:
+    """A wake landing between the settle barrier and the snapshot is re-snapshotted (#2319)."""
+    # First snapshot catches PPMA mid-wake; the re-snapshot and its confirmation read
+    # both find it idle with the same head (two status reads per round).
+    states = iter(
+        [
+            {"state": "waiting", "waiting_for": [{"kind": "command"}], "head": 5},
+            {"state": "idle", "head": 5},
+            {"state": "idle", "head": 5},
+            {"state": "idle", "head": 5},
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/_local/feed":
+            return httpx.Response(200, json=[])
+        if path == "/_local/status":
+            return httpx.Response(200, json=next(states))
+        if path.startswith("/_local/ledger"):
+            return httpx.Response(200, json={"entries": [], "head": 5})
+        if path == "/v0/spaces/me/flow":
+            return httpx.Response(200, json={"policy": "general"})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        base_url="http://ppma.test", transport=transport, trust_env=False
+    ) as owner:
+        notes: list[str] = []
+        evidence, _policy = await connector._verified_evidence(owner, notes)
+    assert evidence is not None
+    assert evidence["status.json"]["state"] == "idle"
+    assert any("caught a wake" in note and "taken waiting" in note for note in notes)
+
+
+@pytest.mark.anyio
+async def test_a_failed_confirmation_keeps_the_taken_snapshot() -> None:
+    """A transient confirmation failure must not discard a passing snapshot (#2330 review F1)."""
+    calls = {"status": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/_local/feed":
+            return httpx.Response(200, json=[])
+        if path == "/_local/status":
+            calls["status"] += 1
+            if calls["status"] == 2:  # the confirmation read fails
+                return httpx.Response(503)
+            return httpx.Response(200, json={"state": "idle", "head": 5})
+        if path.startswith("/_local/ledger"):
+            return httpx.Response(200, json={"entries": [], "head": 5})
+        if path == "/v0/spaces/me/flow":
+            return httpx.Response(200, json={"policy": "general"})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        base_url="http://ppma.test", transport=transport, trust_env=False
+    ) as owner:
+        notes: list[str] = []
+        evidence, _policy = await connector._verified_evidence(owner, notes)
+    assert evidence is not None
+    assert evidence["status.json"]["state"] == "idle"
+    assert any("status read failed" in note for note in notes)
+
+
+@pytest.mark.anyio
+async def test_a_busy_confirmation_forbids_keeping_the_snapshot() -> None:
+    """An IDLE taken snapshot with a BUSY confirmation must not be kept (#2330 F13/F15)."""
+    calls = {"status": 0, "feed": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/_local/status":
+            calls["status"] += 1
+            if calls["status"] == 1:
+                # The taken snapshot's status read: idle, same head as the ledger, so
+                # the keep can only be forbidden by the busy CONFIRMATION read below.
+                return httpx.Response(200, json={"state": "idle", "head": 5})
+            return httpx.Response(
+                200, json={"state": "waiting", "waiting_for": [{"kind": "event"}], "head": 5}
+            )
+        if path == "/_local/feed":
+            calls["feed"] += 1
+            # Each round reads the feed twice: once inside `_evidence` (succeeds) and
+            # once as the confirmation read (fails, so the confirmation status that did
+            # read is what must forbid the keep).
+            if calls["feed"] % 2 == 0:
+                return httpx.Response(503)
+            return httpx.Response(200, json=[])
+        if path.startswith("/_local/ledger"):
+            return httpx.Response(200, json={"entries": [], "head": 5})
+        if path == "/v0/spaces/me/flow":
+            return httpx.Response(200, json={"policy": "general"})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        base_url="http://ppma.test", transport=transport, trust_env=False
+    ) as owner:
+        notes: list[str] = []
+        evidence, _policy = await connector._verified_evidence(owner, notes)
+    assert evidence is not None
+    assert any("confirmation read busy" in note for note in notes)
+    assert not any("keeping the idle" in note for note in notes)
+
+
+@pytest.mark.anyio
+async def test_a_failed_outbox_probe_keeps_the_taken_snapshot() -> None:
+    """A schema error from the outbox probe declines, never crashes the attempt (#2330 F4)."""
+    import sqlite3
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/_local/feed":
+            return httpx.Response(200, json=[])
+        if path == "/_local/status":
+            return httpx.Response(200, json={"state": "idle", "head": 5})
+        if path.startswith("/_local/ledger"):
+            return httpx.Response(200, json={"entries": [], "head": 5})
+        if path == "/v0/spaces/me/flow":
+            return httpx.Response(200, json={"policy": "general"})
+        return httpx.Response(404)
+
+    def broken_probe() -> bool:
+        raise sqlite3.OperationalError("no such table: outbox")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        base_url="http://ppma.test", transport=transport, trust_env=False
+    ) as owner:
+        notes: list[str] = []
+        evidence, _policy = await connector._verified_evidence(owner, notes, quiescent=broken_probe)
+    assert evidence is not None
+    assert evidence["status.json"]["state"] == "idle"
+    assert any("outbox probe failed" in note for note in notes)
+    # F18: a probe error is not "not quiescent" — the otherwise-clean snapshot keeps
+    # promptly instead of burning the bound, and the cause text never mislabels the error.
+    assert any("otherwise-clean" in note for note in notes)
+    assert not any("not quiescent before" in note for note in notes)
+
+
+@pytest.mark.anyio
+async def test_a_quiescent_snapshots_needs_no_re_read_notes() -> None:
+    """An idle PPMA with a still head snapshots once, without re-snapshot notes (#2319)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/_local/feed":
+            return httpx.Response(200, json=[])
+        if path == "/_local/status":
+            return httpx.Response(200, json={"state": "idle", "head": 5})
+        if path.startswith("/_local/ledger"):
+            return httpx.Response(200, json={"entries": [], "head": 5})
+        if path == "/v0/spaces/me/flow":
+            return httpx.Response(200, json={"policy": "general"})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        base_url="http://ppma.test", transport=transport, trust_env=False
+    ) as owner:
+        notes: list[str] = []
+        evidence, _policy = await connector._verified_evidence(owner, notes)
+    assert evidence is not None
+    assert evidence["status.json"]["state"] == "idle"
+    assert notes == []
+
+
 def test_an_unreadable_artifact_is_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     case = _checked_in("gcal-add-block-verified-upstream")
     body = _mutated(
