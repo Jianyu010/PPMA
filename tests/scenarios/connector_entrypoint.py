@@ -1767,8 +1767,10 @@ async def _verified_evidence(
         # The pre-read probe saw an answer queued: even if the post-read probe finds the
         # outbox drained (the flush completed during the awaited reads) and PPMA has not
         # processed the delivery yet, this round may not return — the next snapshot sees
-        # the processing land (#2330 F17).
-        if quiescent is not None and not still:
+        # the processing land (#2330 F17). Only a genuine non-empty observation gates:
+        # a probe error is not "not quiescent" and keeps its F4/F11 prompt-keep path
+        # (#2330 F18).
+        if quiescent is not None and not still and probe_error is None:
             causes.append("outbox not quiescent before the confirmation reads")
         # The returning poll's last observation, with no await after it (#2330 F12).
         still_after, probe_error_after = probe_outbox()

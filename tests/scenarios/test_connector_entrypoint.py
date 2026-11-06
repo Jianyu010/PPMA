@@ -275,6 +275,10 @@ async def test_a_failed_outbox_probe_keeps_the_taken_snapshot() -> None:
     assert evidence is not None
     assert evidence["status.json"]["state"] == "idle"
     assert any("outbox probe failed" in note for note in notes)
+    # F18: a probe error is not "not quiescent" — the otherwise-clean snapshot keeps
+    # promptly instead of burning the bound, and the cause text never mislabels the error.
+    assert any("otherwise-clean" in note for note in notes)
+    assert not any("not quiescent before" in note for note in notes)
 
 
 @pytest.mark.anyio
