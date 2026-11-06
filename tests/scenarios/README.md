@@ -240,6 +240,26 @@ and honestly outside the Linux row: it keeps an optional Mac manual checklist
 stays with the tier-1 `make conformance-linking` gate and the `linking-native-app` scenario,
 cited in cases' `source_tests`. Offline tests: `test_connector_smoke_entrypoint.py`.
 
+## The benchmark entrypoint (#2061)
+
+`benchmark_entrypoint.py::run_case` runs the M6 sustained-load row
+(`performance-task-pack/sustained-request-load`) against the real product
+server on the live weekly row. It plays the case's declarative seed steps with
+the live entrypoint's machinery, then issues the `setup.load` burst — the
+pinned question, `requests` wide at `concurrency`, with `resource_samples`
+Linux `/proc` samples of the server process across the burst — and writes
+`load-report.json` into the attempt's evidence: per-request latencies reduced
+to mean/p50/p95 (nearest-rank, no interpolation), throughput, queue delay,
+signed RSS growth and the median interval idle-CPU fraction. Admission refuses
+before any build, zero spend: fewer than 20 requests (three timings alone do
+not establish a tail percentile, spec §17.3), concurrency or sample bounds
+outside their ranges, any non-Linux platform (the resource sampler is honestly
+Linux-only), or any setup/step shape it cannot execute. The tail/resource
+metrics are deliberately NOT in the #2052 measurement vocabulary: they stay in
+the attempt artifact, explicitly NO_BASELINE at the payload layer, while the
+four observed counters feed the trusted join like every other case. Offline
+rehearsals: `test_benchmark_entrypoint.py` (fake engine, zero calls).
+
 ## Weekly execution adapter (#1284; report-only)
 
 The `run` CLI now accepts the pinned Nightly SHA in `CANDIDATE_SHA` and the
@@ -309,7 +329,9 @@ tier keeps its all-green bar: every selected case must return a validated
 The policy reserve is `(effective r + 1) * budget.calls`/`minutes` per nightly case: `r` is 1
 for an ordinary case and 3 only for a validly bound performance pack, and the single soft retry
 is per case, recorded on the failing repeat, not per repeat (spec §11.1, §17.3). Repeat-aware
-admission is not implemented yet; #2039/#2054 own it. The nightly lane today reserves spec §7.2's
+admission is implemented in the offline validator — #2039's `load_reservoir` reserves
+`(r + 1) × budget` and `check` rejects a pack that does not fit — and the nightly lane also
+applies it to its pre-run reservation. The nightly lane today reserves spec §7.2's
 single retry per case before any child starts, and spends it only when an attempt failed **only**
 on declared predicates: the retry is recorded as `retry: 1` on the same `repeat`, the second
 attempt decides, and both attempts stay in `cases` (with `retried_attempts`

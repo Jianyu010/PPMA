@@ -1,0 +1,23 @@
+id: performance-task-pack
+title: The M6 benchmark workloads — representative short tasks and sustained load
+goal: >
+  Fixed named workloads answer, import, act and review with deterministic required facts, so
+  their trusted three-repeat measurements (#2052's join) can feed the best-verified references
+  #2053 retains and #2054's report-only consumer checks: a truncated or skipped answer fails
+  its predicates and can never earn a cheaper best, cold and warm prompt-cache profiles stay
+  separate, and the sustained-load row declares enough samples for a tail percentile rather
+  than inferring one from three timings. The nightly short-task pack is exactly the cases
+  bound to short-task-performance-pack in coverage.yaml (#2061, spec §17.3).
+family: core
+feature_issue: 2061
+owner: "@Jianyu010"
+status: active
+activated_at: 2026-11-06
+floor: weekly
+floor_reason: >-
+  The benchmark cohorts (imported-history answer, confirmed action, mission review and the
+  sustained-load row) run on the Weekly lane with three repeats (spec §17.2), while the daily
+  pack rides the nightly row: by owner decision 2026-11-06 (flagged in #2061's PR) the
+  nightly live minute cap moved 45 -> 60 — at 45 minutes no arrangement held the pack, the
+  retained anchors and the impact selection's shadow pool (spec §17.3).
+hard_invariants: default

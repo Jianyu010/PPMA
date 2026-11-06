@@ -1,0 +1,37 @@
+id: imported-history-answer
+title: The imported-history answer workload — the import is the only source
+# #2061 benchmark cohort: the import half of the pack. The question names no fact from the
+# fixture; the answer must come from the imported material — the April 18 test window and
+# Berto Vann's vendor follow-up — with the import as its provenance. An acknowledgement, a
+# summary of nothing, or an invented window fails the text predicates. 14 calls / 6 minutes
+# follows synthetic-note's reviewed shape (import plus one converse turn) with a smaller
+# pinned fixture; the import step is only POST /_local/imports and the settle barrier keeps
+# the answer off a surface the note has not reached (#2334).
+tier: weekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux]
+backends: [openai-compat]
+budget: {calls: 14, minutes: 6}
+repeats: 3
+metrics: [model_calls, input_tokens, output_tokens, wall_seconds]
+env_sensitive: true
+setup: {profile: fresh}
+fixtures: [../../fixtures/meridian-history.txt]
+steps:
+  - import: [../../fixtures/meridian-history.txt]
+  - wait: settled
+  - request: "What did the Meridian wind-tunnel review decide about the April test window, and who owns the vendor follow-up?"
+  - wait: settled
+predicates:
+  - feed: {kind: answer, count: "==1"}
+  - feed: {kind: request, status: done, count: "==1"}
+  # The distinguishing imported facts, absent from the question, reach the answer's text.
+  - feed: {kind: answer, text: "~(?i)april 18", count: ">=1"}
+  - feed: {kind: answer, text: "~(?i)berto", count: ">=1"}
+  - ledger: {kind: event, type: import.finished, count: "==1"}
+source_tests:
+  - tests/scenarios/test_live_entrypoint.py
+  - tests/api/test_imports.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case

@@ -814,15 +814,18 @@ No model calls, no network (invariant 12):
    those cases: `r` controlled attempts plus **one** soft-retry reserve per **case**, not per
    repeat (§7.2). An ordinary `r = 1` case reserves 2x its per-attempt budget; a valid
    three-repeat pack case reserves 4x. Both sums must be at most `NIGHTLY_CALL_BUDGET` and
-   `NIGHTLY_MINUTE_BUDGET` (constants in `schema.py`; start at 300 calls and 45 minutes, §13 D5),
+   `NIGHTLY_MINUTE_BUDGET` (constants in `schema.py`; 300 calls and 45 minutes from the first
+   measured weeks, §13 D5 — the minute cap moved to 60 by owner decision 2026-11-06, §17.3),
    and they include the performance pack and every remaining nightly anchor. The nightly passes
    `--max-calls NIGHTLY_CALL_BUDGET`, so the run's hard combined cap and the checked budget are the
-   same 300-call/45-minute cap; the reserve is inside it, not additional. A pack whose repeats and
+   same 300-call/60-minute cap; the reserve is inside it, not additional. A pack whose repeats and
    retry reserve leave another nightly case unreserved is not admitted; reduce or move the pack,
    never raise the cap or drop an anchor. A repeat that needed a retry, and any retried attempt,
-   cannot seed or confirm a qualified cohort. Repeat-aware admission is part of the approved
-   target: the current validator still assumes the ordinary one-attempt/one-retry shape, and
-   #2039/#2054 must implement this formula before any pack is selected. **Fake-profile cases**
+   cannot seed or confirm a qualified cohort. Repeat-aware admission: the offline validator
+   implements it — #2039's `load_reservoir` reserves `(effective r + 1) × budget` per nightly
+   case, with `r = 3` for a validly bound pack case and 1 otherwise, so `check` rejects a pack
+   that does not fit before any run is selected. The remaining #2039/#2054 runtime work is the
+   live lane's spend enforcement against that reserve, not the admission arithmetic. **Fake-profile cases**
    (every listed backend is `fake`, §13 D7) are left out
    of both live sums: they run in a separate nightly job, and `(effective r + 1) *
    budget.minutes` summed over the non-retired **nightly-tier** fake-only cases (in non-retired
@@ -948,7 +951,7 @@ Decided by the owner on 2026-10-26 (#1476):
 | D2 | Feature gate escape hatch: allowed with maintainer approval, or none? | allowed with a maintainer's approving review; the rule may leave report-only mode (#1292) |
 | D3 | Probation length | one green weekly |
 | D4 | Weekly/biweekly bar (superseded 2026-10-29, #2038) | §17: every required capability and deterministic edge passes; majority only within equivalent stochastic repeats/variants; ordinary non-required stochastic cases are diagnostic on both weekly and biweekly; weekly also proves recovery and calibrated metrics |
-| D5 | Nightly budget | 300 calls, 45 minutes for live cases; revised from the first measured weeks |
+| D5 | Nightly budget | 300 calls, 45 minutes for live cases from the first measured weeks; the minute cap moved 45 → 60 by owner decision 2026-11-06 (#2061, the pack, §17.3) |
 | D6 | Quarantine | owner + ≤ 14 days; once expired the case counts again like an active one (its failure fails the scenario); failed votes get a triage record |
 | D7 | Fake-profile cases | their own parallel nightly job and minute cap, outside the live budget (§11.1) |
 | D8 | Weekly repeats and spend | 3 repeats per case, on the shared gateway key, with a hard `WEEKLY_MAX_CALLS` cap (start 1,500); a provider `budget_exceeded` is BLOCKED (infra), never PASS |
@@ -1241,15 +1244,21 @@ count (`3` only for a valid pack case, otherwise `1`) and let `budget.calls`/`bu
 its per-attempt budget; reserve `(r + 1) * budget.calls` and `(r + 1) * budget.minutes`. The `r + 1`
 covers `r` controlled attempts plus **one** soft-retry reserve per **case**, not per repeat:
 2x an ordinary `r = 1` case and 4x a valid three-repeat pack case. The sum across the pack and
-every remaining nightly case must fit the same hard 300-call/45-minute combined cap. The single
+every remaining nightly case must fit the same hard 300-call/60-minute combined cap. The single
 soft retry applies to the case's functional verdict only under §7.2's predicate/judge rule and is
 recorded on the failing repeat; its cost stays in budget/cost accounting, and a case or repeat that
 needed a retry cannot seed or confirm a qualified cohort. If the reserve cannot fit, reduce the
 pack's repeats/workload or move it to the weekly; never raise the cap or skip a required anchor.
-This is the policy the M4 admission work (#2039/#2054) must implement: the current runner does not
-yet identify or reserve a pack or enforce repeat-aware admission, so no case may claim pack status
-before that lands. Weekly retains its 1,500-call cap and three repeats. Tail P95 needs a
-declared load sample count, not an estimate from three timings. Existing #1557 soak regression
+2026-11-06 (#2061): the M4 admission work (#2039) implemented this — the validator identifies the
+bound pack and reserves `(r + 1) × budget`, and #2061 populates the binding with the fixed short
+answer and its warm sibling at 4×. The minute cap is 60, not 45: with the pack reserved 4×, no
+45-minute arrangement held the pack, the retained anchors and the impact selection's shadow pool
+(`test_the_checked_in_night_has_something_to_shadow`), so by owner decision 2026-11-06, flagged in
+#2061's PR, the cap moved 45 → 60 — the recorded one-time exception to "never raise the cap",
+made for the pack.
+Weekly retains its 1,500-call cap and three repeats. Tail P95 needs a
+declared load sample count, not an estimate from three timings — #2061's sustained-load row
+declares 48 requests at concurrency 6 with 24 resource samples. Existing #1557 soak regression
 guards remain required while their recent-night comparisons are supplemented by the global
 reference.
 

@@ -800,6 +800,22 @@ def test_grounded_answer_predicates_accept_valid_paraphrases() -> None:
         assert results == [True] * len(predicates), case_id
 
 
+def test_warm_pack_facts_must_appear_in_both_answers() -> None:
+    """#2061 review F2: the warm pack's facts are declared ``>=2`` so the unmeasured primer
+    cannot satisfy them — a measured answer that truncates or drops a fact fails even when
+    the primer carried everything, and losing exactly one fact fails exactly that predicate."""
+    predicates = _text_predicates("fixed-short-answer-warm")
+    assert [p["feed"]["count"] for p in predicates] == [">=2"] * 3
+    complete = "The review moved to Thursday at 15:00, led by Anaya Raman, cap 12000."
+    assert live.evaluate(predicates, [], _answer_feed(complete, complete)) == [True] * 3
+    # The measured answer keeps the day but drops the lead and the cap: only the day passes.
+    truncated = "The review is on Thursday at 15:00."
+    assert live.evaluate(predicates, [], _answer_feed(complete, truncated)) == [True, False, False]
+    # Losing exactly one fact fails exactly that predicate.
+    no_cap = "The review moved to Thursday at 15:00, led by Anaya Raman."
+    assert live.evaluate(predicates, [], _answer_feed(complete, no_cap)) == [True, True, False]
+
+
 def test_the_exactly_one_answer_count_refuses_a_double_or_missing_answer() -> None:
     """#2041: a request answered twice (an acknowledgement plus a reply) or never answered
     breaks the ``==1`` count the single-request anchors declare."""
@@ -1198,16 +1214,28 @@ def test_every_live_row_case_is_automated_on_this_entrypoint() -> None:
         "lift-rereads-held-events-live",
         "oversize-trim-preserves-held-work",
         "failed-trim-keeps-trigger",
+        # #2061: the M6 benchmark pack's live-entrypoint rows — the fixed short
+        # answer (cold and warm prompt-cache profiles), the confirmed action and
+        # the imported-history answer workloads.
+        "fixed-short-answer",
+        "fixed-short-answer-warm",
+        "confirmed-action",
+        "imported-history-answer",
     }
     scripted = {
         case_id for case_id in automated if _checked_in(case_id)[1].setup.get("script") is not None
     }
     assert len(scripted) == 23  # the safety anchors all run through a reviewed script
     assert scripted <= automated
+    # #2061: the daily performance pack must be active from birth — the pack validator
+    # (schema.validate_performance_pack) refuses probation pack cases, and a probation case
+    # would invalidate the whole pack and fail `check`. Every other live row case still
+    # lands probation and earns active through the normal evidence path.
+    pack_cases = {"fixed-short-answer", "fixed-short-answer-warm"}
     for case_id in automated - scripted:
         _, case = _checked_in(case_id)
         assert case.implementation == "automated"
-        assert case.status == "probation"
+        assert case.status == "probation" or case_id in pack_cases
         live._admit(case, "openai-compat")  # every one is executable as declared
     for case_id in scripted:
         _, case = _checked_in(case_id)

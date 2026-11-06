@@ -77,7 +77,17 @@ STEP_KINDS = frozenset(
     }
 )
 NIGHTLY_CALL_BUDGET = 300
-NIGHTLY_MINUTE_BUDGET = 45
+# 2026-11-06 (#2061): the M6 benchmark pack lands on the nightly row — two anchored pack
+# cases at the four-repeat reserve (16 minutes) beside the retained anchors (44 minutes at
+# 2x) — and spec §17.3's shadow-pool invariant needs one non-anchor live nightly case, which
+# no remaining minute fits at 45 (the arithmetic is in the PR body; tests/ci/
+# test_ci_scenario_select.py::test_the_checked_in_night_has_something_to_shadow fails with
+# any 45-minute arrangement). By owner decision 2026-11-06 (relayed by the M6 orchestrator;
+# flagged prominently in #2061's PR body, the same pattern as the fake budget's 45 -> 120 ->
+# 140), the cap moves 45 -> 60 as a one-time, recorded exception to §17.3's "never raise the
+# cap". Per-case budget.minutes stays le=45; the pack is the only content this lane admits
+# without another owner budget.
+NIGHTLY_MINUTE_BUDGET = 60
 # Fake-only cases run in their own parallel nightly job, outside the live budget (§13 D7).
 # 2026-11-04 (#2045, owner review in the PR): the M6 connector-smoke row adds one required
 # nightly case per supported connector plus one revoked-grant row (3 min each, doubled for

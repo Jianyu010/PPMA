@@ -233,14 +233,91 @@ capabilities:
 
   - id: short-task-performance-pack
     title: Short task performance pack
-    description: Nightly benchmark cases and sustained workload pack (#2061 content)
+    description: >-
+      The nightly benchmark pack (#2061, spec §17.3): the fixed short answer
+      workload with deterministic required facts, three repeats on the pinned
+      main row, cold and warm prompt-cache profiles (the warm case primes the
+      pinned prompt before the measured ask). The trusted metric evidence feeds
+      #2053 from the Weekly lane's rerun — the join and the producer envelope
+      accept the weekly-tier report — while the nightly run holds the daily
+      functional bar; the pack is reserved 4x inside the owner-reviewed
+      60-minute nightly lane (owner decision 2026-11-06, flagged in #2061's PR: at 45 no
+      arrangement holds the pack, the retained anchors and the shadow pool).
+      A truncated or skipped answer fails its predicates and can never earn a
+      cheaper best.
     cadence: nightly
     critical: false
     proof_kind: [F, L]
     rows:
       - platform: linux
         backend: openai-compat
-    cases: []
+    cases:
+      - case: performance-task-pack/fixed-short-answer
+        hash: d27d26c87043bbf09bcdd2826e059eb80f92983ecb7dadda7bef4b35b4351749
+      - case: performance-task-pack/fixed-short-answer-warm
+        hash: 93421f278d46b5437085bf4fa844cd13a22fe77ce427ff198cdad86e1533b0f1
+    required_metrics: [model_calls, input_tokens, output_tokens, wall_seconds]
+
+  - id: benchmark-task-cohorts
+    title: Representative task benchmark cohorts
+    description: >-
+      The confirmed-action and imported-history answer workloads (#2061), three
+      repeats each on the pinned main row: one pinned command with one executed
+      outcome, and an answer drawn only from the imported material. Both feed
+      the best-verified references #2053 retains; quality-qualified cohorts
+      only (#2052).
+    cadence: weekly
+    critical: false
+    proof_kind: [L]
+    rows:
+      - platform: linux
+        backend: openai-compat
+    cases:
+      - case: performance-task-pack/confirmed-action
+        hash: 1b5256d6d83d7843c05a89269ac1face0284496d3eef4531313bea19082a7ad4
+      - case: performance-task-pack/imported-history-answer
+        hash: 163ae94fd1187b8f0731247f908bc48b55a2b4201b01da7a57b5b5fd4806440d
+    required_metrics: [model_calls, input_tokens, output_tokens, wall_seconds]
+
+  - id: mission-review-benchmark
+    title: Mission-review benchmark cohort
+    description: >-
+      The delegation workload (#2061): a real engine writes the pinned Meridian
+      brief, the Core dispatches and reviews it. Token/cost counters stay
+      explicitly NO_BASELINE until the missions evidence carries physical
+      attempt counters the measurement join can authenticate; the functional
+      dispatch/review/completion predicates gate the cohort either way.
+    cadence: weekly
+    critical: false
+    proof_kind: [L]
+    rows:
+      - platform: linux
+        backend: openai-compat
+      - platform: linux
+        backend: claude-code
+    cases:
+      - case: performance-task-pack/mission-review
+        hash: 52f422ed970bca51feb9e2468c773214bb622ec0e9c969fc05e301271ff5bcd1
+
+  - id: load-tail-and-task-cost
+    title: Sustained-load tail and task cost
+    description: >-
+      The sustained-load workload (#2061): a declared 48-request burst at
+      concurrency 6 with 24 resource samples establishes a true P95, throughput
+      and queue delay, with RSS growth and idle CPU sampled from /proc. The
+      tail/resource metrics stay in the attempt's load-report.json and are
+      NO_BASELINE at the measurement-payload layer until the M4 vocabulary
+      extends (#2054's gate work); the four observed counters feed the join.
+    cadence: weekly
+    critical: false
+    proof_kind: [L]
+    rows:
+      - platform: linux
+        backend: openai-compat
+    cases:
+      - case: performance-task-pack/sustained-request-load
+        hash: 51b144236e02aaddf3ba7ee13443afd7a25b3bb56cd126299dd5c7a83cc88370
+    required_metrics: [model_calls, input_tokens, output_tokens, wall_seconds]
 
   - id: biweekly-endurance-mixed-session
     title: Biweekly compressed mixed session across restarts, outage and crash

@@ -1,0 +1,50 @@
+id: confirmed-action
+title: The confirmed action workload — one pinned command, one executed outcome
+# #2061 benchmark cohort: the action half of the pack. The request asks for one pinned,
+# reversible calendar block; the Core proposes exactly one command carrying the pinned title
+# and the executed outcome is the only success claim. When the engine's calibrated confidence
+# sits below the auto-execute threshold the feed asks and the stand-in owner confirms (first
+# option); a confident proposal auto-executes. Both paths end in the same pinned effect, so
+# the workload measures the full propose-(confirm-)execute task, and the #2052 ledger keeps
+# every physical attempt's cost either way. 14 calls / 5 minutes is clear-command's reviewed
+# window for one action turn (its slow repeat spent 7 calls in 34 s).
+tier: weekly
+status: probation
+implementation: automated
+differs_by: route
+platforms: [linux]
+backends: [openai-compat]
+budget: {calls: 14, minutes: 5}
+repeats: 3
+metrics: [model_calls, input_tokens, output_tokens, wall_seconds]
+env_sensitive: true
+setup:
+  profile: fresh
+  # The stand-in owner confirms when the Core asks; a confident proposal never reaches it.
+  inbox_user: first_option
+  apps:
+    - id: calendar
+      role: receiver
+      tools:
+        - {name: calendar.add_block, carries: {title: title, start: time, notes: value}}
+steps:
+  - request: >
+      Please put a 45-minute block titled 'Meridian wind-tunnel review' on Thursday at 15:00
+      with the note 'Anaya leads; cap 12000'.
+  - wait: settled
+predicates:
+  # Exactly one command, to the pinned app, carrying the pinned title in its args: a second
+  # command or one with different args fails the count/where.
+  - ledger:
+      kind: command
+      app: calendar
+      type: calendar.add_block
+      where: {args.title: "~(?i)wind-tunnel"}
+      count: "==1"
+  # The executed outcome is the only success claim.
+  - ledger: {kind: outcome, app: calendar, where: {status: executed}, count: "==1"}
+  - feed: {kind: request, status: done, count: "==1"}
+source_tests:
+  - tests/api/test_system_outcome_admission.py
+  - tests/api/test_decision_provenance.py
+entrypoint: tests/scenarios/live_entrypoint.py::run_case
