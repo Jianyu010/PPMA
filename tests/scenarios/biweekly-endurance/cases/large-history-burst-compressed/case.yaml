@@ -34,6 +34,11 @@ predicates:
   - ledger: {kind: event, type: fake.note, count: "==48"}
   - ledger: {kind: memory, count: ">=48"}
   - ledger: {kind: memory, where: {text: "~attachment-sized note body"}, count: ">=1"}
+  # Exactly-once decisions: every accepted event (48 notes plus the request's own
+  # events) earns exactly one event-triggered decision; a duplicated retry or queue
+  # redelivery pushes the total past 51 and turns the row red. Surface-review
+  # decisions are timing-dependent and deliberately uncounted (#2315's note).
+  - ledger: {kind: decision, where: {trigger.kind: event}, count: "==51"}
   - status: {path: burst.accepted, value: 48}
   - status: {path: burst.max_accept_ms, op: "<=", value: 60000}
   - status: {path: burst.request_accepted, value: true}

@@ -256,7 +256,7 @@ capabilities:
         backend: fake
     cases:
       - case: biweekly-endurance/mixed-session-compressed
-        hash: 45484db3173d1fe086e069bf64753ecfb863d2f5d1f180ead4ff5be8392d3436
+        hash: 7fc926a3168f63faa2150c61c970b7ad42858fd26eb863bae95a3bbb1be469e7
 
   - id: biweekly-endurance-large-history
     title: Biweekly attachment-sized burst history decided once, direct path responsive
@@ -272,7 +272,7 @@ capabilities:
         backend: fake
     cases:
       - case: biweekly-endurance/large-history-burst-compressed
-        hash: 22bbcecfe2939f28ed5c954e0c00d428cec09e6bf5eedc044f9565b30a7f7714
+        hash: 5efb862c142220d3cbe3c797a322a08e7510454ef11bbc91c675df4ea40c8a04
 
   - id: biweekly-endurance-outage-shutdown
     title: Biweekly repeated outage and shutdown cycles lose no accepted work

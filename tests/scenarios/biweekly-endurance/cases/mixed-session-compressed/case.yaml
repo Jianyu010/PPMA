@@ -42,7 +42,7 @@ predicates:
   - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6H2}, count: "==1"}
   - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6H3}, count: "==1"}
   - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6H4}, count: "==1"}
-  - feed: {kind: answer, status: delivered, count: ">=1"}
+  - feed: {kind: answer, status: delivered, count: "==1"}
   - status: {path: engine_faults.dead_calls, value: 5}
   - status: {path: inference.failures.permanent, value: 0}
   - status: {path: state, value: idle}
