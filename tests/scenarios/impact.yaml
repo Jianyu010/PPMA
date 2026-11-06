@@ -181,6 +181,13 @@ entries:
     scenarios: [core-intake-filters]
   - paths: [tests/scenarios/core-surface-size/*]
     scenarios: [core-surface-size]
+  # The biweekly endurance rows' own cases and fixtures move only their scenario; the
+  # trace-long-use manual checklists likewise (the runner's scenarios-fake lane executes
+  # the endurance cases at the biweekly, the manual rows sign off on a desktop).
+  - paths: [tests/scenarios/biweekly-endurance/*]
+    scenarios: [biweekly-endurance]
+  - paths: [tests/scenarios/trace-long-use/*]
+    scenarios: [trace-long-use]
 
   # The M6 benchmark pack's own directory moves its row: the pack case rides the nightly row,
   # the cohorts and the sustained-load row are weekly (#2061).
@@ -193,6 +200,7 @@ entries:
       - apps-sender-receiver-roundtrip
       - backends-same-answer
       - backends-switching
+      - biweekly-endurance
       - commands-and-outcomes
       - connector-calendar
       - connector-confirmed-writes
@@ -221,6 +229,7 @@ entries:
       - runtime-delivery-recovery
       - runtime-engine-outage
       - runtime-restart
+      - trace-long-use
       - workers-lifecycle
 
   # The connector-smoke entrypoint is reservoir plumbing plus per-connector wiring; a change

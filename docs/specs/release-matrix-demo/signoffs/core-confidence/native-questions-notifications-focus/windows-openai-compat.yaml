@@ -1,0 +1,15 @@
+case: core-confidence/native-questions-notifications-focus
+case_hash: c59415babf85dd9170a780faff3f854576bd4e4e2a2d25eaefde4ccbfd2eb0d0
+candidate_sha: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+tester: '@demo-tester'
+platform: {os: windows, version: '11', build: ppma-0.1.2.dev37-synthetic}
+backend: openai-compat
+agent: openai
+model: DeepSeek-V4.1-Flash-1017
+verdict: PASS
+checked: [1, 2, 3, 4, 5, 6]
+notes: >-
+  Synthetic demonstration sign-off. No person ran this checklist and no recording exists; it exists
+  so the matrix can be demonstrated end-to-end without inventing real evidence.
+recording: demo-questions-cassette.zip
+signed_at: 2026-11-03T15:20:00Z

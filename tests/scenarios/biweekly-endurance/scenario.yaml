@@ -1,0 +1,24 @@
+id: biweekly-endurance
+title: Biweekly endurance — long sessions and repeated faults stay bounded
+goal: >
+  The biweekly depth row (#2055) on the frozen candidate: a compressed multi-hour mixed
+  session keeps every request answered and every command accounted across graceful restarts,
+  a crash and an engine outage; an attachment-sized burst history is recorded and decided
+  exactly once with the direct path still responsive; repeated outage/shutdown cycles lose
+  no accepted work; and a disk-full COMMIT rolls back without partial state. These cases pin
+  the functional accounting on the deterministic fake row (D7, zero calls) in compressed
+  time — the multi-hour wall-clock, RSS/disk-bound and native-host variants of the same
+  workloads are live/physical rows whose evidence stays BLOCKED until a lane and target
+  hosts exist (#2054 names the promotion-gate blocker for the benchmark-pack consumption).
+family: runtime
+feature_issue: 2055
+owner: "@Jianyu010"
+status: active
+floor: biweekly
+floor_reason: >-
+  Delivery order 3 biweekly depth (#2055, owner plan 2026-10-29): endurance, history and
+  fault-repetition rows are biweekly-only content beneath the weekly rollback-safety edges.
+  The cases are deterministic (D7 fake row, zero calls) and offline; the wall-clock and
+  native-host variants of the same workloads stay with the live/physical rows.
+hard_invariants: default
+activated_at: 2026-11-06

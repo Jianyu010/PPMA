@@ -1,0 +1,45 @@
+id: repeated-outage-shutdown
+title: Two outage-and-shutdown cycles lose no accepted work and re-issue nothing
+# #2055 biweekly depth (owner plan 2026-10-29 §8.3, `repeated-outage-diskfull-shutdown`,
+# outage/shutdown half): two full cycles of a dead engine, a parked event, a bounded five-
+# attempt burn, restore and a shutdown (graceful, then SIGKILL) must each decide the accepted
+# event exactly once — ten dead-engine calls pinned, no permanent failure, nothing re-issued
+# after recovery. The disk-full half of the same behaviour row lives in
+# `disk-full-commit-rolls-back`; the wall-clock and native-host variants stay BLOCKED until a
+# lane and target hosts exist. Fake row (D7): the park loop, the restart recovery and the
+# Committer run for real over SQLite; only the engine is a scripted offline stub — never live.
+tier: biweekly
+status: probation
+implementation: automated
+differs_by: state
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 10}
+setup:
+  profile: fresh
+steps:
+  - engine: {set: fake}
+  - engine: {set: dead_url}
+  - event: {app: notes, type: fake.note, payload: {text: "first cycle during the outage"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6H5}
+  - wait: {until: {status: {path: engine_faults.dead_calls, value: 5}}, seconds: 60}
+  - engine: {set: restore}
+  - wait: settled
+  - restart: {signal: term}
+  - engine: {set: dead_url}
+  - event: {app: notes, type: fake.note, payload: {text: "second cycle during the outage"}, id: 01J9Z7Y4W3V0A1B2C3D4E5F6H6}
+  - wait: {until: {status: {path: engine_faults.dead_calls, value: 10}}, seconds: 60}
+  - engine: {set: restore}
+  - wait: settled
+  - restart: {signal: kill}
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: "==2"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6H5}, count: "==1"}
+  - ledger: {kind: decision, where: {trigger.ref: 01J9Z7Y4W3V0A1B2C3D4E5F6H6}, count: "==1"}
+  - status: {path: engine_faults.dead_calls, value: 10}
+  - status: {path: inference.failures.permanent, value: 0}
+  - status: {path: state, value: idle}
+source_tests:
+  - tests/api/test_engine_outage_recovery.py
+  - tests/api/test_restart.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case

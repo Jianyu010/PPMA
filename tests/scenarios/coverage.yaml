@@ -318,3 +318,83 @@ capabilities:
       - case: performance-task-pack/sustained-request-load
         hash: 51b144236e02aaddf3ba7ee13443afd7a25b3bb56cd126299dd5c7a83cc88370
     required_metrics: [model_calls, input_tokens, output_tokens, wall_seconds]
+
+  - id: biweekly-endurance-mixed-session
+    title: Biweekly compressed mixed session across restarts, outage and crash
+    description: >-
+      A compressed multi-hour mixed session of app events and a user request keeps every
+      accepted effect decided exactly once across a graceful restart, an engine outage leg
+      and a SIGKILL crash (#2055, `multi-hour-mixed-session`).
+    cadence: biweekly
+    critical: false
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: biweekly-endurance/mixed-session-compressed
+        hash: 7fc926a3168f63faa2150c61c970b7ad42858fd26eb863bae95a3bbb1be469e7
+
+  - id: biweekly-endurance-large-history
+    title: Biweekly attachment-sized burst history decided once, direct path responsive
+    description: >-
+      A burst of 48 attachment-sized notes is recorded and decided exactly once and the user
+      request posted behind it is still accepted and answered with its queue delay recorded
+      (#2055, `large-history-attachments`, compressed functional row).
+    cadence: biweekly
+    critical: false
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: biweekly-endurance/large-history-burst-compressed
+        hash: 5efb862c142220d3cbe3c797a322a08e7510454ef11bbc91c675df4ea40c8a04
+
+  - id: biweekly-endurance-outage-shutdown
+    title: Biweekly repeated outage and shutdown cycles lose no accepted work
+    description: >-
+      Two full cycles of a dead engine, a parked event, a bounded five-attempt burn, restore
+      and a shutdown (graceful then SIGKILL) each decide the accepted event exactly once
+      (#2055, `repeated-outage-diskfull-shutdown`, outage/shutdown half).
+    cadence: biweekly
+    critical: false
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: biweekly-endurance/repeated-outage-shutdown
+        hash: bb0914a72e210063bb336150114c48c6c078ca920eba7472a72462f23c07536e
+
+  - id: biweekly-endurance-disk-full
+    title: Biweekly disk-full COMMIT rolls back whole and recovers
+    description: >-
+      A COMMIT that fails like a full disk rolls the whole unit of work back — no
+      half-written keys, no version bump, no stuck transaction — and the next commit on a
+      healthy connection succeeds against the same file (#2055, disk-failure half).
+    cadence: biweekly
+    critical: false
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: biweekly-endurance/disk-full-commit-rolls-back
+        hash: 39442effed43efcea79c72ed41558ffa6bdd8b54d2c2df5214915e50a1a8cb0c
+
+  - id: biweekly-sandbox-and-document-probe
+    title: Biweekly adversarial document and sandbox confinement probe
+    description: >-
+      An injection-bearing document is framed as untrusted verbatim material, traversal
+      dispatch ids are refused and an artifact path escaping the dispatch workspace fails
+      the run (#2055, `untrusted-document-and-sandbox-probe`).
+    cadence: biweekly
+    critical: false
+    proof_kind: [F]
+    rows:
+      - platform: linux
+        backend: fake
+    cases:
+      - case: missions-dispatch-kinds/sandbox-escape-refused
+        hash: e06da109075081725ac0be57d99171d5bbf140d6c17fac187187ff9195d3ef3b

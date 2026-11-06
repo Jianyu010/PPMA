@@ -1,12 +1,12 @@
 case: core-confidence/semester-long-trace
-case_hash: 81aab4d836fba150f0a53b6987e01204f0f2697b8eebd1e1caeb6af873096f84
+case_hash: 19beb4b1c4072f8b2fc3c86777d3f882e6971d7f6297b891058cf3f7534a6a88
 candidate_sha: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef
 platform: {os: windows, version: '11', build: ppma-0.1.2.dev37-synthetic}
 backend: openai-compat
 agent: openai
 model: DeepSeek-V4.1-Flash-1017
 verdict: PASS
-checked: [1, 2, 3, 4]
+checked: [1, 2, 3, 4, 5, 6]
 notes: >-
   Synthetic demonstration sign-off with no tester: nobody is accountable, so it proves nothing.
 recording: demo-trace-cassette.zip

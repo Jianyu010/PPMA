@@ -1,0 +1,15 @@
+case: trace-long-use/education-cross-app-week
+case_hash: c2d51a80b9be72aa6998adaf19c9a08228ba52125414b96f731202a261b1423a
+candidate_sha: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+tester: '@demo-tester'
+platform: {os: windows, version: '11', build: ppma-0.1.2.dev37-synthetic}
+backend: openai-compat
+agent: openai
+model: DeepSeek-V4.1-Flash-1017
+verdict: PASS
+checked: [1, 2, 3, 4, 5]
+notes: >-
+  Synthetic demonstration sign-off. No person ran this checklist and no recording exists; it exists
+  so the matrix can be demonstrated end-to-end without inventing real evidence.
+recording: demo-education-week-cassette.zip
+signed_at: 2026-11-03T15:20:00Z

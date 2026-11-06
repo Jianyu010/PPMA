@@ -133,6 +133,10 @@ def _mutated(case: Case, **fields: Any) -> dict[str, Any]:
         "switch-mid-run-remembers-settings-key-and-trust",
         "switch-mid-run-keeps-answering",
         "offline-stub-agree-on-the-answer",
+        # #2055 biweekly endurance rows run the same entrypoint on the fake row.
+        "mixed-session-compressed",
+        "large-history-burst-compressed",
+        "repeated-outage-shutdown",
     ],
 )
 def test_a_new_weekly_case_runs_end_to_end_on_the_fake_row(tmp_path: Path, case_id: str) -> None:
@@ -386,12 +390,15 @@ def test_every_runtime_case_is_automated_and_admitted() -> None:
         "duplicate-outcome-settles-once",
         "gateway-429-retries-connected",
         "graceful-restart-keeps-state-quiet",
+        "large-history-burst-compressed",
         "malformed-answer-fails-permanent-no-retry",
+        "mixed-session-compressed",
         "money-liability-kept-across-switch-and-restart",
         "offline-stub-agree-on-the-answer",
         "outage-pending-then-restored",
         "outcome-settles-command-after-restart",
         "rejected-outcome-never-claims-completed",
+        "repeated-outage-shutdown",
         "replay-fails-closed-on-changed-context",
         "switch-mid-run-keeps-answering",
         "switch-mid-run-remembers-settings-key-and-trust",
@@ -412,12 +419,15 @@ def test_every_runtime_case_is_automated_and_admitted() -> None:
             "duplicate-outcome-settles-once": "weekly",
             "gateway-429-retries-connected": "weekly",
             "graceful-restart-keeps-state-quiet": "nightly",
+            "large-history-burst-compressed": "biweekly",
             "malformed-answer-fails-permanent-no-retry": "weekly",
+            "mixed-session-compressed": "biweekly",
             "money-liability-kept-across-switch-and-restart": "weekly",
             "offline-stub-agree-on-the-answer": "weekly",
             "outage-pending-then-restored": "weekly",
             "outcome-settles-command-after-restart": "weekly",
             "rejected-outcome-never-claims-completed": "weekly",
+            "repeated-outage-shutdown": "biweekly",
             "replay-fails-closed-on-changed-context": "weekly",
             "switch-mid-run-keeps-answering": "weekly",
             "switch-mid-run-remembers-settings-key-and-trust": "weekly",
@@ -454,6 +464,9 @@ def test_a_tampered_expectation_fails_instead_of_passing(tmp_path: Path) -> None
         "switch-mid-run-keeps-answering",
         "switch-mid-run-remembers-settings-key-and-trust",
         "timeout-retries-bounded-then-connected",
+        # #2055 biweekly endurance rows with pinned event ids.
+        "mixed-session-compressed",
+        "repeated-outage-shutdown",
     ],
 )
 def test_every_event_has_an_exact_linked_decision_predicate(case_id: str) -> None:

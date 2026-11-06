@@ -1,0 +1,30 @@
+id: disk-full-commit-rolls-back
+title: A disk-full COMMIT rolls back whole and the store recovers when space returns
+# #2055 biweekly depth (owner plan 2026-10-29 §8.3, `repeated-outage-diskfull-shutdown`,
+# disk half): the Core's durability contract under a full disk is pinned at the checked-in
+# storage seam — a COMMIT that fails "database or disk is full" must roll the whole unit of
+# work back (no half-written keys, no version bump, no stuck transaction), and the next
+# commit on a healthy connection must succeed against the same file. A real full disk on a
+# target host stays BLOCKED: no physical lane exists yet. In-suite row: the pytest
+# entrypoint runs offline (invariant 12, no model call) and exports its observations.
+tier: biweekly
+status: probation
+implementation: in-suite
+differs_by: state
+platforms: [linux]
+backends: [fake]
+budget: {calls: 1, minutes: 3}
+setup:
+  profile: fake
+  state_source: the storage adapter's BEGIN IMMEDIATE commit and its failure-path rollback
+  pytest_entrypoint: tests/storage/adapters/test_sqlite_disk_full.py::test_disk_full_commit_rolls_back_and_recovers
+steps:
+  - request: commit a baseline record, fail the next COMMIT like a full disk, verify rollback and recovery
+  - wait: settled
+predicates:
+  - missions: {path: disk_full_commit_raised, value: true}
+  - missions: {path: disk_full_no_partial_state, value: true}
+  - missions: {path: disk_full_recovered_after_space, value: true}
+source_tests:
+  - tests/storage/adapters/test_sqlite_disk_full.py
+entrypoint: tests/scenarios/missions_run.py::run

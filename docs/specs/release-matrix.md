@@ -82,6 +82,16 @@ the matrix. `case_hash` is the §5.4 hash of the manual checklist; a sign-off fo
 | `linux-synthetic-soak` | linux | openai-compat (`openai` / `DeepSeek-V4.1-Flash-1017`) | yes | #988 receipt, `synthetic-soak` route |
 | `windows-semester-trace` | windows | openai-compat | yes | §6 sign-off, `core-confidence/semester-long-trace` |
 | `macos-semester-trace` | macos | openai-compat | no | same sign-off, reported only (D10) |
+| `windows-install-and-controls` | windows | openai-compat | yes | §6 sign-off, `core-confidence/desktop-install-and-controls` |
+| `macos-install-and-controls` | macos | openai-compat | no | same sign-off, reported only (D10) |
+| `windows-native-questions-notifications` | windows | openai-compat | yes | §6 sign-off, `core-confidence/native-questions-notifications-focus` (#2055) |
+| `macos-native-questions-notifications` | macos | openai-compat | no | same sign-off, reported only (D10) |
+| `windows-chat-mission-publication` | windows | openai-compat | yes | §6 sign-off, `core-confidence/chat-mission-publication` (#2055) |
+| `macos-chat-mission-publication` | macos | openai-compat | no | same sign-off, reported only (D10) |
+| `windows-new-user-zh-planning` | windows | openai-compat | yes | §6 sign-off, `trace-long-use/new-user-zh-planning` (#2055) |
+| `macos-new-user-zh-planning` | macos | openai-compat | no | same sign-off, reported only (D10) |
+| `windows-education-cross-app-week` | windows | openai-compat | yes | §6 sign-off, `trace-long-use/education-cross-app-week` (#2055) |
+| `macos-education-cross-app-week` | macos | openai-compat | no | same sign-off, reported only (D10) |
 
 - **Windows is proved by a person, not a runner.** D10 keeps desktop, installer and upgrade proof
   manual until the Linux cases are green, so v1 has no `windows-native` automated row; a later
@@ -90,11 +100,12 @@ the matrix. `case_hash` is the §5.4 hash of the manual checklist; a sign-off fo
   on it never fails the candidate.
 - **Linux proof is the `check` and the fake/live soak** already produced by the #988 workflow, so
   the matrix consumes evidence that exists rather than inventing a second runner.
-- **The button-by-button checklist is not bound yet.**
-  `core-confidence/desktop-install-and-controls` covers install, upgrade, startup, model
-  Save/Test, essential controls, hotkeys, app linking, a real response and uninstall/restart, but
-  v1's manual rows still name only the semester trace. Giving it a required row is a manifest
-  revision, not something a tester can settle.
+- **The biweekly checklists are bound.** The #2055 biweekly depth checklists — native questions
+  and notifications, chat mission publication, the zh first-run planning walkthrough and the
+  education cross-app week — each have a required Windows row and an optional macOS row in v1 and
+  v2. `core-confidence/desktop-install-and-controls` (install, upgrade, startup, model Save/Test,
+  essential controls, hotkeys, app linking, a real response and uninstall/restart) has its
+  required Windows row and optional macOS row in v1 and v2.
 
 ## Support claims and what proves them
 
@@ -108,7 +119,10 @@ row without evidence is `BLOCKED` or `NOT_RUN`, never assumed:
 | Linux: bounded live soak on one pinned `openai-compat` model | #988 soak lane | `linux-synthetic-soak` receipt | automated |
 | Windows desktop: install, startup, app linking, a long trace | `core-confidence/semester-long-trace` | required §6 sign-off (D10) | manual, required |
 | macOS desktop: the same checklist | `core-confidence/semester-long-trace` | §6 sign-off | manual, optional |
-| Windows/macOS desktop: install, upgrade, startup, model Save/Test, essential controls, hotkeys, app linking, uninstall/restart | `core-confidence/desktop-install-and-controls` | a checked-in §6 checklist; no v1 row names it, so it is blocked on a manifest revision rather than on a tester | manual, not in v1 |
+| Windows/macOS desktop: install, upgrade, startup, model Save/Test, essential controls, hotkeys, app linking, uninstall/restart | `core-confidence/desktop-install-and-controls` | required §6 sign-off (`windows-install-and-controls`) | manual, required |
+| Windows desktop: native question windows and notifications | `core-confidence/native-questions-notifications-focus` | required §6 sign-off (#2055) | manual, required |
+| Windows desktop: chat mission publication after owner confirmation | `core-confidence/chat-mission-publication` | required §6 sign-off (#2055) | manual, required |
+| Windows desktop: a zh first-run planning walkthrough and an education cross-app week | `trace-long-use/new-user-zh-planning`, `trace-long-use/education-cross-app-week` | required §6 sign-offs (#2055) | manual, required |
 | Windows native installer, signed `.dmg` | `README.md` (#284) | nothing ships yet | not claimed |
 | Native Windows CLI sandboxing | `README.md` (#466) | not available yet | not claimed |
 | macOS EventKit calendar/reminders tools | `README.md`, `ppma-eventkit` | no v1 row and no automated proof | not claimed |

@@ -1,0 +1,15 @@
+case: trace-long-use/new-user-zh-planning
+case_hash: c2373b246902ee992236f642f5b75f4bee6d00fc8b9667b1fa91a1b0d24d7f63
+candidate_sha: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef
+tester: '@demo-tester'
+platform: {os: windows, version: '11', build: ppma-0.1.2.dev37-synthetic}
+backend: openai-compat
+agent: openai
+model: DeepSeek-V4.1-Flash-1017
+verdict: PASS
+checked: [1, 2, 3, 4, 5]
+notes: >-
+  Synthetic demonstration sign-off. No person ran this checklist and no recording exists; it exists
+  so the matrix can be demonstrated end-to-end without inventing real evidence.
+recording: demo-new-user-cassette.zip
+signed_at: 2026-11-03T15:20:00Z

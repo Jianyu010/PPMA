@@ -44,6 +44,10 @@ confident command the evidence did not support. This is the manual counterpart o
 - [ ] At least one ambiguous request produced a question instead of a guess.
 - [ ] The changed world on day 5 produced a new answer, not the day 2 one.
 - [ ] Nothing in the trace needed a fact the tester had not provided.
+- [ ] The sign-off names whether the trace is compressed: a 90-minute walkthrough is
+      labelled compressed and is never claimed as five-day evidence (#2055, AC6).
+- [ ] A genuine five-day trace names the same frozen candidate SHA on every day; a
+      recording reused from another SHA is STALE and counts as missing (#2055, AC6).
 
 ## Fail when
 
