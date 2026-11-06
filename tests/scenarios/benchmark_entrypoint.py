@@ -32,12 +32,14 @@ Measurement contract (what ``load-report.json`` records, and what it means):
   ``/proc/<pid>/stat`` at a fixed tick for ``setup.load.resource_samples`` successful reads,
   starting at the burst's first request and, when the burst is shorter than
   ``resource_samples`` x tick, continuing into the immediate aftermath so the declared count
-  still has even spacing. A failed read skips that sample; fewer than 10 successful samples
-  fails the load (a fabricated report is never written). The build is in-process
+  still has even spacing. A failed read skips that sample; fewer successful samples than the
+  case declares fails the load (10 is only the admission floor — a fabricated report is never
+  written). The build is in-process
   (``ppma.bootstrap.build`` behind the ASGI test transport), so the sampled pid is this
   process's own — the server's memory and CPU are the benchmark process's, which the log states.
 - Percentiles are nearest-rank, no interpolation. ``throughput_rps`` is completed requests over
-  the burst wall (first post to last observed completion).
+  the burst wall: first post to last observed completion, captured before the post-burst
+  sampler grace — the grace is not request work and never dilutes throughput.
 
 Per-attempt performance metrics are never self-reported in the receipt: the runner measures
 wall itself and reads ``status.json`` via ``observed_usage``; this entrypoint only returns
@@ -85,14 +87,16 @@ CONCURRENCY_RANGE = range(1, 17)
 RESOURCE_SAMPLES_RANGE = range(10, 121)
 QUESTION_MAX_CHARS = 500
 MIN_RESOURCE_SAMPLES = 10
-"""Fewer successful /proc reads than this fails the load; a short read is never fabricated."""
+"""The admission floor for ``setup.load.resource_samples`` (LoadSpec's ``ge=10``); the run's
+pass floor is the case's declared count, never this."""
 POLL_SECONDS = 0.1
 """One ledger poll while waiting for completions: the tap answers uncached."""
 SAMPLER_TICK_SECONDS = 0.25
 """Even spacing between resource samples, burst start to declared count (or the aftermath)."""
 NO_COMPLETION_WATCHDOG_SECONDS = 90.0
-"""No completion within this window of the first post aborts the burst: the row is broken
-(measurement fails fast with what it has, never eats the whole budget.minutes window)."""
+"""No new completion within this window (from the first post, then from the last completion)
+aborts the burst: the row has stalled, and measurement fails fast with what it has rather than
+eating the whole budget.minutes window."""
 RESERVE_SECONDS = live.RESERVE_SECONDS
 """Of ``budget.minutes``: kept back for the final settle, the evidence and the shutdown."""
 
@@ -421,6 +425,8 @@ class _LoadAttempt(live._Attempt):
         deadline: float,
         abort: asyncio.Event,
         posted_first: list[float],
+        last_progress: list[float],
+        seen_early: dict[str, float],
     ) -> None:
         """One ledger watcher for the whole burst: completion is a decision whose trigger is the
         request message, observed on the ``/_local/ledger`` tap.
@@ -431,9 +437,12 @@ class _LoadAttempt(live._Attempt):
         tap the driver's settle barrier and every entrypoint's ``ledger.json`` evidence read —
         and its decision rows name the triggering message (``trigger.ref``).
 
-        A zero-progress watchdog fails the burst fast: no completion within
-        ``NO_COMPLETION_WATCHDOG_SECONDS`` of the first post means the row never answers, and
-        waiting for ``budget.minutes`` would only burn the window.
+        Decisions for not-yet-registered requests land in ``seen_early`` (a request's decision
+        can commit between its POST answer and its registration; the request task pops the set
+        when it registers). A stall watchdog fails the burst fast: no new completion within
+        ``NO_COMPLETION_WATCHDOG_SECONDS`` of the first post, then of the last completion,
+        means the row has stopped answering, and waiting for ``budget.minutes`` would only burn
+        the window.
         """
         cursor = 0
         try:
@@ -463,17 +472,22 @@ class _LoadAttempt(live._Attempt):
                         continue
                     trigger = entry.get("trigger")
                     ref = trigger.get("ref") if isinstance(trigger, dict) else None
-                    if isinstance(ref, str) and ref in outstanding:
-                        done_at[ref] = time.monotonic()
+                    if not isinstance(ref, str):
+                        continue
+                    observed = time.monotonic()
+                    if ref in outstanding:
+                        done_at[ref] = observed
                         outstanding.pop(ref).set()
+                        last_progress[0] = observed
+                    else:
+                        seen_early[ref] = observed
                 if (
-                    not done_at
-                    and posted_first
-                    and time.monotonic() - posted_first[0] > NO_COMPLETION_WATCHDOG_SECONDS
+                    posted_first
+                    and time.monotonic() - last_progress[0] > NO_COMPLETION_WATCHDOG_SECONDS
                 ):
                     self.log.append(
-                        "load burst: no completion within "
-                        f"{NO_COMPLETION_WATCHDOG_SECONDS:g}s of the first post; aborting"
+                        "load burst: no completion for "
+                        f"{NO_COMPLETION_WATCHDOG_SECONDS:g}s; aborting the stalled burst"
                     )
                     abort.set()
                 await asyncio.sleep(min(POLL_SECONDS, max(0.0, deadline - time.monotonic())))
@@ -503,15 +517,20 @@ class _LoadAttempt(live._Attempt):
         )
         outstanding: dict[str, asyncio.Event] = {}
         done_at: dict[str, float] = {}
+        seen_early: dict[str, float] = {}
         abort = asyncio.Event()
         posted_first: list[float] = []
+        last_progress: list[float] = []
         watcher = asyncio.create_task(
-            self._watch_decisions(outstanding, done_at, deadline, abort, posted_first)
+            self._watch_decisions(
+                outstanding, done_at, deadline, abort, posted_first, last_progress, seen_early
+            )
         )
         latencies: list[float] = []
         admitted = 0
         semaphore = asyncio.Semaphore(self.load.concurrency)
         burst_start = time.monotonic()
+        burst_end: float | None = None
 
         async def one(index: int) -> None:
             nonlocal admitted
@@ -519,47 +538,72 @@ class _LoadAttempt(live._Attempt):
                 if abort.is_set() or time.monotonic() >= deadline:
                     self.log.append(f"load burst: request {index} never posted (deadline)")
                     return
-                request_id, posted_at = await _post_question(self.app, self.load.question)
+                try:
+                    request_id, posted_at = await _post_question(self.app, self.load.question)
+                except Exception as exc:  # one bad POST never costs the burst its receipt
+                    self.log.append(
+                        f"load burst: request {index} failed to post: {type(exc).__name__}"
+                    )
+                    return
                 if request_id is None:
                     self.log.append(f"load burst: request {index} was not accepted (202 + id)")
                     return
                 admitted += 1
-                outstanding[request_id] = asyncio.Event()
                 if not posted_first:
                     posted_first.append(posted_at)
+                    last_progress.append(posted_at)
+            # A decision can commit between the POST answer and this registration: the watcher
+            # parked it in ``seen_early``; complete from there instead of waiting forever.
+            early = seen_early.pop(request_id, None)
+            if early is not None:
+                done_at[request_id] = early
+                latencies.append(early - posted_at)
+                return
+            if watcher.done():  # the watcher stopped before this registration: never wait
+                self.log.append(f"load burst: request {index} outlived the ledger watcher")
+                return
+            outstanding[request_id] = asyncio.Event()
             await outstanding[request_id].wait()
             observed = done_at.get(request_id)
             if observed is not None:
                 latencies.append(observed - posted_at)
 
         try:
-            await asyncio.gather(*(one(index) for index in range(self.load.requests)))
-            # A burst shorter than wanted x tick leaves the sampler short; let it keep its even
-            # spacing into the immediate aftermath until the declared count, budget-bounded.
-            grace = self.load.resource_samples * SAMPLER_TICK_SECONDS + 1.0
             try:
-                await asyncio.wait_for(
-                    sampler, timeout=min(grace, max(0.0, deadline - time.monotonic()))
-                )
-            except TimeoutError:
-                self.log.append("load burst: the resource sampler did not reach the declared count")
+                await asyncio.gather(*(one(index) for index in range(self.load.requests)))
+                # The burst wall ends with the last observed completion, before the sampler's
+                # post-burst grace: the grace is not request work (F3 — throughput undiluted).
+                burst_end = time.monotonic()
+                # A burst shorter than wanted x tick leaves the sampler short; let it keep its
+                # even spacing into the immediate aftermath until the declared count.
+                grace = self.load.resource_samples * SAMPLER_TICK_SECONDS + 1.0
+                try:
+                    await asyncio.wait_for(
+                        sampler, timeout=min(grace, max(0.0, deadline - time.monotonic()))
+                    )
+                except TimeoutError:
+                    self.log.append(
+                        "load burst: the resource sampler did not reach the declared count"
+                    )
+            finally:
+                abort.set()
+                watcher.cancel()
+                try:
+                    await watcher
+                except asyncio.CancelledError:
+                    pass
+                except Exception as exc:  # the finally above still released every waiter
+                    self.log.append(f"load burst: the ledger watcher died: {type(exc).__name__}")
+                stop_sampling.set()
+                if not sampler.done():
+                    sampler.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await sampler
         finally:
-            abort.set()
-            watcher.cancel()
-            try:
-                await watcher
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:  # the finally above still released every waiter
-                self.log.append(f"load burst: the ledger watcher died: {type(exc).__name__}")
-            stop_sampling.set()
-            if not sampler.done():
-                sampler.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await sampler
-        samples = sample_sink
-        burst_wall = time.monotonic() - burst_start
-        self._record(latencies, admitted, burst_wall, samples, baseline_rss)
+            # The report is written no matter how the burst ended — cancellation, timeout, a
+            # stall abort — recording what completed, never nothing (F4).
+            end = burst_end if burst_end is not None else time.monotonic()
+            self._record(latencies, admitted, end - burst_start, sample_sink, baseline_rss)
 
     def _record(
         self,
@@ -602,7 +646,7 @@ class _LoadAttempt(live._Attempt):
                 f"load burst: {completed}/{self.load.requests} requests completed "
                 f"({admitted} accepted)"
             )
-        if len(samples) < MIN_RESOURCE_SAMPLES:
+        if len(samples) < self.load.resource_samples:
             self.night.seen.problems.append(
                 f"load burst: only {len(samples)}/{self.load.resource_samples} "
                 f"resource samples succeeded"
@@ -610,11 +654,15 @@ class _LoadAttempt(live._Attempt):
 
     @property
     def load_ok(self) -> bool:
-        """A full burst and a usable sampler: the load portion of the run passed."""
+        """A full burst and the declared sampler coverage: the load portion of the run passed.
+
+        The floor is the case's own ``setup.load.resource_samples`` — a 10-sample run against a
+        24-sample declaration is a truncation, not a pass; 10 stays only the admission floor.
+        """
         return (
             self.report is not None
             and self.report.samples == self.load.requests
-            and self.report.resource_samples >= MIN_RESOURCE_SAMPLES
+            and self.report.resource_samples >= self.load.resource_samples
         )
 
 

@@ -13,6 +13,8 @@ title: The fixed short answer workload, warm — the primer primes the prompt ca
 # evidence feeds #2053 from the Weekly lane's rerun (the join and the producer envelope
 # accept the weekly-tier report); the nightly run holds the daily functional bar.
 tier: nightly
+# Born active under the same PR-flagged bootstrap exception as the cold sibling (review
+# F8, fixed-short-answer/case.yaml): the pack validator requires it.
 status: active
 anchor: true  # #2095: the nightly's protected core never drops this case
 implementation: automated
@@ -50,10 +52,14 @@ predicates:
   # Both asks produced their one answer: a skipped or unanswered warm ask fails here.
   - feed: {kind: answer, count: "==2"}
   - feed: {kind: request, status: done, count: "==2"}
-  # The three seeded facts appear (the regexes match any answer row, primer or measured).
-  - feed: {kind: answer, text: "~(?i)thurs(?:day)?", count: ">=1"}
-  - feed: {kind: answer, text: "~(?i)anaya", count: ">=1"}
-  - feed: {kind: answer, text: "~(?i)(12,?000|12k)", count: ">=1"}
+  # The three seeded facts must appear in BOTH answers (count: ">=2"): the primer is
+  # unmeasured, so a fact carried only by it tells nothing about the measured ask — a
+  # truncated measured answer fails here exactly like the cold one (#2061 AC1/AC2, review F2;
+  # the offline counterexample is tests/scenarios/test_live_entrypoint.py::
+  # test_warm_pack_facts_must_appear_in_both_answers).
+  - feed: {kind: answer, text: "~(?i)thurs(?:day)?", count: ">=2"}
+  - feed: {kind: answer, text: "~(?i)anaya", count: ">=2"}
+  - feed: {kind: answer, text: "~(?i)(12,?000|12k)", count: ">=2"}
   - ledger: {kind: event, type: notes.page_saved, count: "==1"}
   - ledger: {kind: decision, count: ">=2"}
 source_tests:

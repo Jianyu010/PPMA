@@ -19,7 +19,6 @@ from typing import Any
 import pytest
 
 from tests.scenarios import benchmark_entrypoint as benchmark
-from tests.scenarios import live_entrypoint
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case, Scenario, load_reservoir
 
@@ -245,9 +244,7 @@ def test_an_unsupported_case_is_refused_before_any_build(
     change: dict[str, Any],
     reason: str,
 ) -> None:
-    monkeypatch.setattr(
-        live_entrypoint, "build", lambda *a, **k: pytest.fail("built a refused case")
-    )
+    monkeypatch.setattr(benchmark, "build", lambda *a, **k: pytest.fail("built a refused case"))
     body = _rehearsal_case(SMALL_LOAD)
     body.update(change)
     receipt = benchmark.run_case(body, _fake_context(tmp_path))
@@ -259,9 +256,7 @@ def test_an_unsupported_case_is_refused_before_any_build(
 def test_a_case_without_load_is_refused_before_any_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        live_entrypoint, "build", lambda *a, **k: pytest.fail("built a refused case")
-    )
+    monkeypatch.setattr(benchmark, "build", lambda *a, **k: pytest.fail("built a refused case"))
     body = _rehearsal_case(SMALL_LOAD)
     del body["setup"]["load"]
     receipt = benchmark.run_case(body, _fake_context(tmp_path))
@@ -270,19 +265,43 @@ def test_a_case_without_load_is_refused_before_any_build(
     assert "load" in receipt["blocked"]
 
 
-def test_a_live_backend_is_blocked_before_any_build(tmp_path: Path) -> None:
-    case = _rehearsal_case(SMALL_LOAD)
-    receipt = benchmark.run_case(
-        case,
-        {
-            "backend": "openai-compat",
-            "agent": "openai",
-            "max_calls": 10,
-            "artifact_dir": str(tmp_path),
-        },
+def test_a_live_row_admits_before_build_and_validates_its_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Admission has no pre-build live refusal: a valid live context reaches the build.
+
+    The build is patched to raise, so the test stays zero-call: (a) an out-of-range live call
+    budget raises its budget ValueError before the build raiser can fire; (b) a valid live
+    context proceeds to the build — the raiser firing proves admission did not decline it.
+    """
+    monkeypatch.setattr(
+        benchmark,
+        "build",
+        lambda *a, **k: pytest.fail("the build ran; this test must stay zero-call"),
     )
-    assert set(receipt) == {"blocked", "calls_used"}
-    assert receipt["calls_used"] == 0
+    case = _rehearsal_case(SMALL_LOAD)
+    with pytest.raises(ValueError, match="call budget"):
+        benchmark.run_case(
+            case,
+            {
+                "backend": "openai-compat",
+                "agent": "openai",
+                "max_calls": 10**9,  # far above the case's own budget.calls
+                "artifact_dir": str(tmp_path),
+            },
+        )
+    # pytest.fail's Failed derives from BaseException, so attempt()'s `except Exception` around
+    # the build cannot swallow it: it must propagate out of run_case for this assertion.
+    with pytest.raises(pytest.fail.Exception, match="zero-call"):
+        benchmark.run_case(
+            case,
+            {
+                "backend": "openai-compat",
+                "agent": "openai",
+                "max_calls": 10,
+                "artifact_dir": str(tmp_path),
+            },
+        )
 
 
 def test_a_missing_artifact_directory_raises(tmp_path: Path) -> None:

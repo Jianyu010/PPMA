@@ -255,7 +255,7 @@ capabilities:
       - case: performance-task-pack/fixed-short-answer
         hash: d27d26c87043bbf09bcdd2826e059eb80f92983ecb7dadda7bef4b35b4351749
       - case: performance-task-pack/fixed-short-answer-warm
-        hash: e30be5618b8c804ce1dedf6ebf03fa9835309e44c7ee4e7d99093667959a5e80
+        hash: 93421f278d46b5437085bf4fa844cd13a22fe77ce427ff198cdad86e1533b0f1
     required_metrics: [model_calls, input_tokens, output_tokens, wall_seconds]
 
   - id: benchmark-task-cohorts
@@ -276,7 +276,7 @@ capabilities:
       - case: performance-task-pack/confirmed-action
         hash: 1b5256d6d83d7843c05a89269ac1face0284496d3eef4531313bea19082a7ad4
       - case: performance-task-pack/imported-history-answer
-        hash: 893d41f76d8317a7fb4a4e18379d7ace0fa751bd9e05a0e29bd06f04e33c98fc
+        hash: 163ae94fd1187b8f0731247f908bc48b55a2b4201b01da7a57b5b5fd4806440d
     required_metrics: [model_calls, input_tokens, output_tokens, wall_seconds]
 
   - id: mission-review-benchmark

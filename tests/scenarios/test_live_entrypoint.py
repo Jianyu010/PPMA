@@ -800,6 +800,22 @@ def test_grounded_answer_predicates_accept_valid_paraphrases() -> None:
         assert results == [True] * len(predicates), case_id
 
 
+def test_warm_pack_facts_must_appear_in_both_answers() -> None:
+    """#2061 review F2: the warm pack's facts are declared ``>=2`` so the unmeasured primer
+    cannot satisfy them — a measured answer that truncates or drops a fact fails even when
+    the primer carried everything, and losing exactly one fact fails exactly that predicate."""
+    predicates = _text_predicates("fixed-short-answer-warm")
+    assert [p["feed"]["count"] for p in predicates] == [">=2"] * 3
+    complete = "The review moved to Thursday at 15:00, led by Anaya Raman, cap 12000."
+    assert live.evaluate(predicates, [], _answer_feed(complete, complete)) == [True] * 3
+    # The measured answer keeps the day but drops the lead and the cap: only the day passes.
+    truncated = "The review is on Thursday at 15:00."
+    assert live.evaluate(predicates, [], _answer_feed(complete, truncated)) == [True, False, False]
+    # Losing exactly one fact fails exactly that predicate.
+    no_cap = "The review moved to Thursday at 15:00, led by Anaya Raman."
+    assert live.evaluate(predicates, [], _answer_feed(complete, no_cap)) == [True, True, False]
+
+
 def test_the_exactly_one_answer_count_refuses_a_double_or_missing_answer() -> None:
     """#2041: a request answered twice (an acknowledgement plus a reply) or never answered
     breaks the ``==1`` count the single-request anchors declare."""

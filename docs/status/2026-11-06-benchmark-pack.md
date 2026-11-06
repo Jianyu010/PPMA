@@ -18,7 +18,11 @@
   M6 orchestrator, flagged prominently in the PR; the same pattern as the fake budget's
   45 -> 120 -> 140): at 45 minutes no arrangement holds the pack, the retained anchors and
   the impact selection's shadow pool — the pack is exactly reserved at 60. It is a one-time,
-  recorded exception to §17.3's "never raise the cap", noted in the spec. The trusted metric
+  recorded exception to §17.3's "never raise the cap", noted in the spec. The two pack
+  cases are born `active` under a second PR-flagged exception (review F8): the pack
+  validator requires active pack cases, while every other live row case still lands
+  probation — relaxing the validator would reverse reviewed finding F15 (#2039), so the
+  exception is recorded in the case files, the PR body and here. The trusted metric
   evidence feeds #2053
   from the Weekly lane's rerun (the join and the producer envelope accept the
   weekly-tier report); the nightly run holds the daily functional bar. `tests/ci/

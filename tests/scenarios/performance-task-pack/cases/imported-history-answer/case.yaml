@@ -30,7 +30,7 @@ predicates:
   # The distinguishing imported facts, absent from the question, reach the answer's text.
   - feed: {kind: answer, text: "~(?i)april 18", count: ">=1"}
   - feed: {kind: answer, text: "~(?i)berto", count: ">=1"}
-  - ledger: {kind: event, type: import.completed, count: "==1"}
+  - ledger: {kind: event, type: import.finished, count: "==1"}
 source_tests:
   - tests/scenarios/test_live_entrypoint.py
   - tests/api/test_imports.py

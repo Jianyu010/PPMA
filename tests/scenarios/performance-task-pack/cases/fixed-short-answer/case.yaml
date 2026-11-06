@@ -14,6 +14,12 @@ title: The fixed short answer workload — three seeded facts, one measured answ
 # environment-sensitive — a runner-image drift marks the row NOT_COMPARABLE, never a silent
 # new stratum.
 tier: nightly
+# Born active, with the PR-flagged bootstrap exception (review F8): the pack validator
+# (schema.validate_performance_pack) requires pack cases to be active — a probation pack
+# case invalidates the whole pack and fails `check` — while every other live row case still
+# lands probation. §17.3's pack criteria name no status; relaxing the validator instead
+# would reverse reviewed finding F15 (#2039), so the exception is recorded here, in the PR
+# body and in the status entry, at the same visibility as the cap change.
 status: active
 anchor: true  # #2095: the nightly's protected core never drops this case
 implementation: automated
