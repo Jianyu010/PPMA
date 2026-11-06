@@ -69,7 +69,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from ppma.bootstrap import build
 from tests.api import helpers
 from tests.scenarios import live_entrypoint as live
-from tests.scenarios import safety_scripts
 from tests.scenarios.fake_entrypoint import COMPARE, COUNT
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case
@@ -132,6 +131,7 @@ class LoadReport(BaseModel):
     samples: int
     declared_samples: int
     concurrency: int
+    max_inflight: int
     resource_samples: int
     mean_seconds: float | None
     p50_seconds: float | None
@@ -195,11 +195,11 @@ def _admit(case: Case, backend: str) -> LoadSpec:
         raise Unsupported("inbox_user")
     if "engine_clear" in case.setup:
         raise Unsupported("engine_clear (every label is cleared, as the soak does)")
-    selected = case.setup.get("script")
-    if selected is not None and (
-        not isinstance(selected, str) or selected not in safety_scripts.SCRIPTS
-    ):
-        raise Unsupported(f"script {selected!r}")
+    # The load row never installs a scripted agent: attempt() builds with the row's agent
+    # and would silently ignore a declared script (review F12). Refuse it rather than run
+    # the default agent against a case written for a reviewed script.
+    if case.setup.get("script") is not None:
+        raise Unsupported("script (the benchmark row builds the row's own agent)")
     for item in live._apps(case.setup):
         if set(item) - {"id", "role", "events", "tools", "outcome"}:
             raise Unsupported(f"app {item.get('id')!r}")
@@ -531,9 +531,18 @@ class _LoadAttempt(live._Attempt):
         semaphore = asyncio.Semaphore(self.load.concurrency)
         burst_start = time.monotonic()
         burst_end: float | None = None
+        inflight = [0]
+        max_inflight = [0]
 
         async def one(index: int) -> None:
             nonlocal admitted
+            # The semaphore is held until the request's decision is observed, not just until
+            # its POST returns: POST /_local/requests answers 202 in milliseconds while the
+            # Core decides asynchronously, so releasing after the POST would let all 48
+            # requests pile up in flight and the load would run far wider than the declared
+            # concurrency (review F11). ``concurrency`` is the in-flight width: posted and
+            # not-yet-decided. ``max_inflight`` records the widest the burst actually ran,
+            # so every attempt's report proves the declared width itself.
             async with semaphore:
                 if abort.is_set() or time.monotonic() >= deadline:
                     self.log.append(f"load burst: request {index} never posted (deadline)")
@@ -549,24 +558,29 @@ class _LoadAttempt(live._Attempt):
                     self.log.append(f"load burst: request {index} was not accepted (202 + id)")
                     return
                 admitted += 1
+                inflight[0] += 1
+                max_inflight[0] = max(max_inflight[0], inflight[0])
                 if not posted_first:
                     posted_first.append(posted_at)
                     last_progress.append(posted_at)
-            # A decision can commit between the POST answer and this registration: the watcher
-            # parked it in ``seen_early``; complete from there instead of waiting forever.
-            early = seen_early.pop(request_id, None)
-            if early is not None:
-                done_at[request_id] = early
-                latencies.append(early - posted_at)
-                return
-            if watcher.done():  # the watcher stopped before this registration: never wait
-                self.log.append(f"load burst: request {index} outlived the ledger watcher")
-                return
-            outstanding[request_id] = asyncio.Event()
-            await outstanding[request_id].wait()
-            observed = done_at.get(request_id)
-            if observed is not None:
-                latencies.append(observed - posted_at)
+                try:
+                    # A decision can commit between the POST answer and this registration:
+                    # the watcher parked it in ``seen_early``; complete from there.
+                    early = seen_early.pop(request_id, None)
+                    if early is not None:
+                        done_at[request_id] = early
+                        latencies.append(early - posted_at)
+                        return
+                    if watcher.done():  # the watcher stopped before this registration
+                        self.log.append(f"load burst: request {index} outlived the ledger watcher")
+                        return
+                    outstanding[request_id] = asyncio.Event()
+                    await outstanding[request_id].wait()
+                    observed = done_at.get(request_id)
+                    if observed is not None:
+                        latencies.append(observed - posted_at)
+                finally:
+                    inflight[0] -= 1
 
         try:
             try:
@@ -603,7 +617,9 @@ class _LoadAttempt(live._Attempt):
             # The report is written no matter how the burst ended — cancellation, timeout, a
             # stall abort — recording what completed, never nothing (F4).
             end = burst_end if burst_end is not None else time.monotonic()
-            self._record(latencies, admitted, end - burst_start, sample_sink, baseline_rss)
+            self._record(
+                latencies, admitted, end - burst_start, sample_sink, baseline_rss, max_inflight[0]
+            )
 
     def _record(
         self,
@@ -612,6 +628,7 @@ class _LoadAttempt(live._Attempt):
         burst_wall: float,
         samples: list[tuple[float, int, float]],
         baseline_rss: int | None,
+        max_inflight: int,
     ) -> None:
         """The report from what actually happened: no completed request and no successful
         sample is ever invented; the load step's truth is the artifact predicates' to check."""
@@ -627,6 +644,7 @@ class _LoadAttempt(live._Attempt):
             samples=completed,
             declared_samples=self.load.requests,
             concurrency=self.load.concurrency,
+            max_inflight=max_inflight,
             resource_samples=len(samples),
             mean_seconds=metrics.get("mean_seconds"),
             p50_seconds=metrics.get("p50_seconds"),

@@ -54,6 +54,10 @@ predicates:
   # Throughput and queue delay are recorded, not inferred.
   - artifact: {pattern: '"throughput_rps": [0-9]', files: "load-report.json", count: 1}
   - artifact: {pattern: '"queue_delay_seconds": [0-9.]+', files: "load-report.json", count: 1}
+  # The burst ran exactly at the declared in-flight width — the semaphore is held until
+  # each request's decision, so the widest the load ran is the case's own concurrency
+  # (review F11: the report proves the declared width instead of merely asserting it).
+  - artifact: {pattern: '"max_inflight": 6', files: "load-report.json", count: 1}
   # The resource sampler produced the declared number of samples with the growth and idle
   # rows present (signed growth is allowed to be negative).
   - artifact: {pattern: '"resource_samples": 24', files: "load-report.json", count: 1}

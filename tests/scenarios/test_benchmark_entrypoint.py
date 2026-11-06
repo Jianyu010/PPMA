@@ -28,6 +28,7 @@ REPORT_FIELDS = {
     "samples",
     "declared_samples",
     "concurrency",
+    "max_inflight",
     "resource_samples",
     "mean_seconds",
     "p50_seconds",
@@ -153,6 +154,9 @@ def test_the_rehearsal_report_is_coherent(tmp_path: Path, monkeypatch: pytest.Mo
     assert report["samples"] == 20
     assert report["declared_samples"] == 20
     assert report["concurrency"] == 2
+    # F11: the burst ran no wider than the declared in-flight width, and (with decisions
+    # slower than the 202-accepts) the semaphore saturates, so the widest width is exact.
+    assert report["max_inflight"] == 2
     assert report["resource_samples"] == 10
     assert report["measurement_source"] == "benchmark_entrypoint_client_side"
     # The tail ordering holds, and every metric came from real completions.
@@ -178,6 +182,7 @@ def test_the_declared_cases_predicates_evaluate_true(
     """The checked-in case, unchanged, passes its own artifact and ledger predicates."""
     case = _checked_in("sustained-request-load")
     assert [next(iter(p)) for p in case.predicates] == [
+        "artifact",
         "artifact",
         "artifact",
         "artifact",

@@ -316,5 +316,5 @@ capabilities:
         backend: openai-compat
     cases:
       - case: performance-task-pack/sustained-request-load
-        hash: d36f5f611862e3bad2cfcc5a00c79240c1296c2cd36193a2113c3a74d2ec6b9d
+        hash: 51b144236e02aaddf3ba7ee13443afd7a25b3bb56cd126299dd5c7a83cc88370
     required_metrics: [model_calls, input_tokens, output_tokens, wall_seconds]

@@ -814,10 +814,11 @@ No model calls, no network (invariant 12):
    those cases: `r` controlled attempts plus **one** soft-retry reserve per **case**, not per
    repeat (§7.2). An ordinary `r = 1` case reserves 2x its per-attempt budget; a valid
    three-repeat pack case reserves 4x. Both sums must be at most `NIGHTLY_CALL_BUDGET` and
-   `NIGHTLY_MINUTE_BUDGET` (constants in `schema.py`; start at 300 calls and 45 minutes, §13 D5),
+   `NIGHTLY_MINUTE_BUDGET` (constants in `schema.py`; 300 calls and 45 minutes from the first
+   measured weeks, §13 D5 — the minute cap moved to 60 by owner decision 2026-11-06, §17.3),
    and they include the performance pack and every remaining nightly anchor. The nightly passes
    `--max-calls NIGHTLY_CALL_BUDGET`, so the run's hard combined cap and the checked budget are the
-   same 300-call/45-minute cap; the reserve is inside it, not additional. A pack whose repeats and
+   same 300-call/60-minute cap; the reserve is inside it, not additional. A pack whose repeats and
    retry reserve leave another nightly case unreserved is not admitted; reduce or move the pack,
    never raise the cap or drop an anchor. A repeat that needed a retry, and any retried attempt,
    cannot seed or confirm a qualified cohort. Repeat-aware admission is part of the approved
@@ -948,7 +949,7 @@ Decided by the owner on 2026-10-26 (#1476):
 | D2 | Feature gate escape hatch: allowed with maintainer approval, or none? | allowed with a maintainer's approving review; the rule may leave report-only mode (#1292) |
 | D3 | Probation length | one green weekly |
 | D4 | Weekly/biweekly bar (superseded 2026-10-29, #2038) | §17: every required capability and deterministic edge passes; majority only within equivalent stochastic repeats/variants; ordinary non-required stochastic cases are diagnostic on both weekly and biweekly; weekly also proves recovery and calibrated metrics |
-| D5 | Nightly budget | 300 calls, 45 minutes for live cases; revised from the first measured weeks |
+| D5 | Nightly budget | 300 calls, 45 minutes for live cases from the first measured weeks; the minute cap moved 45 → 60 by owner decision 2026-11-06 (#2061, the pack, §17.3) |
 | D6 | Quarantine | owner + ≤ 14 days; once expired the case counts again like an active one (its failure fails the scenario); failed votes get a triage record |
 | D7 | Fake-profile cases | their own parallel nightly job and minute cap, outside the live budget (§11.1) |
 | D8 | Weekly repeats and spend | 3 repeats per case, on the shared gateway key, with a hard `WEEKLY_MAX_CALLS` cap (start 1,500); a provider `budget_exceeded` is BLOCKED (infra), never PASS |
