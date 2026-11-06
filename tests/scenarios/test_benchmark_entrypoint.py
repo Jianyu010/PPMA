@@ -410,7 +410,9 @@ def test_read_proc_parses_a_comm_with_spaces_and_parentheses(
         return stat if str(self).endswith("/stat") else status
 
     monkeypatch.setattr(Path, "read_text", fake_read_text)
-    rss, cpu = benchmark._read_proc(4242)
+    read = benchmark._read_proc(4242)
+    assert read is not None
+    rss, cpu = read
     assert rss == 100_000 * 1024
     assert cpu == pytest.approx(560 / os.sysconf("SC_CLK_TCK"))
 
