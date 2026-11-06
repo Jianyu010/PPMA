@@ -272,8 +272,11 @@ def _read_proc(pid: int) -> tuple[int, float] | None:
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
         rss_line = next(line for line in status.splitlines() if line.startswith("VmRSS:"))
         rss_bytes = int(rss_line.split()[1]) * 1024
-        fields = stat.split()
-        ticks = int(fields[13]) + int(fields[14])
+        # The comm field is wrapped in parentheses and may itself contain spaces or
+        # parentheses (a renamed/wrapped process), which a naive split() would miscount:
+        # everything after the LAST ')' is field 3 onward, so utime/stime are rest[11]/rest[12].
+        rest = stat[stat.rindex(")") + 1 :].split()
+        ticks = int(rest[11]) + int(rest[12])
     except (OSError, ValueError, IndexError, StopIteration):
         return None
     return rss_bytes, ticks / os.sysconf("SC_CLK_TCK")

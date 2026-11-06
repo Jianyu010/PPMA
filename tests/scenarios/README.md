@@ -329,7 +329,9 @@ tier keeps its all-green bar: every selected case must return a validated
 The policy reserve is `(effective r + 1) * budget.calls`/`minutes` per nightly case: `r` is 1
 for an ordinary case and 3 only for a validly bound performance pack, and the single soft retry
 is per case, recorded on the failing repeat, not per repeat (spec §11.1, §17.3). Repeat-aware
-admission is not implemented yet; #2039/#2054 own it. The nightly lane today reserves spec §7.2's
+admission is implemented in the offline validator — #2039's `load_reservoir` reserves
+`(r + 1) × budget` and `check` rejects a pack that does not fit — and the nightly lane also
+applies it to its pre-run reservation. The nightly lane today reserves spec §7.2's
 single retry per case before any child starts, and spends it only when an attempt failed **only**
 on declared predicates: the retry is recorded as `retry: 1` on the same `repeat`, the second
 attempt decides, and both attempts stay in `cases` (with `retried_attempts`

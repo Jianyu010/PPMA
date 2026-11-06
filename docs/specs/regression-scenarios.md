@@ -821,9 +821,11 @@ No model calls, no network (invariant 12):
    same 300-call/60-minute cap; the reserve is inside it, not additional. A pack whose repeats and
    retry reserve leave another nightly case unreserved is not admitted; reduce or move the pack,
    never raise the cap or drop an anchor. A repeat that needed a retry, and any retried attempt,
-   cannot seed or confirm a qualified cohort. Repeat-aware admission is part of the approved
-   target: the current validator still assumes the ordinary one-attempt/one-retry shape, and
-   #2039/#2054 must implement this formula before any pack is selected. **Fake-profile cases**
+   cannot seed or confirm a qualified cohort. Repeat-aware admission: the offline validator
+   implements it — #2039's `load_reservoir` reserves `(effective r + 1) × budget` per nightly
+   case, with `r = 3` for a validly bound pack case and 1 otherwise, so `check` rejects a pack
+   that does not fit before any run is selected. The remaining #2039/#2054 runtime work is the
+   live lane's spend enforcement against that reserve, not the admission arithmetic. **Fake-profile cases**
    (every listed backend is `fake`, §13 D7) are left out
    of both live sums: they run in a separate nightly job, and `(effective r + 1) *
    budget.minutes` summed over the non-retired **nightly-tier** fake-only cases (in non-retired

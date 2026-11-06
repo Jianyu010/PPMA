@@ -13,6 +13,7 @@ pinned by a pure unit test.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -392,6 +393,26 @@ def test_nearest_rank_percentiles_do_not_interpolate() -> None:
     assert benchmark.nearest_rank([3.0], 95) == 3.0
     with pytest.raises(ValueError, match="at least one value"):
         benchmark.nearest_rank([], 50)
+
+
+def test_read_proc_parses_a_comm_with_spaces_and_parentheses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F15: ``comm`` may contain spaces and parentheses; the CPU fields are read after the
+    LAST ')', never by a naive whitespace split that a renamed or wrapped process would shift."""
+    status = "Name:\tlauncher\nVmRSS:\t   100000 kB\n"
+    # Fields 3..52 after the comm: state S, then zeros until utime=500 (field 14, rest[11])
+    # and stime=60 (field 15, rest[12]).
+    rest = ["S"] + ["0"] * 10 + ["500", "60"] + ["0"] * 25
+    stat = "4242 (launcher (v2)) " + " ".join(rest) + "\n"
+
+    def fake_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        return stat if str(self).endswith("/stat") else status
+
+    monkeypatch.setattr(Path, "read_text", fake_read_text)
+    rss, cpu = benchmark._read_proc(4242)
+    assert rss == 100_000 * 1024
+    assert cpu == pytest.approx(560 / os.sysconf("SC_CLK_TCK"))
 
 
 def test_the_entrypoint_is_the_declared_cases_entrypoint() -> None:
