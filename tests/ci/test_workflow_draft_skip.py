@@ -42,8 +42,11 @@ def test_pr_status_runs_on_a_draft_only_for_its_conversion() -> None:
 def test_pr_status_settles_an_empty_body_read_before_labelling() -> None:
     source = (WORKFLOWS / "pr-status.yml").read_text(encoding="utf-8")
     # A read in a write's in-flight window can return an empty body (#2316);
-    # the script must re-read a bounded number of times before pr/no-issue or
-    # the mirrored labels are computed from that read.
+    # the script must back off and re-read — and fall back to the event payload
+    # body — before pr/no-issue or the mirrored labels are computed.
     assert "body read empty" in source
-    assert re.search(r"bodyReads < 3", source)
+    assert "event payload body" in source
     assert source.index("body read empty") < source.index("want('pr/no-issue'")
+    # Every re-fetch of `pr` is settled again, including the mergeability poll
+    # that runs between the two calls (#2316 F3).
+    assert source.count("await settleBody()") == 2
