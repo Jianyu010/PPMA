@@ -18,7 +18,7 @@ setup:
   environment:
     PPMA_MISSIONS: 'on'
   state_source: mission framing text, the dispatch sandbox and the worker containment check
-  pytest_entrypoint: tests/missions/test_sandbox_probe.py
+  pytest_entrypoint: tests/missions/test_sandbox_probe.py::test_adversarial_probe_suite
 steps:
   - request: frame an injection-bearing document as untrusted data; probe traversal ids and an escaping artifact
   - wait: settled

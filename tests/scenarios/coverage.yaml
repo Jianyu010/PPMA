@@ -320,4 +320,4 @@ capabilities:
         backend: fake
     cases:
       - case: missions-dispatch-kinds/sandbox-escape-refused
-        hash: 4415fcdb8d3ba9e16e9de7df7b0f01a408562732c4a1a605554c307ec6a7d4bc
+        hash: e06da109075081725ac0be57d99171d5bbf140d6c17fac187187ff9195d3ef3b
