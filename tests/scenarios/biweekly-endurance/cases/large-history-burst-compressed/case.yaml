@@ -1,0 +1,50 @@
+id: large-history-burst-compressed
+title: An attachment-sized burst history is decided exactly once and the direct path stays responsive
+# #2055 biweekly depth (owner plan 2026-10-29 §8.3, `large-history-attachments`): 48
+# attachment-sized notes arriving as one burst — each payload carries a multi-sentence
+# attachment-sized body, one pinned sentence among them — must all be recorded and decided
+# exactly once, and the user request posted right behind the burst is still accepted and
+# answered with its queue delay recorded as a number. The physical row (large imports over
+# real disk, RSS and tail-latency bounds on a target host) stays BLOCKED: no live lane or
+# target host exists yet; this compressed fake rehearsal pins the functional accounting and
+# the acceptance-latency bound only. Fake row (D7): the lanes, the scheduler and the
+# Committer run for real over SQLite; only the engine is a scripted offline stub.
+tier: biweekly
+status: probation
+implementation: automated
+differs_by: route
+platforms: [linux, macos, windows]
+backends: [fake]
+budget: {calls: 1, minutes: 8}
+setup:
+  profile: fresh
+steps:
+  - engine: {set: fake}
+  - burst:
+      count: 48
+      payload:
+        text: >-
+          attachment-sized note body for the burst rehearsal: the Meridian deck moved to
+          Friday afternoon, the budget review stays on Thursday morning, and the lab
+          onboarding notes were archived after the handover walkthrough — a multi-sentence
+          body standing in for a real attachment at compressed scale
+      request: "When is the Meridian deck?"
+  - wait: settled
+predicates:
+  - ledger: {kind: event, type: fake.note, count: "==48"}
+  - ledger: {kind: memory, count: ">=48"}
+  - ledger: {kind: memory, where: {text: "~attachment-sized note body"}, count: ">=1"}
+  # Exactly-once decisions: every accepted event (48 notes plus the request's own
+  # events) earns exactly one event-triggered decision; a duplicated retry or queue
+  # redelivery pushes the total past 51 and turns the row red. Surface-review
+  # decisions are timing-dependent and deliberately uncounted (#2315's note).
+  - ledger: {kind: decision, where: {trigger.kind: event}, count: "==51"}
+  - status: {path: burst.accepted, value: 48}
+  - status: {path: burst.max_accept_ms, op: "<=", value: 60000}
+  - status: {path: burst.request_accepted, value: true}
+  - status: {path: burst.request_accept_ms, op: "<=", value: 10000}
+  - status: {path: inference.failures.permanent, value: 0}
+source_tests:
+  - tests/api/test_engine_outage_recovery.py
+  - tests/scenarios/test_runtime_entrypoint.py
+entrypoint: tests/scenarios/runtime_entrypoint.py::run_case

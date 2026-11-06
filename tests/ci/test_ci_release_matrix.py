@@ -264,6 +264,34 @@ class ManifestTests(unittest.TestCase):
         del desktop["evidence"]["required_checks"]
         assert not parse_manifest(document)[0]
 
+    def test_v2_binds_the_2055_biweekly_manual_rows(self) -> None:
+        """#2055: every new biweekly checklist gets an actual required Windows row (D10)."""
+        document = json.loads(
+            (ROOT / "docs/specs/release-matrix-v2.json").read_text(encoding="utf-8")
+        )
+        rows, reason = parse_manifest(document)
+        assert reason == ""
+        expected = {
+            "windows-native-questions-notifications": (
+                "core-confidence/native-questions-notifications-focus",
+                6,
+            ),
+            "windows-chat-mission-publication": ("core-confidence/chat-mission-publication", 3),
+            "windows-new-user-zh-planning": ("trace-long-use/new-user-zh-planning", 5),
+            "windows-education-cross-app-week": ("trace-long-use/education-cross-app-week", 5),
+        }
+        for row_id, (case, checks) in expected.items():
+            row = next(r for r in rows if r.id == row_id)
+            assert row.required
+            assert row.platform == "windows"
+            assert row.case == case
+            assert row.required_checks == checks
+            report = judge(document, frozen_at=FROZEN)
+            assert statuses(report)[row_id] == "BLOCKED"
+            macos_id = row_id.replace("windows-", "macos-", 1)
+            macos_row = next(r for r in rows if r.id == macos_id)
+            assert not macos_row.required
+
     def test_the_checked_in_manifest_is_valid(self) -> None:
         document = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
         rows, reason = parse_manifest(document)
@@ -273,9 +301,24 @@ class ManifestTests(unittest.TestCase):
             "linux-synthetic-soak",
             "windows-semester-trace",
             "macos-semester-trace",
+            "windows-install-and-controls",
+            "macos-install-and-controls",
+            "windows-native-questions-notifications",
+            "macos-native-questions-notifications",
+            "windows-chat-mission-publication",
+            "macos-chat-mission-publication",
+            "windows-new-user-zh-planning",
+            "macos-new-user-zh-planning",
+            "windows-education-cross-app-week",
+            "macos-education-cross-app-week",
         ]
         assert [row.id for row in rows if row.required and row.platform == "windows"] == [
-            "windows-semester-trace"
+            "windows-semester-trace",
+            "windows-install-and-controls",
+            "windows-native-questions-notifications",
+            "windows-chat-mission-publication",
+            "windows-new-user-zh-planning",
+            "windows-education-cross-app-week",
         ]
 
     def test_the_checked_in_manifest_matches_the_manual_case_it_names(self) -> None:
@@ -829,6 +872,16 @@ class DemonstrationTests(unittest.TestCase):
             "linux-synthetic-soak": "PASS",
             "windows-semester-trace": "PASS",
             "macos-semester-trace": "BLOCKED",
+            "windows-install-and-controls": "PASS",
+            "macos-install-and-controls": "BLOCKED",
+            "windows-native-questions-notifications": "PASS",
+            "macos-native-questions-notifications": "BLOCKED",
+            "windows-chat-mission-publication": "PASS",
+            "macos-chat-mission-publication": "BLOCKED",
+            "windows-new-user-zh-planning": "PASS",
+            "macos-new-user-zh-planning": "BLOCKED",
+            "windows-education-cross-app-week": "PASS",
+            "macos-education-cross-app-week": "BLOCKED",
         }
         assert rows["macos-semester-trace"]["required"] is False
         assert rows["macos-semester-trace"]["reason"] == "the manual sign-off is missing"
@@ -863,7 +916,7 @@ class DemonstrationTests(unittest.TestCase):
         signoff = load_signoff(DEMO / SIGNOFF_REL)
         assert signoff.tester == "@demo-tester"
         assert signoff.candidate_sha == DEMO_SHA
-        assert signoff.checked == [1, 2, 3, 4]
+        assert signoff.checked == [1, 2, 3, 4, 5, 6]
         assert signoff.platform.os == "windows"
         # The demo sign-off also passes the other implementation of the same spec (§6, D10).
         assert (

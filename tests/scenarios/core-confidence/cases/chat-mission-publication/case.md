@@ -53,8 +53,10 @@ against a temporary bare remote. They still do not establish a real autonomous m
 
 ## Pass when
 
-The exact confirmed result produces one draft PR, the Feed reports its actual URL, and cancellation,
-stale/expired confirmation and missing credentials never appear as successful publication.
+- [ ] The exact confirmed result produces one draft PR and the Feed reports its actual URL.
+- [ ] Cancellation, stale or expired confirmation and missing credentials never appear as a
+      successful publication.
+- [ ] After a restart, PPMA discovers the recorded URL without republishing.
 
 ## Fail when
 
