@@ -95,6 +95,24 @@ class _FakeApi(ci_api.Api):
         return body, ""
 
 
+class _QueuedApi(ci_api.Api):
+    """Serves queued per-path responses, repeating the last one (the settled state)."""
+
+    def __init__(self, script: dict[str, list[Any]]) -> None:
+        super().__init__("token", "o/r")
+        self.script = {path: list(queue) for path, queue in script.items()}
+        self.pull_reads = 0
+
+    def get(self, path: str, accept: str = "application/vnd.github+json") -> tuple[bytes, str]:
+        if accept != ci_api.PATCH:
+            queue = self.script[path]
+            answer = queue.pop(0) if len(queue) > 1 else queue[0]
+            if path == "/pulls/7":
+                self.pull_reads += 1
+            return json.dumps(answer).encode(), ""
+        return super().get(path, accept)
+
+
 def _commits() -> list[dict[str, Any]]:
     merge = {"sha": "c" * 40, "parents": [{}, {}]}
     return [{"sha": A, "parents": [{}]}, merge, {"sha": B, "parents": [{}]}]
@@ -277,3 +295,179 @@ def test_tier_one_fetches_no_git(workflow: str) -> None:
     assert "run: gitleaks git" not in source
     assert "/tarball/$GITHUB_SHA" in source
     assert "--connect-timeout 10 --max-time 120" in source
+
+
+def _settled_pr_event(tmp_path: Path, body: str) -> None:
+    event = tmp_path / "event.json"
+    pr = {
+        "title": "feat(ci): x",
+        "body": body,
+        "head": {"sha": "abc"},
+        "base": {"ref": "main", "sha": "baseabc"},
+        "changed_files": 1,
+        "commits": 0,
+    }
+    event.write_text(json.dumps({"pull_request": pr}))
+
+
+def _settled_api(body: str) -> _QueuedApi:
+    pr = {
+        "title": "feat(ci): x",
+        "body": body,
+        "head": {"sha": "abc"},
+        "base": {"ref": "main", "sha": "baseabc"},
+        "changed_files": 1,
+        "commits": 0,
+    }
+    files = [{"filename": "contracts/generated/openapi.json", "status": "modified"}]
+    return _QueuedApi(
+        {
+            # The reads that settle must land on the same authored body the
+            # final consistency re-read sees; closing refs and `Use cases:`
+            # survive because the settled body is what gets certified.
+            "/pulls/7": [{**pr, "body": ""}, pr],
+            "/pulls/7/files?per_page=100": [files],
+            "/pulls/7/commits?per_page=100": [[]],
+        }
+    )
+
+
+def _no_settle_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ci_api, "PULL_SETTLE_DELAYS", (0.0, 0.0, 0.0, 0.0))
+
+
+def test_hygiene_settles_an_empty_body_read_before_certifying(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = "Part of #1\nUse cases: not needed, because CI metadata only"
+    _settled_pr_event(tmp_path, body)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(tmp_path / "event.json"))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    _no_settle_delay(monkeypatch)
+    api = _settled_api(body)
+    assert ci_api.hygiene(api, 7) == 1  # same contracts/generated failure as a clean read
+    out = capsys.readouterr().out
+    assert "contracts/generated/" in out
+    assert "body settled" in out
+
+
+def test_hygiene_fails_a_body_emptied_after_the_event(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = "Part of #1\nUse cases: not needed, because CI metadata only"
+    _settled_pr_event(tmp_path, body)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(tmp_path / "event.json"))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    _no_settle_delay(monkeypatch)
+    pr = {
+        "title": "feat(ci): x",
+        "body": "",
+        "head": {"sha": "abc"},
+        "base": {"ref": "main", "sha": "baseabc"},
+        "changed_files": 1,
+        "commits": 0,
+    }
+    files = [{"filename": "contracts/generated/openapi.json", "status": "modified"}]
+    api = _QueuedApi(
+        {
+            # The event carries the old body; every API read says empty. The
+            # stale payload body must not be certified (#2316 round 2): the PR
+            # fails "links no issue" exactly as a genuinely body-less one does.
+            "/pulls/7": [pr],
+            "/pulls/7/files?per_page=100": [files],
+            "/pulls/7/commits?per_page=100": [[]],
+        }
+    )
+    assert ci_api.hygiene(api, 7) == 1
+    out = capsys.readouterr().out
+    assert "still empty" in out
+    assert "links no issue" in out
+
+
+def test_hygiene_settles_the_closing_snapshot_too(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = "Part of #1\nUse cases: not needed, because CI metadata only"
+    _settled_pr_event(tmp_path, body)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(tmp_path / "event.json"))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    _no_settle_delay(monkeypatch)
+    pr = {
+        "title": "feat(ci): x",
+        "body": body,
+        "head": {"sha": "abc"},
+        "base": {"ref": "main", "sha": "baseabc"},
+        "changed_files": 1,
+        "commits": 0,
+    }
+    files = [{"filename": "contracts/generated/openapi.json", "status": "modified"}]
+    api = _QueuedApi(
+        {
+            # A transient empty read during the closing consistency snapshot
+            # must settle, not raise "metadata changed during validation".
+            "/pulls/7": [pr, {**pr, "body": ""}, pr],
+            "/pulls/7/files?per_page=100": [files],
+            "/pulls/7/commits?per_page=100": [[]],
+        }
+    )
+    assert ci_api.hygiene(api, 7) == 1
+    assert api.pull_reads == 3
+    assert "metadata changed" not in capsys.readouterr().out
+
+
+def test_hygiene_fails_a_body_that_stays_empty(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = "Part of #1\nUse cases: not needed, because CI metadata only"
+    _settled_pr_event(tmp_path, body)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(tmp_path / "event.json"))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    _no_settle_delay(monkeypatch)
+    pr = {
+        "title": "feat(ci): x",
+        "body": "",
+        "head": {"sha": "abc"},
+        "base": {"ref": "main", "sha": "baseabc"},
+        "changed_files": 1,
+        "commits": 0,
+    }
+    files = [{"filename": "contracts/generated/openapi.json", "status": "modified"}]
+    api = _QueuedApi(
+        {
+            "/pulls/7": [pr],
+            "/pulls/7/files?per_page=100": [files],
+            "/pulls/7/commits?per_page=100": [[]],
+        }
+    )
+    assert ci_api.hygiene(api, 7) == 1
+    out = capsys.readouterr().out
+    assert "still empty" in out
+    assert "links no issue" in out
+
+
+def test_hygiene_does_not_re_read_a_present_body(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    body = "Part of #1\nUse cases: not needed, because CI metadata only"
+    _settled_pr_event(tmp_path, body)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(tmp_path / "event.json"))
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    pr = {
+        "title": "feat(ci): x",
+        "body": body,
+        "head": {"sha": "abc"},
+        "base": {"ref": "main", "sha": "baseabc"},
+        "changed_files": 1,
+        "commits": 0,
+    }
+    files = [{"filename": "contracts/generated/openapi.json", "status": "modified"}]
+    api = _QueuedApi(
+        {
+            "/pulls/7": [pr],
+            "/pulls/7/files?per_page=100": [files],
+            "/pulls/7/commits?per_page=100": [[]],
+        }
+    )
+    assert ci_api.hygiene(api, 7) == 1
+    assert api.pull_reads == 2, api.pull_reads  # one settle read + the final consistency re-read
+    assert "body settled" not in capsys.readouterr().out

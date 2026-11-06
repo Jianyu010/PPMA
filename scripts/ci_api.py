@@ -43,6 +43,14 @@ PER_PAGE = 100
 PATCH = "application/vnd.github.patch"
 MAX_COMMIT_FILES = 3000  # the most files GitHub lists for one commit
 TOO_LARGE = (406, 422)  # GitHub refuses a diff or patch it considers too large
+# A PR read in the seconds after its creation or a body edit can come back with
+# an empty body while GitHub serves the write's in-flight generation (#2316).
+# An empty read must never be what hygiene certifies: re-read with growing
+# delays to outlast the observed minutes-scale window. A genuinely body-less
+# PR still fails the same checks, one settle window later. There is deliberately
+# no event-payload fallback: a cached body can be staler than an empty read, so
+# certifying one could mask a body edit.
+PULL_SETTLE_DELAYS = (3.0, 6.0, 12.0, 24.0)
 
 _COMMIT = re.compile(r"^From ([0-9a-f]{40}) ")
 _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -314,6 +322,40 @@ class HygieneReadApi(Protocol):
         ...
 
 
+def settled_pull(api: HygieneReadApi, pr: int) -> Any:
+    """Fetch a PR, re-reading while its body comes back empty (#2316).
+
+    Reads that land in a write's in-flight window (the PR's first minutes, or a
+    body edit racing this job) can return an empty body that the next read does
+    not; hygiene must never certify that read. The re-reads back off across
+    ``PULL_SETTLE_DELAYS`` to outlast the minutes-scale window the incidents
+    showed. The last read is returned as-is — even when empty: an honestly
+    empty PR fails the same checks one settle window later, and a payload
+    body cached in the workflow event can be staler than an empty read, so
+    there is no fallback to one.
+    """
+    pr_info: Any = None
+    reads = 0
+    for delay in PULL_SETTLE_DELAYS:
+        reads += 1
+        pr_info = api.json(f"/pulls/{pr}")
+        body = str(pr_info.get("body") or "")
+        if body.strip():
+            if reads > 1:
+                print(f"ci_api: PR #{pr} body settled at {len(body)} char(s) on read {reads}")
+            return pr_info
+        print(f"ci_api: PR #{pr} body read empty (read {reads}); re-reading in {delay:.0f}s")
+        time.sleep(delay)
+    reads += 1
+    pr_info = api.json(f"/pulls/{pr}")
+    body = str(pr_info.get("body") or "")
+    if body.strip():
+        print(f"ci_api: PR #{pr} body settled at {len(body)} char(s) on read {reads}")
+    else:
+        print(f"ci_api: PR #{pr} body still empty after {reads} reads")
+    return pr_info
+
+
 def hygiene(
     api: HygieneReadApi,
     pr: int,
@@ -327,7 +369,9 @@ def hygiene(
     metadata = _load("scripts/ci_hygiene_metadata.py")
     # PR-files and PR-reviews endpoints do not accept a commit SHA. Bracket those reads
     # with two PR snapshots, and refuse a mixed generation instead of certifying it.
-    pr_info = api.json(f"/pulls/{pr}")
+    # Both snapshots settle: a raw read in a body write's in-flight window must not
+    # fail validation with "metadata changed" either (#2316).
+    pr_info = settled_pull(api, pr)
     head_sha = pr_info["head"]["sha"]
     if expected_head_sha is not None and head_sha != expected_head_sha:
         raise ApiError(
@@ -381,7 +425,7 @@ def hygiene(
         need_approval=ci_hygiene.use_case_action(body) == "not needed",
         api_error=ApiError,
     )
-    fresh = api.json(f"/pulls/{pr}")
+    fresh = settled_pull(api, pr)
     if (
         fresh["head"]["sha"] != head_sha
         or fresh.get("changed_files") != reported_files

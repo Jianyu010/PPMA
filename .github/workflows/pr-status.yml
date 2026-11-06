@@ -55,11 +55,37 @@ jobs:
             }
             let {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: number});
             if (pr.state !== 'open') return;
+            // A read in a write's in-flight window (the PR's first minutes, or a
+            // body edit racing this run) can return an empty body that a later
+            // read does not (#2316); never let one drive pr/no-issue or the
+            // mirrored labels. Re-read with growing delays to outlast the
+            // minutes-scale window the incidents showed. There is deliberately
+            // no event-payload fallback: a cached body can be staler than an
+            // empty read, so labelling from one could mask a body edit. Runs
+            // after every re-fetch of `pr`, including the mergeability poll.
+            const settleBody = async () => {
+              const delays = [3000, 6000, 12000, 24000];
+              let reads = 1;
+              for (let attempt = 0; !(pr.body || '').trim() && attempt < delays.length;
+                   attempt++, reads++) {
+                core.info(`PR #${number}: body read empty (read ${reads}); ` +
+                  `re-reading in ${delays[attempt] / 1000}s`);
+                await new Promise(r => setTimeout(r, delays[attempt]));
+                pr = (await github.rest.pulls.get({owner, repo, pull_number: number})).data;
+              }
+              if (reads > 1 || !(pr.body || '').trim()) {
+                core.info(`PR #${number}: body ${(pr.body || '').length} char(s) after ${reads} read(s)`);
+              }
+            };
+            await settleBody();
             // Re-read once if mergeability is still being computed.
             for (let i = 0; i < 4 && pr.mergeable === null; i++) {
               await new Promise(r => setTimeout(r, 5000));
               pr = (await github.rest.pulls.get({owner, repo, pull_number: number})).data;
             }
+            // The mergeability poll re-fetched `pr` unsettled; settle again
+            // before labels are computed from the body (#2316 F3).
+            await settleBody();
             let labels = new Set(pr.labels.map(l => l.name));
             const add = new Set(), remove = new Set();
             const want = (name, on) => { if (on) add.add(name); else remove.add(name); };
