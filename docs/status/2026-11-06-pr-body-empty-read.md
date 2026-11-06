@@ -6,12 +6,13 @@
   being edited, can come back empty and later reads do not (#2313 flip-flopped between
   reading links and none within three minutes). Hygiene hard-failed "The PR body links
   no issue" and pr-status labelled `pr/no-issue` from those reads. `ci_api.settled_pull`
-  now re-reads a PR with growing delays (3/6/12/24 s) while its body is empty, before
-  either the opening or the closing hygiene snapshot certifies anything, and falls back
-  to the workflow event's payload body rather than ever certifying an empty read; a
-  genuinely body-less PR fails the same checks, one settle window later. pr-status.yml
-  applies the same rule — including after its mergeability re-read, which re-fetches
-  the PR unsettled — before computing labels, logging the body length on every touch.
-  Offline tests cover settle, payload fallback, closing-snapshot settle, fail-still-empty
-  and no-retry-when-present in `tests/ci/test_ci_api.py`, and the workflow guard in
-  `tests/ci/test_workflow_draft_skip.py`.
+  now re-reads a PR with growing delays (3/6/12/24 s, five reads ≈ 45 s) while its body
+  is empty, before either the opening or the closing hygiene snapshot certifies anything;
+  a genuinely body-less PR fails the same checks, one settle window later. pr-status.yml
+  applies the same rule — including after its mergeability re-read, which re-fetches the
+  PR unsettled — before computing labels, logging the body length on every touch. There
+  is deliberately no event-payload fallback in either: a body cached in the event can be
+  staler than an empty read, so certifying one could mask a body edit or removal.
+  Offline tests cover settle, closing-snapshot settle, fail-still-empty (even when the
+  event carried a body), and no-retry-when-present in `tests/ci/test_ci_api.py`, and the
+  workflow guard in `tests/ci/test_workflow_draft_skip.py`.

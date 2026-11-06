@@ -351,7 +351,7 @@ def test_hygiene_settles_an_empty_body_read_before_certifying(
     assert "body settled" in out
 
 
-def test_hygiene_falls_back_to_the_event_body_when_reads_stay_empty(
+def test_hygiene_fails_a_body_emptied_after_the_event(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     body = "Part of #1\nUse cases: not needed, because CI metadata only"
@@ -370,15 +370,18 @@ def test_hygiene_falls_back_to_the_event_body_when_reads_stay_empty(
     files = [{"filename": "contracts/generated/openapi.json", "status": "modified"}]
     api = _QueuedApi(
         {
+            # The event carries the old body; every API read says empty. The
+            # stale payload body must not be certified (#2316 round 2): the PR
+            # fails "links no issue" exactly as a genuinely body-less one does.
             "/pulls/7": [pr],
             "/pulls/7/files?per_page=100": [files],
             "/pulls/7/commits?per_page=100": [[]],
         }
     )
-    assert ci_api.hygiene(api, 7, fallback_body=body) == 1
+    assert ci_api.hygiene(api, 7) == 1
     out = capsys.readouterr().out
-    assert "certifying the event payload body" in out
-    assert "links no issue" not in out  # the fallback body carries its closing ref
+    assert "still empty" in out
+    assert "links no issue" in out
 
 
 def test_hygiene_settles_the_closing_snapshot_too(

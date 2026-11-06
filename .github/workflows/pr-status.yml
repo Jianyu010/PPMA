@@ -59,11 +59,10 @@ jobs:
             // body edit racing this run) can return an empty body that a later
             // read does not (#2316); never let one drive pr/no-issue or the
             // mirrored labels. Re-read with growing delays to outlast the
-            // minutes-scale window the incidents showed, and fall back to the
-            // event payload's body when every API read stays empty (a
-            // workflow_run event carries none). Runs after every re-fetch of
-            // `pr`, including the mergeability poll below.
-            const eventBody = context.payload.pull_request && context.payload.pull_request.body;
+            // minutes-scale window the incidents showed. There is deliberately
+            // no event-payload fallback: a cached body can be staler than an
+            // empty read, so labelling from one could mask a body edit. Runs
+            // after every re-fetch of `pr`, including the mergeability poll.
             const settleBody = async () => {
               const delays = [3000, 6000, 12000, 24000];
               let reads = 1;
@@ -74,11 +73,7 @@ jobs:
                 await new Promise(r => setTimeout(r, delays[attempt]));
                 pr = (await github.rest.pulls.get({owner, repo, pull_number: number})).data;
               }
-              if (!(pr.body || '').trim() && (eventBody || '').trim()) {
-                core.info(`PR #${number}: body empty after ${reads} API read(s); ` +
-                  `using the event payload body (${eventBody.length} char(s))`);
-                pr = {...pr, body: eventBody};
-              } else if (reads > 1 || !(pr.body || '').trim()) {
+              if (reads > 1 || !(pr.body || '').trim()) {
                 core.info(`PR #${number}: body ${(pr.body || '').length} char(s) after ${reads} read(s)`);
               }
             };
