@@ -16,6 +16,7 @@ import asyncio
 import gc
 import json
 import logging
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -538,6 +539,64 @@ def _finalization_attempt(tmp_path: Path) -> runtime._Attempt:
     attempt.generation = cast(Any, generation)
     attempt.loops = [asyncio.new_event_loop()]
     return attempt
+
+
+def test_kill_drain_includes_tasks_spawned_by_cancellation() -> None:
+    loop = asyncio.new_event_loop()
+    children: list[asyncio.Task[None]] = []
+
+    async def parent() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            children.append(asyncio.create_task(asyncio.sleep(60)))
+            raise
+
+    task = loop.create_task(parent())
+    loop.run_until_complete(asyncio.sleep(0))
+    assert runtime._drain_killed_loop(loop, 1) is True
+    assert task.cancelled()
+    assert [child.cancelled() for child in children] == [True]
+    assert not asyncio.all_tasks(loop)
+    loop.close()
+
+
+def test_kill_drain_is_bounded_when_a_task_refuses_cancellation() -> None:
+    loop = asyncio.new_event_loop()
+    release = asyncio.Event()
+
+    async def stubborn() -> None:
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                continue
+
+    task = loop.create_task(stubborn())
+    loop.run_until_complete(asyncio.sleep(0))
+    started = time.monotonic()
+    assert runtime._drain_killed_loop(loop, 0.01) is False
+    assert time.monotonic() - started < 1
+    release.set()
+    loop.run_until_complete(asyncio.wait((task,), timeout=1))
+    loop.close()
+
+
+def test_kill_cleanup_cannot_silently_change_the_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+    before = [{"kind": "event", "id": "before", "cursor": 1, "at": "one"}]
+    after = [*before, {"kind": "event", "id": "after", "cursor": 2, "at": "two"}]
+    snapshots = iter((before, after))
+
+    async def changed(_: runtime._Attempt) -> list[dict[str, Any]]:
+        return next(snapshots)
+
+    monkeypatch.setattr(runtime._Attempt, "_ledger", changed)
+    attempt._retire_generation(True)
+    assert "kill cleanup changed the crashed generation's ledger" in attempt.problems
+    assert attempt.ledger_seen == after
 
 
 def test_final_settle_is_bounded_and_returns_a_receipt(

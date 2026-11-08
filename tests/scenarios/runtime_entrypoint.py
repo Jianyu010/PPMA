@@ -30,8 +30,9 @@ weekly recovery case declares:
   predicates;
 - ``restart: true`` (or ``{signal: term}``) stops the server gracefully and starts a new one
   on the same data directory; ``{signal: kill}`` abandons the lifespan without graceful
-  shutdown, then cancels the dead generation's tasks so its closed loop cannot leak errors into
-  later tests; ``{signal: term, replay: true}`` starts the
+  shutdown, then bounds task/executor cleanup so the closed loop cannot leak errors into later
+  tests — any cleanup write to the crashed generation's ledger fails the case;
+  ``{signal: term, replay: true}`` starts the
   next generation in ``replay`` inference over the cassette the case's ``setup.record``
   first generation wrote into the data directory, so a recovery leg runs on recorded
   answers with zero spend;
@@ -741,15 +742,26 @@ def _newest_cassette(data_dir: Path) -> Path:
     return cassettes[-1]
 
 
-def _close_killed_loop(loop: asyncio.AbstractEventLoop) -> None:
-    """Drop a dead generation's tasks without running its graceful application lifespan."""
-    tasks = asyncio.all_tasks(loop)
-    for task in tasks:
-        task.cancel()
-    if tasks:
-        loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
-    loop.run_until_complete(loop.shutdown_default_executor())
-    loop.close()
+def _drain_killed_loop(loop: asyncio.AbstractEventLoop, seconds: float) -> bool:
+    """Cancel tasks and finish executor work without running the app lifespan."""
+    deadline = time.monotonic() + seconds
+    while pending := asyncio.all_tasks(loop):
+        for task in pending:
+            task.cancel()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        loop.run_until_complete(asyncio.wait(pending, timeout=remaining))
+    try:
+        loop.run_until_complete(
+            asyncio.wait_for(
+                loop.shutdown_default_executor(),
+                timeout=max(0.001, deadline - time.monotonic()),
+            )
+        )
+    except (TimeoutError, RuntimeError):
+        return False
+    return True
 
 
 # ---------------------------------------------------------------- the attempt
@@ -1224,17 +1236,36 @@ class _Attempt:
             raise RuntimeError("no server generation")
         loop = self.loops[-1]
         # The tap dies with the process: keep what this generation committed before it goes.
+        before: list[dict[str, Any]] | None = None
         try:
-            self._merge_ledger(self._bounded(self._ledger()))
+            before = self._bounded(self._ledger())
+            self._merge_ledger(before)
         except Exception as exc:
             self.problems.append(
                 f"could not snapshot the generation's ledger: {type(exc).__name__}"
             )
         if kill:
-            # No graceful stop or lifespan exit: only the dead process's own tasks are drained.
+            # Cancellation is only loop hygiene: any durable write it causes fails the crash case.
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                _close_killed_loop(loop)
+                drained = _drain_killed_loop(loop, self._left())
+            if before is not None:
+                try:
+                    after = self._bounded(self._ledger())
+                    self._merge_ledger(after)
+                    if sorted(map(self._ledger_key, before)) != sorted(
+                        map(self._ledger_key, after)
+                    ):
+                        self.problems.append("kill cleanup changed the crashed generation's ledger")
+                except Exception as exc:
+                    self.problems.append(
+                        f"could not snapshot the killed generation's ledger: {type(exc).__name__}"
+                    )
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                loop.close()
+            if not drained:
+                self.problems.append("kill cleanup did not drain within the case's time budget")
         else:
             self._bounded(generation.graceful_stop())
             # Shutdown may drain and commit accepted work: merge what the old tap saw after it too.
