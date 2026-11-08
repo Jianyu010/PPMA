@@ -75,7 +75,6 @@ import asyncio
 import contextlib
 import gc
 import json
-import logging
 import os
 import re
 import tempfile
@@ -746,7 +745,9 @@ def _newest_cassette(data_dir: Path) -> Path:
 KILL_DRAIN_SECONDS = 5.0
 
 
-def _drain_killed_loop(loop: asyncio.AbstractEventLoop, seconds: float) -> bool:
+def _drain_killed_loop(
+    loop: asyncio.AbstractEventLoop, seconds: float, problems: list[str] | None = None
+) -> bool:
     """Cancel tasks and finish executor work without running the app lifespan."""
     deadline = time.monotonic() + seconds
     while pending := asyncio.all_tasks(loop):
@@ -758,7 +759,9 @@ def _drain_killed_loop(loop: asyncio.AbstractEventLoop, seconds: float) -> bool:
         done, _ = loop.run_until_complete(asyncio.wait(pending, timeout=remaining))
         for task in done:
             if not task.cancelled():
-                task.exception()
+                error = task.exception()
+                if error is not None and problems is not None:
+                    problems.append(f"kill cleanup task failed: {type(error).__name__}: {error}")
     try:
         loop.run_until_complete(
             asyncio.wait_for(
@@ -1259,7 +1262,7 @@ class _Attempt:
             # Only loop hygiene is bounded: any durable write it causes fails the crash case.
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                drained = _drain_killed_loop(loop, KILL_DRAIN_SECONDS)
+                drained = _drain_killed_loop(loop, KILL_DRAIN_SECONDS, self.problems)
             if before is not None and drained:
                 try:
                     after = self._bounded(self._ledger())
@@ -1274,7 +1277,7 @@ class _Attempt:
                     )
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    drained = _drain_killed_loop(loop, KILL_DRAIN_SECONDS)
+                    drained = _drain_killed_loop(loop, KILL_DRAIN_SECONDS, self.problems)
             loop.set_exception_handler(_ignore_killed_loop_error)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -1298,16 +1301,10 @@ class _Attempt:
             # lifespan keeps the data-dir lock open) and collecting closes them, so the next
             # generation can take the same lock and database.
             del generation
-            # Python finalizers still run here; contain only their expected logs during this GC.
-            disabled = logging.root.manager.disable
-            logging.disable(logging.CRITICAL)
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    gc.collect()
-                    gc.collect()
-            finally:
-                logging.disable(disabled)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                gc.collect()
+                gc.collect()
 
     def _restart(self, index: int, kill: bool) -> None:
         self._retire_generation(kill)

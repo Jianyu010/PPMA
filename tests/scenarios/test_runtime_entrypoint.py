@@ -593,11 +593,13 @@ def test_kill_drain_retrieves_cancellation_exceptions() -> None:
 
     task = loop.create_task(fails())
     loop.run_until_complete(asyncio.sleep(0))
+    problems: list[str] = []
     with driver.capture_errors() as errors:
-        assert runtime._drain_killed_loop(loop, 1) is True
+        assert runtime._drain_killed_loop(loop, 1, problems) is True
         assert isinstance(task.exception(), ValueError)
         del task
         gc.collect()
+    assert problems == ["kill cleanup task failed: ValueError: cancel cleanup failed"]
     assert errors.lines == []
     loop.close()
 
