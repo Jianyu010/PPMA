@@ -167,6 +167,19 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert "PPMA_LLM_API_KEY" not in GUI.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("workflow", [GUI, NIGHTLY])
+def test_inline_python_compiles_under_the_project_interpreter(workflow: Path) -> None:
+    scripts = [
+        step.get("run", "")
+        for job in _workflow(workflow)["jobs"].values()
+        for step in job.get("steps", [])
+    ]
+    snippets = re.findall(r"python3 -c\s*(?:\\\n\s*)?([\"'])(.*?)\1", "\n".join(scripts), re.S)
+    assert snippets
+    for _, code in snippets:
+        compile(code, f"<{workflow.name}>", "exec")
+
+
 def test_missing_or_failed_gui_evidence_is_reported_not_passed() -> None:
     steps = _workflow(GUI)["jobs"]["report"]["steps"]
     validate = next(step for step in steps if step.get("id") == "validate")

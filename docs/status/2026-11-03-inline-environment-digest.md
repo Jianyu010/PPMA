@@ -1,0 +1,1 @@
+- 2026-11-03 — **Fix environment digest inline Python (#2098)**: GUI canonical scenarios and Nightly live scenarios now read the environment digest with valid inline Python and retain the `unverified` fallback; regression coverage compiles both workflows' inline Python payloads.
