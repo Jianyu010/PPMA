@@ -30,6 +30,15 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-11-06 — **Since the last nightly** (3 changes, in `docs/status-log.md`): The M6 biweekly
+  slice now exists in `tests/scenarios/biweekly-endurance/` with four rows plus
+  `sandbox-escape-refused`, and both release-matrix manifests bind the new checklists (#2055). The
+  M6 `performance-task-pack` adds `benchmark_entrypoint.py` writing `load-report.json` for a
+  declared 48-request burst at concurrency 6, with exact seeded facts; the nightly live minute cap
+  moves 45 -> 60 (#2061). PR bodies are no longer judged from a transiently empty read:
+  `ci_api.settled_pull` re-reads at 3/6/12/24 s before hygiene certification, and `pr-status.yml`
+  applies the same rule before labels (#2316).
+
 - 2026-11-05 — **Since the last nightly** (10 changes, in `docs/status-log.md`): Required-capability
   gates now enforce tests/scenarios/coverage.yaml obligations and fail closed across
   ci_nightly_tag.py, ci_weekly_proof.py, and ci_cadence_checkpoint.py (#2039). New weekly fake-row
@@ -138,20 +147,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   E2E board validate SHA-first gui-report artifacts and real-app receipts. #1288 adds report-only
   scripts/ci_release_report.py, uploading release-matrix-<sha>-<run_id>-<attempt> with
   release_allowed: false; the candidate still needs real receipts and the owner's sign-off.
-
-- 2026-10-31 — **Since the last nightly** (16 changes, in `docs/status-log.md`): Nightly impact
-  selection now exists in `tests/scenarios/impact.yaml`, validated by `python -m tests.scenarios
-  check`; `scripts/ci_scenario_select.py` and `python -m tests.scenarios run --impact
-  --changed-paths-file ...` select the protected core plus changed-path cases and a reproducible 25%
-  sample, recording `scenario-execution.json` (#2095). The weekly bug-fix audit
-  (`scripts/ci_case_audit.py`, `case-audit` in `cadence-evidence.yml`) now carries missing cases
-  across reports, escalates after 14 days, and ignores retired coverage (#2104, #2149 F6). Claims
-  now settle app-side, keeping in-flight commands on `Hold.claims` and retrying failed claims after
-  `CLAIM_RETRY` (#2109). `gui_browser` `local` predicates read `/_local/timezone` and
-  `/_local/proactivity`; the weekly `settings-controls` case pins `Asia/Shanghai`/`Eager` (#1293).
-  The Weekly `release-matrix` publishes report-only `BLOCKED` evidence (#1288), release scripts
-  fetch import closures (#2168), and #1284 repairs nightly guards and adds a read-only GraphQL
-  preflight.
 
 ## 3. Read before working
 
