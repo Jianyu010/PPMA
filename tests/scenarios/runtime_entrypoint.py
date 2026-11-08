@@ -984,6 +984,11 @@ class _Attempt:
         }
         return body
 
+    def _tap_ledger(self) -> list[dict[str, Any]]:
+        """Read the diagnostic tap synchronously, without resuming application request work."""
+        _, entries = self._app().state.local.tap.snapshot(SPACE, after=0, limit=10000)
+        return [dict(entry) for entry in entries]
+
     async def _ledger(self) -> list[dict[str, Any]]:
         response = await helpers.request(
             self._app(),
@@ -1252,7 +1257,7 @@ class _Attempt:
         # The tap dies with the process: keep what this generation committed before it goes.
         before: list[dict[str, Any]] | None = None
         try:
-            before = self._bounded(self._ledger())
+            before = self._tap_ledger() if kill else self._bounded(self._ledger())
             self._merge_ledger(before)
         except Exception as exc:
             self.problems.append(
@@ -1265,7 +1270,7 @@ class _Attempt:
                 drained = _drain_killed_loop(loop, KILL_DRAIN_SECONDS, self.problems)
             if before is not None and drained:
                 try:
-                    after = self._bounded(self._ledger())
+                    after = self._tap_ledger()
                     self._merge_ledger(after)
                     if sorted(map(self._ledger_key, before)) != sorted(
                         map(self._ledger_key, after)
@@ -1275,13 +1280,10 @@ class _Attempt:
                     self.problems.append(
                         f"could not snapshot the killed generation's ledger: {type(exc).__name__}"
                     )
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    drained = _drain_killed_loop(loop, KILL_DRAIN_SECONDS, self.problems)
-            loop.set_exception_handler(_ignore_killed_loop_error)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 loop.close()
+            loop.set_exception_handler(_ignore_killed_loop_error)
             if not drained:
                 self.problems.append("kill cleanup did not drain within five seconds")
         else:

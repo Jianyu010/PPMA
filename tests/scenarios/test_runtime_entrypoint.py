@@ -604,25 +604,42 @@ def test_kill_drain_retrieves_cancellation_exceptions() -> None:
     loop.close()
 
 
-def test_kill_snapshot_drains_tasks_it_spawns(
+def test_kill_ledger_snapshots_do_not_resume_the_app(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     attempt = _finalization_attempt(tmp_path)
     calls = 0
-    spawned: list[asyncio.Task[None]] = []
 
-    async def spawning(_: runtime._Attempt) -> list[dict[str, Any]]:
+    def snapshot(space: str, *, after: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
         nonlocal calls
         calls += 1
-        if calls == 2:
-            spawned.append(asyncio.create_task(asyncio.sleep(60)))
-        return []
+        return (0, [])
 
-    monkeypatch.setattr(runtime._Attempt, "_ledger", spawning)
+    tap = SimpleNamespace(snapshot=snapshot)
+    cast(Any, attempt.generation).app = SimpleNamespace(
+        state=SimpleNamespace(local=SimpleNamespace(tap=tap))
+    )
+
+    async def forbidden(_: runtime._Attempt) -> list[dict[str, Any]]:
+        pytest.fail("a killed generation resumed its ASGI app for ledger evidence")
+
+    monkeypatch.setattr(runtime._Attempt, "_ledger", forbidden)
     attempt._retire_generation(True)
     assert calls == 2
-    assert [task.cancelled() for task in spawned] == [True]
-    assert not asyncio.all_tasks(attempt.loops[0])
+    assert attempt.problems == []
+
+
+def test_killed_loop_keeps_its_exception_handler_after_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+
+    def no_entries(_: runtime._Attempt) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(runtime._Attempt, "_tap_ledger", no_entries)
+    attempt._retire_generation(True)
+    assert attempt.loops[0].get_exception_handler() is runtime._ignore_killed_loop_error
 
 
 def test_kill_cleanup_cannot_silently_change_the_ledger(
@@ -633,10 +650,10 @@ def test_kill_cleanup_cannot_silently_change_the_ledger(
     after = [*before, {"kind": "event", "id": "after", "cursor": 2, "at": "two"}]
     snapshots = iter((before, after))
 
-    async def changed(_: runtime._Attempt) -> list[dict[str, Any]]:
+    def changed(_: runtime._Attempt) -> list[dict[str, Any]]:
         return next(snapshots)
 
-    monkeypatch.setattr(runtime._Attempt, "_ledger", changed)
+    monkeypatch.setattr(runtime._Attempt, "_tap_ledger", changed)
     attempt._retire_generation(True)
     assert "kill cleanup changed the crashed generation's ledger" in attempt.problems
     assert attempt.ledger_seen == after
