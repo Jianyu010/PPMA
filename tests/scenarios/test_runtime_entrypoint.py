@@ -582,6 +582,47 @@ def test_kill_drain_is_bounded_when_a_task_refuses_cancellation() -> None:
     loop.close()
 
 
+def test_kill_drain_retrieves_cancellation_exceptions() -> None:
+    loop = asyncio.new_event_loop()
+
+    async def fails() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise ValueError("cancel cleanup failed") from None
+
+    task = loop.create_task(fails())
+    loop.run_until_complete(asyncio.sleep(0))
+    with driver.capture_errors() as errors:
+        assert runtime._drain_killed_loop(loop, 1) is True
+        assert isinstance(task.exception(), ValueError)
+        del task
+        gc.collect()
+    assert errors.lines == []
+    loop.close()
+
+
+def test_kill_snapshot_drains_tasks_it_spawns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+    calls = 0
+    spawned: list[asyncio.Task[None]] = []
+
+    async def spawning(_: runtime._Attempt) -> list[dict[str, Any]]:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            spawned.append(asyncio.create_task(asyncio.sleep(60)))
+        return []
+
+    monkeypatch.setattr(runtime._Attempt, "_ledger", spawning)
+    attempt._retire_generation(True)
+    assert calls == 2
+    assert [task.cancelled() for task in spawned] == [True]
+    assert not asyncio.all_tasks(attempt.loops[0])
+
+
 def test_kill_cleanup_cannot_silently_change_the_ledger(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

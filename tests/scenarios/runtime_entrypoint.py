@@ -29,9 +29,9 @@ weekly recovery case declares:
   ``status.engines.<model>`` (``remembered``, ``has_api_key``, ``trust_kept_from``) for
   predicates;
 - ``restart: true`` (or ``{signal: term}``) stops the server gracefully and starts a new one
-  on the same data directory; ``{signal: kill}`` abandons the lifespan without graceful
-  shutdown, then bounds task/executor cleanup so the closed loop cannot leak errors into later
-  tests — any cleanup write to the crashed generation's ledger fails the case;
+  on the same data directory; ``{signal: kill}`` abandons the application lifespan, then uses
+  a five-second task/executor drain to contain the test loop — the lifespan itself is never
+  finalized, and any cleanup write to the crashed generation's ledger fails the case;
   ``{signal: term, replay: true}`` starts the
   next generation in ``replay`` inference over the cassette the case's ``setup.record``
   first generation wrote into the data directory, so a recovery leg runs on recorded
@@ -75,6 +75,7 @@ import asyncio
 import contextlib
 import gc
 import json
+import logging
 import os
 import re
 import tempfile
@@ -742,6 +743,9 @@ def _newest_cassette(data_dir: Path) -> Path:
     return cassettes[-1]
 
 
+KILL_DRAIN_SECONDS = 5.0
+
+
 def _drain_killed_loop(loop: asyncio.AbstractEventLoop, seconds: float) -> bool:
     """Cancel tasks and finish executor work without running the app lifespan."""
     deadline = time.monotonic() + seconds
@@ -751,7 +755,10 @@ def _drain_killed_loop(loop: asyncio.AbstractEventLoop, seconds: float) -> bool:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return False
-        loop.run_until_complete(asyncio.wait(pending, timeout=remaining))
+        done, _ = loop.run_until_complete(asyncio.wait(pending, timeout=remaining))
+        for task in done:
+            if not task.cancelled():
+                task.exception()
     try:
         loop.run_until_complete(
             asyncio.wait_for(
@@ -762,6 +769,10 @@ def _drain_killed_loop(loop: asyncio.AbstractEventLoop, seconds: float) -> bool:
     except (TimeoutError, RuntimeError):
         return False
     return True
+
+
+def _ignore_killed_loop_error(_loop: asyncio.AbstractEventLoop, _context: dict[str, Any]) -> None:
+    """Keep the intentionally abandoned lifespan's destruction diagnostics contained."""
 
 
 # ---------------------------------------------------------------- the attempt
@@ -1245,11 +1256,11 @@ class _Attempt:
                 f"could not snapshot the generation's ledger: {type(exc).__name__}"
             )
         if kill:
-            # Cancellation is only loop hygiene: any durable write it causes fails the crash case.
+            # Only loop hygiene is bounded: any durable write it causes fails the crash case.
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                drained = _drain_killed_loop(loop, self._left())
-            if before is not None:
+                drained = _drain_killed_loop(loop, KILL_DRAIN_SECONDS)
+            if before is not None and drained:
                 try:
                     after = self._bounded(self._ledger())
                     self._merge_ledger(after)
@@ -1261,11 +1272,15 @@ class _Attempt:
                     self.problems.append(
                         f"could not snapshot the killed generation's ledger: {type(exc).__name__}"
                     )
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    drained = _drain_killed_loop(loop, KILL_DRAIN_SECONDS)
+            loop.set_exception_handler(_ignore_killed_loop_error)
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 loop.close()
             if not drained:
-                self.problems.append("kill cleanup did not drain within the case's time budget")
+                self.problems.append("kill cleanup did not drain within five seconds")
         else:
             self._bounded(generation.graceful_stop())
             # Shutdown may drain and commit accepted work: merge what the old tap saw after it too.
@@ -1283,9 +1298,16 @@ class _Attempt:
             # lifespan keeps the data-dir lock open) and collecting closes them, so the next
             # generation can take the same lock and database.
             del generation
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                gc.collect()
+            # Python finalizers still run here; contain only their expected logs during this GC.
+            disabled = logging.root.manager.disable
+            logging.disable(logging.CRITICAL)
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    gc.collect()
+                    gc.collect()
+            finally:
+                logging.disable(disabled)
 
     def _restart(self, index: int, kill: bool) -> None:
         self._retire_generation(kill)
