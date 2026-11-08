@@ -29,9 +29,9 @@ weekly recovery case declares:
   ``status.engines.<model>`` (``remembered``, ``has_api_key``, ``trust_kept_from``) for
   predicates;
 - ``restart: true`` (or ``{signal: term}``) stops the server gracefully and starts a new one
-  on the same data directory; ``{signal: kill}`` abandons the event loop with the lifespan
-  still open — no shutdown, no cancellation cleanup, in-flight asks die with it — which is
-  what the crashed process could not do either; ``{signal: term, replay: true}`` starts the
+  on the same data directory; ``{signal: kill}`` abandons the lifespan without graceful
+  shutdown, then cancels the dead generation's tasks so its closed loop cannot leak errors into
+  later tests; ``{signal: term, replay: true}`` starts the
   next generation in ``replay`` inference over the cassette the case's ``setup.record``
   first generation wrote into the data directory, so a recovery leg runs on recorded
   answers with zero spend;
@@ -741,6 +741,17 @@ def _newest_cassette(data_dir: Path) -> Path:
     return cassettes[-1]
 
 
+def _close_killed_loop(loop: asyncio.AbstractEventLoop) -> None:
+    """Drop a dead generation's tasks without running its graceful application lifespan."""
+    tasks = asyncio.all_tasks(loop)
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        loop.run_until_complete(asyncio.gather(*tasks, return_exceptions=True))
+    loop.run_until_complete(loop.shutdown_default_executor())
+    loop.close()
+
+
 # ---------------------------------------------------------------- the attempt
 
 
@@ -1220,10 +1231,10 @@ class _Attempt:
                 f"could not snapshot the generation's ledger: {type(exc).__name__}"
             )
         if kill:
-            # The crash: no graceful stop, no task cancellation, the lifespan never exits.
+            # No graceful stop or lifespan exit: only the dead process's own tasks are drained.
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                loop.close()
+                _close_killed_loop(loop)
         else:
             self._bounded(generation.graceful_stop())
             # Shutdown may drain and commit accepted work: merge what the old tap saw after it too.

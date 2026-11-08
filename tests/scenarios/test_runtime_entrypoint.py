@@ -13,6 +13,7 @@ build, never half run.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
 from pathlib import Path
@@ -25,6 +26,7 @@ from tests.api import helpers as api_helpers
 from tests.scenarios import runtime_entrypoint as runtime
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case, Scenario, load_reservoir
+from tests.soak import driver
 
 ROOT = Path(__file__).resolve().parents[2]
 ENTRYPOINT = "tests/scenarios/runtime_entrypoint.py::run_case"
@@ -99,6 +101,16 @@ def test_the_clean_crash_case_runs_on_the_fake_row(tmp_path: Path) -> None:
     assert receipt["calls_used"] == 0
     ledger = (tmp_path / "ledger.json").read_text(encoding="utf-8")
     assert ledger.count('"type": "fake.note"') == 1
+
+
+def test_a_killed_generation_leaves_no_async_errors_for_later_tests(tmp_path: Path) -> None:
+    case = _checked_in("crash-mid-ingest-loses-nothing")
+    with driver.capture_errors() as errors:
+        receipt = runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+        gc.collect()
+        gc.collect()
+    assert receipt["hard_invariants"] is True
+    assert errors.lines == []
 
 
 def test_the_outage_case_runs_on_the_fake_row(tmp_path: Path) -> None:
