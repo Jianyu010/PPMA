@@ -7809,6 +7809,16 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   The Weekly `release-matrix` publishes report-only `BLOCKED` evidence (#1288), release scripts
   fetch import closures (#2168), and #1284 repairs nightly guards and adds a read-only GraphQL
   preflight.
+- 2026-10-31 — **Since the last nightly** (7 changes, in `docs/status-log.md`): The nightly fetch
+  guard's offline tests reject commented or unresolved script inventories, and Stage-B is sized for
+  two bounded attempts with timeout --kill-after=30 1200, a 50-minute step, and a 225-minute job
+  (#1284), while the SHA-pinned E2E executor uses a 120-second uv HTTP timeout (#988). #1287 keeps
+  complete advisory metric reports when private temporary-file removal fails. #2165 reopens refused
+  claims on owner handover or renewed app offer and limits Worker selection without an exact work
+  key to about links, so document retries do not inherit unrelated tasks. #1293 and #1708 make the
+  E2E board validate SHA-first gui-report artifacts and real-app receipts. #1288 adds report-only
+  scripts/ci_release_report.py, uploading release-matrix-<sha>-<run_id>-<attempt> with
+  release_allowed: false; the candidate still needs real receipts and the owner's sign-off.
 - 2026-11-01 — **#2054 ledger and token completeness follow-up**: the read-only complete-cadence consumer now requires a separate independently authenticated physical-attempt ledger verifier, refuses self-asserted retry completeness, and BLOCKs sharp (>20%) input/output token drops with explicit redacted completeness warnings; synthetic offline negatives cover omitted retries, token boundaries and verifier failures; verifier exceptions now report the fixed `unverified_physical_ledger` reason without leaking exception details. No production verifier, policy activation, release authorization or physical E2E is claimed.
 - 2026-11-01 — **OpenCode F2/F3 follow-up (candidate, pending remote CI)**: provenance authenticator exceptions now return the redacted `unverified_provenance` reason, and previously detected token completeness warnings survive a later required-case refusal. Added synthetic tests for candidate/reference authenticator outages and a multi-case warning-then-error path. Neither result authorizes promotion or proves cross-runner physical evidence.
 - 2026-11-01 — **#2054 report-only performance consumer now accepts optional measured cases without hiding missing required cases, and stabilizes 5%/20% threshold boundaries**: PR #2221 adds nine zero-network test cases for subset selection and lower/higher metric boundaries. This is candidate code pending remote `make check` and OpenCode review, not authenticated physical evidence or release authorization; `promotion_authorized` remains false (#1287).
@@ -8517,39 +8527,37 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   the benchmark-pack promotion gate belongs to #2054 (this PR implements everything that
   does not consume #2054's gate decisions). Physical receipts await the 2026-11-10
   biweekly week; #1370 is untouched per its update contract.
-- 2026-11-06 — Status 2026-11-06 — M6 benchmark workload pack (#2061)
-
-  - 2026-11-06 — **The M6 benchmark workload pack (#2061)**: the new
-    `performance-task-pack` scenario holds the representative benchmark cases —
-    the fixed short answer and its warm prompt-cache sibling (the nightly
-    `short-task-performance-pack` cases, three repeats on the pinned main row),
-    the confirmed-action, imported-history-answer and mission-review weekly
-    cohorts (three repeats each), and the sustained-request-load row:
-    a declared 48-request burst at concurrency 6 with 24 Linux `/proc` resource
-    samples, recorded by the new `benchmark_entrypoint.py` into the attempt's
-    `load-report.json` (nearest-rank P95, throughput, queue delay, signed RSS
-    growth, idle-CPU fraction). Exact seeded facts gate every answer — a
-    truncated or skipped answer fails its predicates and can never earn a
-    cheaper best; cache/retry costs and pins ride #2052's measurement join
-    unchanged, and the tail/resource metrics stay explicitly NO_BASELINE at the
-    measurement-payload layer until the M4 vocabulary extends (#2054). The
-    nightly live minute cap moves 45 -> 60 by owner decision 2026-11-06 (relayed by the
-    M6 orchestrator, flagged prominently in the PR; the same pattern as the fake budget's
-    45 -> 120 -> 140): at 45 minutes no arrangement holds the pack, the retained anchors and
-    the impact selection's shadow pool — the pack is exactly reserved at 60. It is a one-time,
-    recorded exception to §17.3's "never raise the cap", noted in the spec. The two pack
-    cases are born `active` under a second PR-flagged exception (review F8): the pack
-    validator requires active pack cases, while every other live row case still lands
-    probation — relaxing the validator would reverse reviewed finding F15 (#2039), so the
-    exception is recorded in the case files, the PR body and here. The trusted metric
-    evidence feeds #2053
-    from the Weekly lane's rerun (the join and the producer envelope accept the
-    weekly-tier report); the nightly run holds the daily functional bar. `tests/ci/
-    test_ci_benchmark_pack.py` proves a controlled slowdown (wall +50%) and
-    token inflation (output +30%) through the #2052 join yield the expected
-    FAIL/critical input for #2054's unchanged consumer, a >20% comparable token
-    drop lands in completeness review, and a cohort with a skipped measurement
-    can never seed a best.
+- 2026-11-06 — **The M6 benchmark workload pack (#2061)**: the new
+  `performance-task-pack` scenario holds the representative benchmark cases —
+  the fixed short answer and its warm prompt-cache sibling (the nightly
+  `short-task-performance-pack` cases, three repeats on the pinned main row),
+  the confirmed-action, imported-history-answer and mission-review weekly
+  cohorts (three repeats each), and the sustained-request-load row:
+  a declared 48-request burst at concurrency 6 with 24 Linux `/proc` resource
+  samples, recorded by the new `benchmark_entrypoint.py` into the attempt's
+  `load-report.json` (nearest-rank P95, throughput, queue delay, signed RSS
+  growth, idle-CPU fraction). Exact seeded facts gate every answer — a
+  truncated or skipped answer fails its predicates and can never earn a
+  cheaper best; cache/retry costs and pins ride #2052's measurement join
+  unchanged, and the tail/resource metrics stay explicitly NO_BASELINE at the
+  measurement-payload layer until the M4 vocabulary extends (#2054). The
+  nightly live minute cap moves 45 -> 60 by owner decision 2026-11-06 (relayed by the
+  M6 orchestrator, flagged prominently in the PR; the same pattern as the fake budget's
+  45 -> 120 -> 140): at 45 minutes no arrangement holds the pack, the retained anchors and
+  the impact selection's shadow pool — the pack is exactly reserved at 60. It is a one-time,
+  recorded exception to §17.3's "never raise the cap", noted in the spec. The two pack
+  cases are born `active` under a second PR-flagged exception (review F8): the pack
+  validator requires active pack cases, while every other live row case still lands
+  probation — relaxing the validator would reverse reviewed finding F15 (#2039), so the
+  exception is recorded in the case files, the PR body and here. The trusted metric
+  evidence feeds #2053
+  from the Weekly lane's rerun (the join and the producer envelope accept the
+  weekly-tier report); the nightly run holds the daily functional bar. `tests/ci/
+  test_ci_benchmark_pack.py` proves a controlled slowdown (wall +50%) and
+  token inflation (output +30%) through the #2052 join yield the expected
+  FAIL/critical input for #2054's unchanged consumer, a >20% comparable token
+  drop lands in completeness review, and a cohort with a skipped measurement
+  can never seed a best.
 - 2026-11-06 — **PR bodies are no longer judged from a transiently empty read (#2316)**:
   the wipe that emptied PR bodies was diagnosed as no wipe at all — no workflow or
   script in the repo saves or restores PR body snapshots (the release PR is the only
@@ -8568,3 +8576,4 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   Offline tests cover settle, closing-snapshot settle, fail-still-empty (even when the
   event carried a body), and no-retry-when-present in `tests/ci/test_ci_api.py`, and the
   workflow guard in `tests/ci/test_workflow_draft_skip.py`.
+- 2026-11-08 — **Crash-recovery scenarios no longer leak closed-loop task errors into later tests (#2351)**: the runtime row's SIGKILL simulation now uses a five-second task/executor drain with cancellation-spawned task coverage, surfaces cancellation exceptions as case failures, and compares pre/post-drain ledger snapshots read synchronously from the diagnostic tap — no application request resumes and no process-wide logs are suppressed; the application lifespan is never finalized, cleanup-caused durable writes fail the case, and the loop's diagnostic handler survives closure.

@@ -30,6 +30,9 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-11-08 — **Since the last nightly** (1 change, in `docs/status-log.md`): Crash-recovery
+  scenarios no longer leak closed-loop task errors into later tests (#2351).
+
 - 2026-11-06 — **Since the last nightly** (3 changes, in `docs/status-log.md`): The M6 biweekly
   slice now exists in `tests/scenarios/biweekly-endurance/` with four rows plus
   `sandbox-escape-refused`, and both release-matrix manifests bind the new checklists (#2055). The
@@ -136,17 +139,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   Authenticated metric staging retries transient unlink failures and warns once without masking
   reports (#1287). nightly.yml adds evidence-only scenarios-live (#2095), and cadence-evidence.yml
   adds a promote job opening one scenario-promotion/weekly PR after green Weeklies (#1370).
-
-- 2026-10-31 — **Since the last nightly** (7 changes, in `docs/status-log.md`): The nightly fetch
-  guard's offline tests reject commented or unresolved script inventories, and Stage-B is sized for
-  two bounded attempts with timeout --kill-after=30 1200, a 50-minute step, and a 225-minute job
-  (#1284), while the SHA-pinned E2E executor uses a 120-second uv HTTP timeout (#988). #1287 keeps
-  complete advisory metric reports when private temporary-file removal fails. #2165 reopens refused
-  claims on owner handover or renewed app offer and limits Worker selection without an exact work
-  key to about links, so document retries do not inherit unrelated tasks. #1293 and #1708 make the
-  E2E board validate SHA-first gui-report artifacts and real-app receipts. #1288 adds report-only
-  scripts/ci_release_report.py, uploading release-matrix-<sha>-<run_id>-<attempt> with
-  release_allowed: false; the candidate still needs real receipts and the owner's sign-off.
 
 ## 3. Read before working
 
