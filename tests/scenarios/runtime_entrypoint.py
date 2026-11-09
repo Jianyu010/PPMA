@@ -29,9 +29,10 @@ weekly recovery case declares:
   ``status.engines.<model>`` (``remembered``, ``has_api_key``, ``trust_kept_from``) for
   predicates;
 - ``restart: true`` (or ``{signal: term}``) stops the server gracefully and starts a new one
-  on the same data directory; ``{signal: kill}`` abandons the event loop with the lifespan
-  still open — no shutdown, no cancellation cleanup, in-flight asks die with it — which is
-  what the crashed process could not do either; ``{signal: term, replay: true}`` starts the
+  on the same data directory; ``{signal: kill}`` abandons the application lifespan, then uses
+  a five-second task/executor drain to contain the test loop — the lifespan itself is never
+  finalized, and any cleanup write to the crashed generation's ledger fails the case;
+  ``{signal: term, replay: true}`` starts the
   next generation in ``replay`` inference over the cassette the case's ``setup.record``
   first generation wrote into the data directory, so a recovery leg runs on recorded
   answers with zero spend;
@@ -741,6 +742,42 @@ def _newest_cassette(data_dir: Path) -> Path:
     return cassettes[-1]
 
 
+KILL_DRAIN_SECONDS = 5.0
+
+
+def _drain_killed_loop(
+    loop: asyncio.AbstractEventLoop, seconds: float, problems: list[str] | None = None
+) -> bool:
+    """Cancel tasks and finish executor work without running the app lifespan."""
+    deadline = time.monotonic() + seconds
+    while pending := asyncio.all_tasks(loop):
+        for task in pending:
+            task.cancel()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        done, _ = loop.run_until_complete(asyncio.wait(pending, timeout=remaining))
+        for task in done:
+            if not task.cancelled():
+                error = task.exception()
+                if error is not None and problems is not None:
+                    problems.append(f"kill cleanup task failed: {type(error).__name__}: {error}")
+    try:
+        loop.run_until_complete(
+            asyncio.wait_for(
+                loop.shutdown_default_executor(),
+                timeout=max(0.001, deadline - time.monotonic()),
+            )
+        )
+    except (TimeoutError, RuntimeError):
+        return False
+    return True
+
+
+def _ignore_killed_loop_error(_loop: asyncio.AbstractEventLoop, _context: dict[str, Any]) -> None:
+    """Keep the intentionally abandoned lifespan's destruction diagnostics contained."""
+
+
 # ---------------------------------------------------------------- the attempt
 
 
@@ -946,6 +983,11 @@ class _Attempt:
             for view in views
         }
         return body
+
+    def _tap_ledger(self) -> list[dict[str, Any]]:
+        """Read the diagnostic tap synchronously, without resuming application request work."""
+        _, entries = self._app().state.local.tap.snapshot(SPACE, after=0, limit=10000)
+        return [dict(entry) for entry in entries]
 
     async def _ledger(self) -> list[dict[str, Any]]:
         response = await helpers.request(
@@ -1213,17 +1255,37 @@ class _Attempt:
             raise RuntimeError("no server generation")
         loop = self.loops[-1]
         # The tap dies with the process: keep what this generation committed before it goes.
+        before: list[dict[str, Any]] | None = None
         try:
-            self._merge_ledger(self._bounded(self._ledger()))
+            before = self._tap_ledger() if kill else self._bounded(self._ledger())
+            self._merge_ledger(before)
         except Exception as exc:
             self.problems.append(
                 f"could not snapshot the generation's ledger: {type(exc).__name__}"
             )
         if kill:
-            # The crash: no graceful stop, no task cancellation, the lifespan never exits.
+            # Only loop hygiene is bounded: any durable write it causes fails the crash case.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                drained = _drain_killed_loop(loop, KILL_DRAIN_SECONDS, self.problems)
+            if before is not None and drained:
+                try:
+                    after = self._tap_ledger()
+                    self._merge_ledger(after)
+                    if sorted(map(self._ledger_key, before)) != sorted(
+                        map(self._ledger_key, after)
+                    ):
+                        self.problems.append("kill cleanup changed the crashed generation's ledger")
+                except Exception as exc:
+                    self.problems.append(
+                        f"could not snapshot the killed generation's ledger: {type(exc).__name__}"
+                    )
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 loop.close()
+            loop.set_exception_handler(_ignore_killed_loop_error)
+            if not drained:
+                self.problems.append("kill cleanup did not drain within five seconds")
         else:
             self._bounded(generation.graceful_stop())
             # Shutdown may drain and commit accepted work: merge what the old tap saw after it too.
@@ -1243,6 +1305,7 @@ class _Attempt:
             del generation
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
+                gc.collect()
                 gc.collect()
 
     def _restart(self, index: int, kill: bool) -> None:

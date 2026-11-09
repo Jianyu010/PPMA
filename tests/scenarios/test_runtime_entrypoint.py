@@ -13,8 +13,10 @@ build, never half run.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import logging
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -25,6 +27,7 @@ from tests.api import helpers as api_helpers
 from tests.scenarios import runtime_entrypoint as runtime
 from tests.scenarios.invariants import REQUIRED_FILES
 from tests.scenarios.schema import Case, Scenario, load_reservoir
+from tests.soak import driver
 
 ROOT = Path(__file__).resolve().parents[2]
 ENTRYPOINT = "tests/scenarios/runtime_entrypoint.py::run_case"
@@ -99,6 +102,16 @@ def test_the_clean_crash_case_runs_on_the_fake_row(tmp_path: Path) -> None:
     assert receipt["calls_used"] == 0
     ledger = (tmp_path / "ledger.json").read_text(encoding="utf-8")
     assert ledger.count('"type": "fake.note"') == 1
+
+
+def test_a_killed_generation_leaves_no_async_errors_for_later_tests(tmp_path: Path) -> None:
+    case = _checked_in("crash-mid-ingest-loses-nothing")
+    with driver.capture_errors() as errors:
+        receipt = runtime.run_case(case.model_dump(mode="json"), _fake_context(tmp_path))
+        gc.collect()
+        gc.collect()
+    assert receipt["hard_invariants"] is True
+    assert errors.lines == []
 
 
 def test_the_outage_case_runs_on_the_fake_row(tmp_path: Path) -> None:
@@ -526,6 +539,124 @@ def _finalization_attempt(tmp_path: Path) -> runtime._Attempt:
     attempt.generation = cast(Any, generation)
     attempt.loops = [asyncio.new_event_loop()]
     return attempt
+
+
+def test_kill_drain_includes_tasks_spawned_by_cancellation() -> None:
+    loop = asyncio.new_event_loop()
+    children: list[asyncio.Task[None]] = []
+
+    async def parent() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            children.append(asyncio.create_task(asyncio.sleep(60)))
+            raise
+
+    task = loop.create_task(parent())
+    loop.run_until_complete(asyncio.sleep(0))
+    assert runtime._drain_killed_loop(loop, 1) is True
+    assert task.cancelled()
+    assert [child.cancelled() for child in children] == [True]
+    assert not asyncio.all_tasks(loop)
+    loop.close()
+
+
+def test_kill_drain_is_bounded_when_a_task_refuses_cancellation() -> None:
+    loop = asyncio.new_event_loop()
+    release = asyncio.Event()
+
+    async def stubborn() -> None:
+        while not release.is_set():
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                continue
+
+    task = loop.create_task(stubborn())
+    loop.run_until_complete(asyncio.sleep(0))
+    started = time.monotonic()
+    assert runtime._drain_killed_loop(loop, 0.01) is False
+    assert time.monotonic() - started < 1
+    release.set()
+    loop.run_until_complete(asyncio.wait((task,), timeout=1))
+    loop.close()
+
+
+def test_kill_drain_retrieves_cancellation_exceptions() -> None:
+    loop = asyncio.new_event_loop()
+
+    async def fails() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            raise ValueError("cancel cleanup failed") from None
+
+    task = loop.create_task(fails())
+    loop.run_until_complete(asyncio.sleep(0))
+    problems: list[str] = []
+    with driver.capture_errors() as errors:
+        assert runtime._drain_killed_loop(loop, 1, problems) is True
+        assert isinstance(task.exception(), ValueError)
+        del task
+        gc.collect()
+    assert problems == ["kill cleanup task failed: ValueError: cancel cleanup failed"]
+    assert errors.lines == []
+    loop.close()
+
+
+def test_kill_ledger_snapshots_do_not_resume_the_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+    calls = 0
+
+    def snapshot(space: str, *, after: int, limit: int) -> tuple[int, list[dict[str, Any]]]:
+        nonlocal calls
+        calls += 1
+        return (0, [])
+
+    tap = SimpleNamespace(snapshot=snapshot)
+    cast(Any, attempt.generation).app = SimpleNamespace(
+        state=SimpleNamespace(local=SimpleNamespace(tap=tap))
+    )
+
+    async def forbidden(_: runtime._Attempt) -> list[dict[str, Any]]:
+        pytest.fail("a killed generation resumed its ASGI app for ledger evidence")
+
+    monkeypatch.setattr(runtime._Attempt, "_ledger", forbidden)
+    attempt._retire_generation(True)
+    assert calls == 2
+    assert attempt.problems == []
+
+
+def test_killed_loop_keeps_its_exception_handler_after_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+
+    def no_entries(_: runtime._Attempt) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(runtime._Attempt, "_tap_ledger", no_entries)
+    attempt._retire_generation(True)
+    assert attempt.loops[0].get_exception_handler() is runtime._ignore_killed_loop_error
+
+
+def test_kill_cleanup_cannot_silently_change_the_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempt = _finalization_attempt(tmp_path)
+    before = [{"kind": "event", "id": "before", "cursor": 1, "at": "one"}]
+    after = [*before, {"kind": "event", "id": "after", "cursor": 2, "at": "two"}]
+    snapshots = iter((before, after))
+
+    def changed(_: runtime._Attempt) -> list[dict[str, Any]]:
+        return next(snapshots)
+
+    monkeypatch.setattr(runtime._Attempt, "_tap_ledger", changed)
+    attempt._retire_generation(True)
+    assert "kill cleanup changed the crashed generation's ledger" in attempt.problems
+    assert attempt.ledger_seen == after
 
 
 def test_final_settle_is_bounded_and_returns_a_receipt(
