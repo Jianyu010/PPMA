@@ -183,9 +183,10 @@ _MIN_PAYLOADS = {"gui-report.yml": 1, "nightly.yml": 11}
 def _shell_unquote(code: str, quote: str) -> str:
     if quote == "'":
         return code.replace("'\\''", "'")
+    code = code.replace("\\\n", "")
     return re.sub(
         r"\\(.)",
-        lambda m: m.group(1) if m.group(1) in {'"', "\\", "$", "`", "\n"} else m.group(0),
+        lambda m: m.group(1) if m.group(1) in {'"', "\\", "$", "`"} else m.group(0),
         code,
     )
 
@@ -214,6 +215,14 @@ def test_c_arg_extraction_keeps_escaped_quotes() -> None:
     script = 'python3 -c "import sys\nprint(\\"unverified\\")" "$f"'
     (match,) = _C_ARG.finditer(script)
     code = _shell_unquote(match["code"], match["q"])
+    compile(code, "<script>", "exec")
+
+
+def test_shell_unquote_removes_double_quoted_continuations() -> None:
+    script = 'python3 -c "x = 1 \\\n    + 2\nprint(\\"ok\\")" "$f"'
+    (match,) = _C_ARG.finditer(script)
+    code = _shell_unquote(match["code"], match["q"])
+    assert "\\\n" not in code
     compile(code, "<script>", "exec")
 
 
