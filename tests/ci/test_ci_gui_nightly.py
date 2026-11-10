@@ -167,17 +167,54 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert "PPMA_LLM_API_KEY" not in GUI.read_text(encoding="utf-8")
 
 
+_C_ARG = re.compile(
+    r"(?<![\w/.-])python[\d.]*(?:\s+-[A-Za-z]+)*\s+-c\s*(?:\\\n\s*)?"
+    r"(?P<q>[\"'])(?P<code>(?:\\.|(?!(?P=q)).)*?)(?P=q)",
+    re.MULTILINE | re.DOTALL,
+)
+_QUOTED_HEREDOC = re.compile(
+    r"(?<![\w/.-])python[\d.]*\s+- <<'(?P<tag>[A-Za-z_]+)'\s*\n"
+    r"(?P<code>.*?)^(?P=tag)\s*$",
+    re.MULTILINE | re.DOTALL,
+)
+_MIN_PAYLOADS = {"gui-report.yml": 1, "nightly.yml": 11}
+
+
+def _shell_unquote(code: str, quote: str) -> str:
+    if quote == "'":
+        return code.replace("'\\''", "'")
+    return re.sub(
+        r"\\(.)",
+        lambda m: m.group(1) if m.group(1) in {'"', "\\", "$", "`", "\n"} else m.group(0),
+        code,
+    )
+
+
 @pytest.mark.parametrize("workflow", [GUI, NIGHTLY])
 def test_inline_python_compiles_under_the_project_interpreter(workflow: Path) -> None:
-    scripts = [
+    scripts = "\n".join(
         step.get("run", "")
         for job in _workflow(workflow)["jobs"].values()
         for step in job.get("steps", [])
-    ]
-    snippets = re.findall(r"python3 -c\s*(?:\\\n\s*)?([\"'])(.*?)\1", "\n".join(scripts), re.S)
-    assert snippets
-    for _, code in snippets:
+    )
+    payloads = [_shell_unquote(m["code"], m["q"]) for m in _C_ARG.finditer(scripts)]
+    payloads += [m["code"] for m in _QUOTED_HEREDOC.finditer(scripts)]
+    # #2285 shipped when a YAML block scalar indented a digest reader into an
+    # IndentationError; a shrinking count means a new invocation form is
+    # escaping the matchers above.
+    assert len(payloads) >= _MIN_PAYLOADS[workflow.name], (
+        f"{workflow.name}: expected at least {_MIN_PAYLOADS[workflow.name]} inline "
+        f"python payloads, recognised {len(payloads)}"
+    )
+    for code in payloads:
         compile(code, f"<{workflow.name}>", "exec")
+
+
+def test_c_arg_extraction_keeps_escaped_quotes() -> None:
+    script = 'python3 -c "import sys\nprint(\\"unverified\\")" "$f"'
+    (match,) = _C_ARG.finditer(script)
+    code = _shell_unquote(match["code"], match["q"])
+    compile(code, "<script>", "exec")
 
 
 def test_missing_or_failed_gui_evidence_is_reported_not_passed() -> None:
