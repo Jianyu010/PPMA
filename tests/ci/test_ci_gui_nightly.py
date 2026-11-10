@@ -183,12 +183,21 @@ _MIN_PAYLOADS = {"gui-report.yml": 1, "nightly.yml": 11}
 def _shell_unquote(code: str, quote: str) -> str:
     if quote == "'":
         return code.replace("'\\''", "'")
-    code = code.replace("\\\n", "")
-    return re.sub(
-        r"\\(.)",
-        lambda m: m.group(1) if m.group(1) in {'"', "\\", "$", "`"} else m.group(0),
-        code,
-    )
+    out: list[str] = []
+    i = 0
+    while i < len(code):
+        if code[i] == "\\" and i + 1 < len(code):
+            nxt = code[i + 1]
+            if nxt == "\n":
+                i += 2  # line continuation: the shell deletes both characters
+                continue
+            if nxt in {'"', "\\", "$", "`"}:
+                out.append(nxt)
+                i += 2
+                continue
+        out.append(code[i])
+        i += 1
+    return "".join(out)
 
 
 @pytest.mark.parametrize("workflow", [GUI, NIGHTLY])
@@ -224,6 +233,12 @@ def test_shell_unquote_removes_double_quoted_continuations() -> None:
     code = _shell_unquote(match["code"], match["q"])
     assert "\\\n" not in code
     compile(code, "<script>", "exec")
+
+
+def test_shell_unquote_keeps_newline_after_escaped_backslash() -> None:
+    # An even backslash run ends in an escaped backslash, so the shell keeps
+    # the newline literal; a blind "\\\n" replace would eat it.
+    assert _shell_unquote('x = "a\\\\"\nprint(x)', '"') == 'x = "a\\"\nprint(x)'
 
 
 def test_missing_or_failed_gui_evidence_is_reported_not_passed() -> None:
