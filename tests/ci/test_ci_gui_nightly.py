@@ -167,6 +167,80 @@ def test_manual_report_is_reused_but_remains_strict() -> None:
     assert "PPMA_LLM_API_KEY" not in GUI.read_text(encoding="utf-8")
 
 
+_C_ARG = re.compile(
+    r"(?<![\w/.-])python[\d.]*(?:\s+-[A-Za-z]+)*\s+-c\s*(?:\\\n\s*)?"
+    r"(?P<q>[\"'])(?P<code>(?:\\.|(?!(?P=q)).)*?)(?P=q)",
+    re.MULTILINE | re.DOTALL,
+)
+_QUOTED_HEREDOC = re.compile(
+    r"(?<![\w/.-])python[\d.]*\s+- <<'(?P<tag>[A-Za-z_]+)'\s*\n"
+    r"(?P<code>.*?)^(?P=tag)\s*$",
+    re.MULTILINE | re.DOTALL,
+)
+_MIN_PAYLOADS = {"gui-report.yml": 1, "nightly.yml": 11}
+
+
+def _shell_unquote(code: str, quote: str) -> str:
+    if quote == "'":
+        return code.replace("'\\''", "'")
+    out: list[str] = []
+    i = 0
+    while i < len(code):
+        if code[i] == "\\" and i + 1 < len(code):
+            nxt = code[i + 1]
+            if nxt == "\n":
+                i += 2  # line continuation: the shell deletes both characters
+                continue
+            if nxt in {'"', "\\", "$", "`"}:
+                out.append(nxt)
+                i += 2
+                continue
+        out.append(code[i])
+        i += 1
+    return "".join(out)
+
+
+@pytest.mark.parametrize("workflow", [GUI, NIGHTLY])
+def test_inline_python_compiles_under_the_project_interpreter(workflow: Path) -> None:
+    scripts = "\n".join(
+        step.get("run", "")
+        for job in _workflow(workflow)["jobs"].values()
+        for step in job.get("steps", [])
+    )
+    payloads = [_shell_unquote(m["code"], m["q"]) for m in _C_ARG.finditer(scripts)]
+    payloads += [m["code"] for m in _QUOTED_HEREDOC.finditer(scripts)]
+    # #2285 shipped when a YAML block scalar indented a digest reader into an
+    # IndentationError; a shrinking count means a new invocation form is
+    # escaping the matchers above.
+    assert len(payloads) >= _MIN_PAYLOADS[workflow.name], (
+        f"{workflow.name}: expected at least {_MIN_PAYLOADS[workflow.name]} inline "
+        f"python payloads, recognised {len(payloads)}"
+    )
+    for code in payloads:
+        compile(code, f"<{workflow.name}>", "exec")
+
+
+def test_c_arg_extraction_keeps_escaped_quotes() -> None:
+    script = 'python3 -c "import sys\nprint(\\"unverified\\")" "$f"'
+    (match,) = _C_ARG.finditer(script)
+    code = _shell_unquote(match["code"], match["q"])
+    compile(code, "<script>", "exec")
+
+
+def test_shell_unquote_removes_double_quoted_continuations() -> None:
+    script = 'python3 -c "x = 1 \\\n    + 2\nprint(\\"ok\\")" "$f"'
+    (match,) = _C_ARG.finditer(script)
+    code = _shell_unquote(match["code"], match["q"])
+    assert "\\\n" not in code
+    compile(code, "<script>", "exec")
+
+
+def test_shell_unquote_keeps_newline_after_escaped_backslash() -> None:
+    # An even backslash run ends in an escaped backslash, so the shell keeps
+    # the newline literal; a blind "\\\n" replace would eat it.
+    assert _shell_unquote('x = "a\\\\"\nprint(x)', '"') == 'x = "a\\"\nprint(x)'
+
+
 def test_missing_or_failed_gui_evidence_is_reported_not_passed() -> None:
     steps = _workflow(GUI)["jobs"]["report"]["steps"]
     validate = next(step for step in steps if step.get("id") == "validate")
