@@ -413,7 +413,7 @@ jobs:
 
       - name: Upload the redacted checkpoint decision
         if: ${{ always() && steps.fallback.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: weekly-checkpoint-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
           # The decision, and on a PASS the published manifest and its publication receipt.

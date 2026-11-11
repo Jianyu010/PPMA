@@ -124,7 +124,7 @@ jobs:
         # file is tolerated by `if-no-files-found: ignore` and shows as unknown evidence.
         if: ${{ always() }}
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ut-junit-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ppma-pytest-${{ github.run_id }}-${{ github.run_attempt }}.xml

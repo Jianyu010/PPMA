@@ -279,7 +279,7 @@ jobs:
 
       - name: Upload redacted verified-run decision (no release authorization)
         if: ${{ always() && steps.fallback.outcome == 'success' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: weekly-proof-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
           path: ${{ runner.temp }}/weekly-proof-result/proof.json
