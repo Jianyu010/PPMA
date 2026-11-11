@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -16,6 +16,7 @@ members = [
     "ppma-connector-feishu",
     "ppma-connector-obsidian",
     "ppma-connector-outlook",
+    "ppma-connector-strava",
     "ppma-contracts",
     "ppma-gcal",
     "ppma-gmail",
@@ -964,6 +965,7 @@ dev = [
     { name = "ppma-connector-feishu" },
     { name = "ppma-connector-obsidian" },
     { name = "ppma-connector-outlook" },
+    { name = "ppma-connector-strava" },
     { name = "ppma-gcal" },
     { name = "ppma-gmail" },
     { name = "pre-commit" },
@@ -997,6 +999,7 @@ dev = [
     { name = "ppma-connector-feishu", editable = "connectors/feishu" },
     { name = "ppma-connector-obsidian", editable = "connectors/obsidian" },
     { name = "ppma-connector-outlook", editable = "connectors/outlook" },
+    { name = "ppma-connector-strava", editable = "connectors/strava" },
     { name = "ppma-gcal", editable = "connectors/gcal" },
     { name = "ppma-gmail", editable = "connectors/gmail" },
     { name = "pre-commit", specifier = ">=4" },
@@ -1203,6 +1206,27 @@ requires-dist = [
     { name = "ppma-bridge", editable = "bridge" },
     { name = "ppma-contracts", editable = "contracts" },
     { name = "pydantic", specifier = ">=2.9" },
+    { name = "uvicorn", specifier = ">=0.32" },
+]
+
+[[package]]
+name = "ppma-connector-strava"
+version = "0.1.0"
+source = { editable = "connectors/strava" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "ppma-bridge" },
+    { name = "ppma-contracts" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "ppma-bridge", editable = "bridge" },
+    { name = "ppma-contracts", editable = "contracts" },
     { name = "uvicorn", specifier = ">=0.32" },
 ]
 

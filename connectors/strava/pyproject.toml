@@ -1,0 +1,31 @@
+[project]
+name = "ppma-connector-strava"
+version = "0.1.0"
+description = "PPMA connector for Strava activities (read-only sensor)."
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "ppma-contracts",
+    "ppma-bridge>=0.1.0",
+    "fastapi>=0.115",
+    "httpx>=0.27",
+    "uvicorn>=0.32",
+]
+
+[project.scripts]
+ppma-strava = "ppma_strava.main:main"
+
+# A standalone App SDK connector; Strava is read-only, no write tools.
+[tool.ppma-connector]
+kind = "standalone"
+login = "oauth"
+
+[tool.uv.sources]
+ppma-bridge = { path = "../../bridge", editable = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ppma_strava"]

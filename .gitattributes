@@ -1,0 +1,4 @@
+# Force LF line endings for scenario files to ensure consistent hashes across platforms
+tests/scenarios/**/*.yaml text eol=lf
+tests/scenarios/**/*.txt text eol=lf
+tests/scenarios/**/*.json text eol=lf
