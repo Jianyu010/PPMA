@@ -7819,6 +7819,15 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   E2E board validate SHA-first gui-report artifacts and real-app receipts. #1288 adds report-only
   scripts/ci_release_report.py, uploading release-matrix-<sha>-<run_id>-<attempt> with
   release_allowed: false; the candidate still needs real receipts and the owner's sign-off.
+- 2026-10-31 — **Since the last nightly** (6 changes, in `docs/status-log.md`):
+  scripts/ci_cache_trial.py now separates cold from warm cache behavior for one OpenAI-compatible
+  model; --plan sends nothing, and live runs need --authorize RUN_BOUNDED_CACHE_TRIAL and
+  --max-calls, with failures ending in a PARTIAL report (#1959). The Git & GitHub connector installs
+  HTTPX's SOCKS extra for all_proxy=socks5://… logins (#2185). Stage-B now uses the pool's uv or
+  falls back to setup-uv at 0.13.6, with bounded steps and a 255-minute job cap (#1284).
+  Authenticated metric staging retries transient unlink failures and warns once without masking
+  reports (#1287). nightly.yml adds evidence-only scenarios-live (#2095), and cadence-evidence.yml
+  adds a promote job opening one scenario-promotion/weekly PR after green Weeklies (#1370).
 - 2026-11-01 — **#2054 ledger and token completeness follow-up**: the read-only complete-cadence consumer now requires a separate independently authenticated physical-attempt ledger verifier, refuses self-asserted retry completeness, and BLOCKs sharp (>20%) input/output token drops with explicit redacted completeness warnings; synthetic offline negatives cover omitted retries, token boundaries and verifier failures; verifier exceptions now report the fixed `unverified_physical_ledger` reason without leaking exception details. No production verifier, policy activation, release authorization or physical E2E is claimed.
 - 2026-11-01 — **OpenCode F2/F3 follow-up (candidate, pending remote CI)**: provenance authenticator exceptions now return the redacted `unverified_provenance` reason, and previously detected token completeness warnings survive a later required-case refusal. Added synthetic tests for candidate/reference authenticator outages and a multi-case warning-then-error path. Neither result authorizes promotion or proves cross-runner physical evidence.
 - 2026-11-01 — **#2054 report-only performance consumer now accepts optional measured cases without hiding missing required cases, and stabilizes 5%/20% threshold boundaries**: PR #2221 adds nine zero-network test cases for subset selection and lower/higher metric boundaries. This is candidate code pending remote `make check` and OpenCode review, not authenticated physical evidence or release authorization; `promotion_authorized` remains false (#1287).
@@ -8234,6 +8243,7 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   or red; and `ci_weekly_proof.py` and `ci_cadence_checkpoint.py` bind `coverage_manifest_sha256`
   into the candidate proof and require complete required coverage, recovery, and performance
   evidence before a Weekly checkpoint can claim the full cadence contract.
+- 2026-11-03 — **Fix environment digest inline Python (#2098)**: GUI canonical scenarios and Nightly live scenarios now read the environment digest with valid inline Python and retain the `unverified` fallback; regression coverage compiles both workflows' inline Python payloads.
 - 2026-11-04 — **connector-smoke nightly rows exist (#2045)**: the new `connector-smoke`
   scenario gives every Linux-capable shipped connector one required-row nightly sense or
   effect smoke through its real connector code and its checked-in stub upstream — gcal,

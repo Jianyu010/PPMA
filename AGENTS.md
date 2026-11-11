@@ -30,6 +30,11 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-11-08 — **Since the last nightly** (1 change, in `docs/status-log.md`): Environment digest
+  handling is fixed (#2098): GUI canonical scenarios and Nightly live scenarios now read the
+  environment digest with valid inline Python and retain the unverified fallback. Regression
+  coverage now compiles both workflows' inline Python payloads.
+
 - 2026-11-08 — **Since the last nightly** (1 change, in `docs/status-log.md`): Crash-recovery
   scenarios no longer leak closed-loop task errors into later tests (#2351).
 
@@ -129,16 +134,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   content-free PPMA observed: evidence (#1466). The Windows install row is now manual
   windows-stable-manual (#2208), and Weekly refusal diagnostics list counted failures first and name
   probation failures with durations (#1284, #1922).
-
-- 2026-10-31 — **Since the last nightly** (6 changes, in `docs/status-log.md`):
-  scripts/ci_cache_trial.py now separates cold from warm cache behavior for one OpenAI-compatible
-  model; --plan sends nothing, and live runs need --authorize RUN_BOUNDED_CACHE_TRIAL and
-  --max-calls, with failures ending in a PARTIAL report (#1959). The Git & GitHub connector installs
-  HTTPX's SOCKS extra for all_proxy=socks5://… logins (#2185). Stage-B now uses the pool's uv or
-  falls back to setup-uv at 0.13.6, with bounded steps and a 255-minute job cap (#1284).
-  Authenticated metric staging retries transient unlink failures and warns once without masking
-  reports (#1287). nightly.yml adds evidence-only scenarios-live (#2095), and cadence-evidence.yml
-  adds a promote job opening one scenario-promotion/weekly PR after green Weeklies (#1370).
 
 ## 3. Read before working
 
