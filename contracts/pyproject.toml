@@ -5,7 +5,7 @@ description = "PPMA north contract: the app <-> PPMA API (Pydantic models + HTTP
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2.10"]
+dependencies = ["pydantic>=2.14.4"]
 
 [build-system]
 requires = ["hatchling"]
